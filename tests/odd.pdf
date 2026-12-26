@@ -1,0 +1,513 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 4 /Kids [4 0 R 5 0 R 6 0 R 7 0 R] >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [-50 -30 570 860] /CropBox [-30 -40 610 770] /Rotate 0 /UserUnit 1.25 /Resources << /Font << /F1 3 0 R >> >> /Contents 8 0 R >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [-50 -30 570 860] /CropBox [-30 -40 610 770] /Rotate 90 /UserUnit 1.25 /Resources << /Font << /F1 3 0 R >> >> /Contents 9 0 R >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [-50 -30 570 860] /CropBox [-30 -40 610 770] /Rotate 180 /UserUnit 1.25 /Resources << /Font << /F1 3 0 R >> >> /Contents 10 0 R >>
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [-50 -30 570 860] /CropBox [-30 -40 610 770] /Rotate 270 /UserUnit 1.25 /Resources << /Font << /F1 3 0 R >> >> /Contents 11 0 R >>
+endobj
+8 0 obj
+<< /Length 7363 >>
+stream
+BT /F1 12 Tf 1 0 0 1 17 686 Tm (Measuring the effect of context on the quality of graph partitions) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 660 Tm (Our comparisons use self-) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 644 Tm (attention and end-to-) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 628 Tm (end error rates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 612 Tm (Page 01 west band 0 row 04 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 596 Tm (Page 01 west band 0 row 05 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 580 Tm (Page 01 west band 0 row 06 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 564 Tm (Page 01 west band 0 row 07 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 548 Tm (Page 01 west band 0 row 08 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 532 Tm (Page 01 west band 0 row 09 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 516 Tm (Page 01 west band 0 row 10 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 500 Tm (Page 01 west band 0 row 11 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 484 Tm (Page 01 west band 0 row 12 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 468 Tm (Page 01 west band 0 row 13 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 452 Tm (Page 01 west band 0 row 14 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 436 Tm (Page 01 west band 0 row 15 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 420 Tm (Page 01 west band 0 row 16 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 404 Tm (Page 01 west band 0 row 17 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 388 Tm (Training uses a joint repre-) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 660 Tm (sentation of several classes.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 644 Tm (Page 01 east band 0 row 02 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 628 Tm (Page 01 east band 0 row 03 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 612 Tm (Page 01 east band 0 row 04 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 596 Tm (Page 01 east band 0 row 05 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 580 Tm (Page 01 east band 0 row 06 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 564 Tm (Page 01 east band 0 row 07 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 548 Tm (Page 01 east band 0 row 08 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 532 Tm (Page 01 east band 0 row 09 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 516 Tm (Page 01 east band 0 row 10 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 500 Tm (Page 01 east band 0 row 11 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 484 Tm (Page 01 east band 0 row 12 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 468 Tm (Page 01 east band 0 row 13 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 452 Tm (Page 01 east band 0 row 14 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 436 Tm (Page 01 east band 0 row 15 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 420 Tm (Page 01 east band 0 row 16 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 404 Tm (Page 01 east band 0 row 17 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 388 Tm (Page 01 east band 0 row 18 estimates.) Tj ET
+BT /F1 11 Tf 1 0 0 1 17 364 Tm (Figure 2. Model predictions for balanced and unbalanced graph partitions) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 344 Tm (Our comparisons use self-) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 328 Tm (attention and end-to-) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 312 Tm (end error rates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 296 Tm (Page 01 west band 1 row 04 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 280 Tm (Page 01 west band 1 row 05 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 264 Tm (Page 01 west band 1 row 06 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 248 Tm (Page 01 west band 1 row 07 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 232 Tm (Page 01 west band 1 row 08 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 216 Tm (Page 01 west band 1 row 09 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 200 Tm (Page 01 west band 1 row 10 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 184 Tm (Page 01 west band 1 row 11 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 168 Tm (Page 01 west band 1 row 12 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 152 Tm (Page 01 west band 1 row 13 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 136 Tm (Page 01 west band 1 row 14 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 120 Tm (Page 01 west band 1 row 15 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 104 Tm (Page 01 west band 1 row 16 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 88 Tm (Page 01 west band 1 row 17 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 72 Tm (Training uses a joint repre-) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 344 Tm (sentation of several classes.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 328 Tm (Page 01 east band 1 row 02 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 312 Tm (Page 01 east band 1 row 03 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 296 Tm (Page 01 east band 1 row 04 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 280 Tm (Page 01 east band 1 row 05 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 264 Tm (Page 01 east band 1 row 06 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 248 Tm (Page 01 east band 1 row 07 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 232 Tm (Page 01 east band 1 row 08 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 216 Tm (Page 01 east band 1 row 09 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 200 Tm (Page 01 east band 1 row 10 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 184 Tm (Page 01 east band 1 row 11 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 168 Tm (Page 01 east band 1 row 12 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 152 Tm (Page 01 east band 1 row 13 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 136 Tm (Page 01 east band 1 row 14 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 120 Tm (Page 01 east band 1 row 15 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 104 Tm (Page 01 east band 1 row 16 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 88 Tm (Page 01 east band 1 row 17 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 72 Tm (Page 01 east band 1 row 18 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 125 742 Tm (Review of graph models) Tj ET
+BT /F1 10 Tf 1 0 0 1 255 5 Tm (1) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 660 Tm (001) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 644 Tm (002) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 628 Tm (003) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 612 Tm (004) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 596 Tm (005) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 580 Tm (006) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 564 Tm (007) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 548 Tm (008) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 532 Tm (009) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 516 Tm (010) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 500 Tm (011) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 484 Tm (012) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 468 Tm (013) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 452 Tm (014) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 436 Tm (015) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 420 Tm (016) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 404 Tm (017) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 388 Tm (018) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 344 Tm (019) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 328 Tm (020) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 312 Tm (021) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 296 Tm (022) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 280 Tm (023) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 264 Tm (024) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 248 Tm (025) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 232 Tm (026) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 216 Tm (027) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 200 Tm (028) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 184 Tm (029) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 168 Tm (030) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 152 Tm (031) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 136 Tm (032) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 120 Tm (033) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 104 Tm (034) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 88 Tm (035) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 72 Tm (036) Tj ET
+BT /F1 11 Tf 1 0 0 1 100 810 Tm (NOT VISIBLE) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Length 7354 >>
+stream
+BT /F1 12 Tf 1 0 0 1 17 686 Tm (Measuring the effect of context on the quality of graph partitions) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 660 Tm (Our comparisons use self-) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 644 Tm (attention and end-to-) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 628 Tm (end error rates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 612 Tm (Page 02 west band 0 row 04 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 596 Tm (Page 02 west band 0 row 05 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 580 Tm (Page 02 west band 0 row 06 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 564 Tm (Page 02 west band 0 row 07 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 548 Tm (Page 02 west band 0 row 08 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 532 Tm (Page 02 west band 0 row 09 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 516 Tm (Page 02 west band 0 row 10 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 500 Tm (Page 02 west band 0 row 11 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 484 Tm (Page 02 west band 0 row 12 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 468 Tm (Page 02 west band 0 row 13 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 452 Tm (Page 02 west band 0 row 14 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 436 Tm (Page 02 west band 0 row 15 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 420 Tm (Page 02 west band 0 row 16 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 404 Tm (Page 02 west band 0 row 17 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 388 Tm (Training uses a joint repre-) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 660 Tm (sentation of several classes.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 644 Tm (Page 02 east band 0 row 02 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 628 Tm (Page 02 east band 0 row 03 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 612 Tm (Page 02 east band 0 row 04 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 596 Tm (Page 02 east band 0 row 05 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 580 Tm (Page 02 east band 0 row 06 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 564 Tm (Page 02 east band 0 row 07 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 548 Tm (Page 02 east band 0 row 08 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 532 Tm (Page 02 east band 0 row 09 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 516 Tm (Page 02 east band 0 row 10 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 500 Tm (Page 02 east band 0 row 11 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 484 Tm (Page 02 east band 0 row 12 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 468 Tm (Page 02 east band 0 row 13 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 452 Tm (Page 02 east band 0 row 14 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 436 Tm (Page 02 east band 0 row 15 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 420 Tm (Page 02 east band 0 row 16 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 404 Tm (Page 02 east band 0 row 17 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 388 Tm (Page 02 east band 0 row 18 estimates.) Tj ET
+BT /F1 11 Tf 1 0 0 1 17 364 Tm (Figure 2. Model predictions for balanced and unbalanced graph partitions) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 344 Tm (Our comparisons use self-) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 328 Tm (attention and end-to-) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 312 Tm (end error rates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 296 Tm (Page 02 west band 1 row 04 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 280 Tm (Page 02 west band 1 row 05 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 264 Tm (Page 02 west band 1 row 06 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 248 Tm (Page 02 west band 1 row 07 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 232 Tm (Page 02 west band 1 row 08 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 216 Tm (Page 02 west band 1 row 09 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 200 Tm (Page 02 west band 1 row 10 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 184 Tm (Page 02 west band 1 row 11 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 168 Tm (Page 02 west band 1 row 12 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 152 Tm (Page 02 west band 1 row 13 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 136 Tm (Page 02 west band 1 row 14 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 120 Tm (Page 02 west band 1 row 15 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 104 Tm (Page 02 west band 1 row 16 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 88 Tm (Page 02 west band 1 row 17 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 72 Tm (Training uses a joint repre-) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 344 Tm (sentation of several classes.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 328 Tm (Page 02 east band 1 row 02 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 312 Tm (Page 02 east band 1 row 03 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 296 Tm (Page 02 east band 1 row 04 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 280 Tm (Page 02 east band 1 row 05 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 264 Tm (Page 02 east band 1 row 06 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 248 Tm (Page 02 east band 1 row 07 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 232 Tm (Page 02 east band 1 row 08 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 216 Tm (Page 02 east band 1 row 09 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 200 Tm (Page 02 east band 1 row 10 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 184 Tm (Page 02 east band 1 row 11 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 168 Tm (Page 02 east band 1 row 12 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 152 Tm (Page 02 east band 1 row 13 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 136 Tm (Page 02 east band 1 row 14 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 120 Tm (Page 02 east band 1 row 15 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 104 Tm (Page 02 east band 1 row 16 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 88 Tm (Page 02 east band 1 row 17 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 72 Tm (Page 02 east band 1 row 18 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 125 742 Tm (Jones and Lee) Tj ET
+BT /F1 10 Tf 1 0 0 1 255 5 Tm (2) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 660 Tm (037) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 644 Tm (038) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 628 Tm (039) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 612 Tm (040) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 596 Tm (041) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 580 Tm (042) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 564 Tm (043) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 548 Tm (044) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 532 Tm (045) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 516 Tm (046) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 500 Tm (047) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 484 Tm (048) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 468 Tm (049) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 452 Tm (050) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 436 Tm (051) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 420 Tm (052) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 404 Tm (053) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 388 Tm (054) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 344 Tm (055) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 328 Tm (056) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 312 Tm (057) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 296 Tm (058) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 280 Tm (059) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 264 Tm (060) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 248 Tm (061) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 232 Tm (062) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 216 Tm (063) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 200 Tm (064) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 184 Tm (065) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 168 Tm (066) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 152 Tm (067) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 136 Tm (068) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 120 Tm (069) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 104 Tm (070) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 88 Tm (071) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 72 Tm (072) Tj ET
+BT /F1 11 Tf 1 0 0 1 100 810 Tm (NOT VISIBLE) Tj ET
+endstream
+endobj
+10 0 obj
+<< /Length 7363 >>
+stream
+BT /F1 12 Tf 1 0 0 1 17 686 Tm (Measuring the effect of context on the quality of graph partitions) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 660 Tm (Our comparisons use self-) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 644 Tm (attention and end-to-) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 628 Tm (end error rates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 612 Tm (Page 03 west band 0 row 04 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 596 Tm (Page 03 west band 0 row 05 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 580 Tm (Page 03 west band 0 row 06 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 564 Tm (Page 03 west band 0 row 07 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 548 Tm (Page 03 west band 0 row 08 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 532 Tm (Page 03 west band 0 row 09 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 516 Tm (Page 03 west band 0 row 10 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 500 Tm (Page 03 west band 0 row 11 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 484 Tm (Page 03 west band 0 row 12 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 468 Tm (Page 03 west band 0 row 13 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 452 Tm (Page 03 west band 0 row 14 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 436 Tm (Page 03 west band 0 row 15 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 420 Tm (Page 03 west band 0 row 16 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 404 Tm (Page 03 west band 0 row 17 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 388 Tm (Training uses a joint repre-) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 660 Tm (sentation of several classes.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 644 Tm (Page 03 east band 0 row 02 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 628 Tm (Page 03 east band 0 row 03 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 612 Tm (Page 03 east band 0 row 04 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 596 Tm (Page 03 east band 0 row 05 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 580 Tm (Page 03 east band 0 row 06 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 564 Tm (Page 03 east band 0 row 07 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 548 Tm (Page 03 east band 0 row 08 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 532 Tm (Page 03 east band 0 row 09 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 516 Tm (Page 03 east band 0 row 10 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 500 Tm (Page 03 east band 0 row 11 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 484 Tm (Page 03 east band 0 row 12 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 468 Tm (Page 03 east band 0 row 13 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 452 Tm (Page 03 east band 0 row 14 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 436 Tm (Page 03 east band 0 row 15 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 420 Tm (Page 03 east band 0 row 16 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 404 Tm (Page 03 east band 0 row 17 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 388 Tm (Page 03 east band 0 row 18 estimates.) Tj ET
+BT /F1 11 Tf 1 0 0 1 17 364 Tm (Figure 2. Model predictions for balanced and unbalanced graph partitions) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 344 Tm (Our comparisons use self-) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 328 Tm (attention and end-to-) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 312 Tm (end error rates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 296 Tm (Page 03 west band 1 row 04 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 280 Tm (Page 03 west band 1 row 05 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 264 Tm (Page 03 west band 1 row 06 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 248 Tm (Page 03 west band 1 row 07 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 232 Tm (Page 03 west band 1 row 08 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 216 Tm (Page 03 west band 1 row 09 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 200 Tm (Page 03 west band 1 row 10 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 184 Tm (Page 03 west band 1 row 11 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 168 Tm (Page 03 west band 1 row 12 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 152 Tm (Page 03 west band 1 row 13 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 136 Tm (Page 03 west band 1 row 14 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 120 Tm (Page 03 west band 1 row 15 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 104 Tm (Page 03 west band 1 row 16 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 88 Tm (Page 03 west band 1 row 17 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 72 Tm (Training uses a joint repre-) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 344 Tm (sentation of several classes.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 328 Tm (Page 03 east band 1 row 02 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 312 Tm (Page 03 east band 1 row 03 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 296 Tm (Page 03 east band 1 row 04 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 280 Tm (Page 03 east band 1 row 05 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 264 Tm (Page 03 east band 1 row 06 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 248 Tm (Page 03 east band 1 row 07 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 232 Tm (Page 03 east band 1 row 08 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 216 Tm (Page 03 east band 1 row 09 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 200 Tm (Page 03 east band 1 row 10 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 184 Tm (Page 03 east band 1 row 11 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 168 Tm (Page 03 east band 1 row 12 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 152 Tm (Page 03 east band 1 row 13 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 136 Tm (Page 03 east band 1 row 14 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 120 Tm (Page 03 east band 1 row 15 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 104 Tm (Page 03 east band 1 row 16 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 88 Tm (Page 03 east band 1 row 17 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 72 Tm (Page 03 east band 1 row 18 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 125 742 Tm (Review of graph models) Tj ET
+BT /F1 10 Tf 1 0 0 1 255 5 Tm (3) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 660 Tm (073) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 644 Tm (074) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 628 Tm (075) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 612 Tm (076) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 596 Tm (077) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 580 Tm (078) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 564 Tm (079) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 548 Tm (080) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 532 Tm (081) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 516 Tm (082) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 500 Tm (083) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 484 Tm (084) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 468 Tm (085) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 452 Tm (086) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 436 Tm (087) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 420 Tm (088) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 404 Tm (089) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 388 Tm (090) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 344 Tm (091) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 328 Tm (092) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 312 Tm (093) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 296 Tm (094) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 280 Tm (095) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 264 Tm (096) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 248 Tm (097) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 232 Tm (098) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 216 Tm (099) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 200 Tm (100) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 184 Tm (101) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 168 Tm (102) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 152 Tm (103) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 136 Tm (104) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 120 Tm (105) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 104 Tm (106) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 88 Tm (107) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 72 Tm (108) Tj ET
+BT /F1 11 Tf 1 0 0 1 100 810 Tm (NOT VISIBLE) Tj ET
+endstream
+endobj
+11 0 obj
+<< /Length 7354 >>
+stream
+BT /F1 12 Tf 1 0 0 1 17 686 Tm (Measuring the effect of context on the quality of graph partitions) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 660 Tm (Our comparisons use self-) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 644 Tm (attention and end-to-) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 628 Tm (end error rates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 612 Tm (Page 04 west band 0 row 04 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 596 Tm (Page 04 west band 0 row 05 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 580 Tm (Page 04 west band 0 row 06 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 564 Tm (Page 04 west band 0 row 07 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 548 Tm (Page 04 west band 0 row 08 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 532 Tm (Page 04 west band 0 row 09 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 516 Tm (Page 04 west band 0 row 10 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 500 Tm (Page 04 west band 0 row 11 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 484 Tm (Page 04 west band 0 row 12 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 468 Tm (Page 04 west band 0 row 13 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 452 Tm (Page 04 west band 0 row 14 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 436 Tm (Page 04 west band 0 row 15 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 420 Tm (Page 04 west band 0 row 16 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 404 Tm (Page 04 west band 0 row 17 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 388 Tm (Training uses a joint repre-) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 660 Tm (sentation of several classes.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 644 Tm (Page 04 east band 0 row 02 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 628 Tm (Page 04 east band 0 row 03 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 612 Tm (Page 04 east band 0 row 04 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 596 Tm (Page 04 east band 0 row 05 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 580 Tm (Page 04 east band 0 row 06 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 564 Tm (Page 04 east band 0 row 07 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 548 Tm (Page 04 east band 0 row 08 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 532 Tm (Page 04 east band 0 row 09 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 516 Tm (Page 04 east band 0 row 10 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 500 Tm (Page 04 east band 0 row 11 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 484 Tm (Page 04 east band 0 row 12 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 468 Tm (Page 04 east band 0 row 13 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 452 Tm (Page 04 east band 0 row 14 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 436 Tm (Page 04 east band 0 row 15 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 420 Tm (Page 04 east band 0 row 16 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 404 Tm (Page 04 east band 0 row 17 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 388 Tm (Page 04 east band 0 row 18 estimates.) Tj ET
+BT /F1 11 Tf 1 0 0 1 17 364 Tm (Figure 2. Model predictions for balanced and unbalanced graph partitions) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 344 Tm (Our comparisons use self-) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 328 Tm (attention and end-to-) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 312 Tm (end error rates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 296 Tm (Page 04 west band 1 row 04 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 280 Tm (Page 04 west band 1 row 05 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 264 Tm (Page 04 west band 1 row 06 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 248 Tm (Page 04 west band 1 row 07 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 232 Tm (Page 04 west band 1 row 08 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 216 Tm (Page 04 west band 1 row 09 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 200 Tm (Page 04 west band 1 row 10 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 184 Tm (Page 04 west band 1 row 11 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 168 Tm (Page 04 west band 1 row 12 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 152 Tm (Page 04 west band 1 row 13 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 136 Tm (Page 04 west band 1 row 14 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 120 Tm (Page 04 west band 1 row 15 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 104 Tm (Page 04 west band 1 row 16 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 88 Tm (Page 04 west band 1 row 17 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 22 72 Tm (Training uses a joint repre-) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 344 Tm (sentation of several classes.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 328 Tm (Page 04 east band 1 row 02 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 312 Tm (Page 04 east band 1 row 03 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 296 Tm (Page 04 east band 1 row 04 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 280 Tm (Page 04 east band 1 row 05 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 264 Tm (Page 04 east band 1 row 06 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 248 Tm (Page 04 east band 1 row 07 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 232 Tm (Page 04 east band 1 row 08 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 216 Tm (Page 04 east band 1 row 09 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 200 Tm (Page 04 east band 1 row 10 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 184 Tm (Page 04 east band 1 row 11 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 168 Tm (Page 04 east band 1 row 12 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 152 Tm (Page 04 east band 1 row 13 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 136 Tm (Page 04 east band 1 row 14 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 120 Tm (Page 04 east band 1 row 15 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 104 Tm (Page 04 east band 1 row 16 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 88 Tm (Page 04 east band 1 row 17 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 296 72 Tm (Page 04 east band 1 row 18 estimates.) Tj ET
+BT /F1 10 Tf 1 0 0 1 125 742 Tm (Jones and Lee) Tj ET
+BT /F1 10 Tf 1 0 0 1 255 5 Tm (4) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 660 Tm (109) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 644 Tm (110) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 628 Tm (111) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 612 Tm (112) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 596 Tm (113) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 580 Tm (114) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 564 Tm (115) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 548 Tm (116) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 532 Tm (117) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 516 Tm (118) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 500 Tm (119) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 484 Tm (120) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 468 Tm (121) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 452 Tm (122) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 436 Tm (123) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 420 Tm (124) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 404 Tm (125) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 388 Tm (126) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 344 Tm (127) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 328 Tm (128) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 312 Tm (129) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 296 Tm (130) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 280 Tm (131) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 264 Tm (132) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 248 Tm (133) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 232 Tm (134) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 216 Tm (135) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 200 Tm (136) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 184 Tm (137) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 168 Tm (138) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 152 Tm (139) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 136 Tm (140) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 120 Tm (141) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 104 Tm (142) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 88 Tm (143) Tj ET
+BT /F1 8 Tf 1 0 0 1 -25 72 Tm (144) Tj ET
+BT /F1 11 Tf 1 0 0 1 100 810 Tm (NOT VISIBLE) Tj ET
+endstream
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000133 00000 n 
+0000000228 00000 n 
+0000000410 00000 n 
+0000000593 00000 n 
+0000000778 00000 n 
+0000000963 00000 n 
+0000008377 00000 n 
+0000015782 00000 n 
+0000023197 00000 n 
+trailer
+<< /Root 1 0 R /Size 12 >>
+startxref
+30603
+%%EOF

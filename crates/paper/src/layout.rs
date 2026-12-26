@@ -1,4 +1,4 @@
-use super::{Context, Glyph, Line, PageText, Role};
+use super::{Context, Edge, Glyph, Line, PageText, Role};
 use std::cmp::Ordering;
 
 pub struct Layout {
@@ -15,27 +15,40 @@ pub(super) struct Segment {
     right: f64,
     y: f64,
     margin: u8,
+    position: [f64; 2],
+    solo: bool,
+    row: usize,
     artifact: bool,
 }
 
 impl Segment {
-    pub(super) fn edge(&self) -> Option<(u8, String)> {
-        if self.margin == 0 {
+    pub(super) fn edge(&self, page: u32) -> Option<(Edge, [f64; 2])> {
+        if self.margin == 0 || self.artifact {
             return None;
         }
-        let text = self
-            .text
-            .split_whitespace()
-            .map(|word| {
-                if word.chars().all(|c| c.is_ascii_digit()) {
-                    "#"
-                } else {
-                    word
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        Some((self.margin, text))
+        let text = self.text.trim();
+        let bracketed = text.strip_prefix('[').and_then(|s| s.strip_suffix(']'));
+        let digits = bracketed.unwrap_or(text);
+        if digits.bytes().all(|b| b.is_ascii_digit()) {
+            // Require a lone page number in the bottom center. Its offset
+            // from the physical page must be constant across the sequence.
+            if self.margin != 4
+                || !self.solo
+                || digits.len() > 6
+                || (self.position[0] - 0.5).abs() > 0.1
+            {
+                return None;
+            }
+            let offset = digits.parse::<i64>().ok()? - i64::from(page);
+            return Some((
+                Edge::Folio {
+                    bracketed: bracketed.is_some(),
+                    offset,
+                },
+                self.position,
+            ));
+        }
+        Some((Edge::Running(self.margin, text.to_owned()), self.position))
     }
     fn order(&self, other: &Self) -> Ordering {
         self.y
@@ -54,7 +67,7 @@ fn frame(g: &Glyph, [w, h]: [f64; 2]) -> [f64; 4] {
     }
 }
 
-fn segment(glyphs: &[Glyph], size: [f64; 2], em: f64) -> Segment {
+fn segment(glyphs: &[Glyph], size: [f64; 2], em: f64, row: usize) -> Segment {
     let [left, _, width, height] = frame(&glyphs[0], size);
     let y = glyphs[0].baseline;
     let mut right = left;
@@ -109,6 +122,9 @@ fn segment(glyphs: &[Glyph], size: [f64; 2], em: f64) -> Segment {
         right,
         y,
         margin,
+        position: [center / width, y / height],
+        solo: false,
+        row,
         artifact: false,
     }
 }
@@ -166,35 +182,45 @@ fn label(line: usize, s: &Segment, size: [f64; 2], em: f64, right: bool) -> Opti
 }
 
 fn mark_numbers(lines: &mut Vec<Segment>, size: [f64; 2], em: f64, right: bool) {
-    let mut previous: Option<Label> = None;
-    let mut prior_step: Option<(Label, u32)> = None;
     let mut cuts = vec![0; lines.len()];
-    for (i, s) in lines.iter().enumerate() {
-        let Some(current) = label(i, s, size, em, right) else {
+    let candidates: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.artifact)
+        .filter_map(|(i, s)| label(i, s, size, em, right))
+        .collect();
+    // Two aligned numbers alone can be paragraph subjects. Require a
+    // regular run, counting unnumbered baselines as well as numbered ones.
+    for run in candidates.windows(3) {
+        let [a, b, c] = [run[0], run[1], run[2]];
+        let step = b.value.saturating_sub(a.value);
+        let first = &lines[a.line];
+        let middle = &lines[b.line];
+        let last = &lines[c.line];
+        let stride = middle.row - first.row;
+        if step == 0 || c.value != b.value + step || last.row - middle.row != stride {
             continue;
-        };
-        if let Some(prev) = previous {
-            let last = &lines[prev.line];
-            let aligned = last.glyphs[0].turn == s.glyphs[0].turn
-                && last.y < s.y
-                && (prev.x - current.x).abs() <= em;
-            let step = current.value.saturating_sub(prev.value);
-            if aligned && step > 0 {
-                // A larger stride needs three aligned observations.
-                let triple = prior_step.filter(|(_, delta)| *delta == step);
-                if step == 1 || triple.is_some() {
-                    cuts[prev.line] = prev.digits;
-                    cuts[i] = current.digits;
-                    if let Some((first, _)) = triple {
-                        cuts[first.line] = first.digits;
-                    }
-                }
-                prior_step = Some((prev, step));
-            } else {
-                prior_step = None;
+        }
+        // Sparse line labels must be standalone, with one baseline
+        // per counted line. Never bridge prose with numeric prefixes.
+        if stride != 1
+            && (stride != step as usize
+                || run.iter().any(|l| l.digits != lines[l.line].glyphs.len()))
+        {
+            continue;
+        }
+        let dy = middle.y - first.y;
+        let next = last.y - middle.y;
+        if first.glyphs[0].turn == last.glyphs[0].turn
+            && (a.x - b.x).abs().max((b.x - c.x).abs()) <= em
+            && dy.min(next) >= 0.7 * em * stride as f64
+            && dy.max(next) <= 2.5 * em * stride as f64
+            && (dy - next).abs() <= 0.25 * dy.min(next)
+        {
+            for label in run {
+                cuts[label.line] = label.digits;
             }
         }
-        previous = Some(current);
     }
     for (line, digits) in cuts.into_iter().enumerate() {
         if digits == 0 {
@@ -210,9 +236,9 @@ fn mark_numbers(lines: &mut Vec<Segment>, size: [f64; 2], em: f64, right: bool) 
                 digits
             });
             let (number, body) = if right { (b, a) } else { (a, b) };
-            let mut artifact = segment(number, size, em);
+            let mut artifact = segment(number, size, em, s.row);
             artifact.artifact = true;
-            *s = segment(body, size, em);
+            *s = segment(body, size, em, s.row);
             lines.push(artifact);
         }
     }
@@ -230,6 +256,7 @@ impl Layout {
         glyphs.sort_by(|a, b| a.turn.cmp(&b.turn).then(a.baseline.total_cmp(&b.baseline)));
         let mut lines = Vec::new();
         let mut rest = &mut glyphs[..];
+        let mut row_id = 0;
         while let Some(first) = rest.first() {
             let n = rest.partition_point(|g| {
                 g.turn == first.turn && g.baseline - first.baseline <= 0.35 * em
@@ -241,6 +268,7 @@ impl Layout {
                     .total_cmp(&frame(b, size)[0])
                     .then(a.raw.cmp(&b.raw))
             });
+            let before = lines.len();
             let mut start = 0;
             let mut right = f64::NEG_INFINITY;
             for i in 0..=row.len() {
@@ -254,13 +282,17 @@ impl Layout {
                         end -= 1;
                     }
                     if start < end {
-                        lines.push(segment(&row[start..end], size, em));
+                        lines.push(segment(&row[start..end], size, em, row_id));
                     }
                     start = i;
                 }
                 if i < row.len() {
                     right = right.max(frame(&row[i], size)[1]);
                 }
+            }
+            row_id += 1;
+            if lines.len() == before + 1 {
+                lines[before].solo = true;
             }
         }
         mark_numbers(&mut lines, size, em, false);
@@ -277,12 +309,10 @@ impl Layout {
     }
 
     pub fn finish(&self, ctx: &Context) -> PageText {
-        let (mut body, artifacts): (Vec<_>, Vec<_>) = self.lines.iter().partition(|l| {
-            !l.artifact
-                && !l
-                    .edge()
-                    .is_some_and(|key| ctx.repeated(key, self.page_index))
-        });
+        let (mut body, artifacts): (Vec<_>, Vec<_>) = self
+            .lines
+            .iter()
+            .partition(|l| !l.artifact && !ctx.repeated(l, self.page_index));
         body.sort_by(|a, b| a.order(b));
         let mut ordered = Vec::new();
         let mut left = f64::INFINITY;

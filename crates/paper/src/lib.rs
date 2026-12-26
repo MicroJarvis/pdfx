@@ -132,19 +132,42 @@ impl PageText {
     }
 }
 
-/// Cross-page evidence, computed before publishing the definitive logical stream.
+#[derive(Eq, Hash, PartialEq)]
+enum Edge {
+    Running(u8, String),
+    Folio { bracketed: bool, offset: i64 },
+}
+
+#[derive(Clone, Copy)]
+struct Occurrence {
+    page: u32,
+    position: [f64; 2],
+}
+
+/// Local evidence for running heads, folios and repeated marginal text.
+pub const EDGE_RADIUS: u32 = 2;
+
 #[derive(Default)]
 pub struct Context {
-    edges: HashMap<(u8, String), Vec<u32>>,
+    edges: HashMap<Edge, Vec<Occurrence>>,
     words: HashMap<String, u32>,
 }
 
 impl Context {
-    pub fn observe(&mut self, page: &Layout) {
+    pub fn observe_edges(&mut self, page: &Layout) {
         for line in &page.lines {
-            if let Some(edge) = line.edge() {
-                self.edges.entry(edge).or_default().push(page.page_index);
+            if let Some((key, position)) = line.edge(page.page_index) {
+                self.edges.entry(key).or_default().push(Occurrence {
+                    page: page.page_index,
+                    position,
+                });
             }
+        }
+    }
+
+    pub fn observe(&mut self, page: &Layout) {
+        self.observe_edges(page);
+        for line in &page.lines {
             for word in line
                 .text
                 .split(|c: char| !c.is_alphabetic() && !matches!(c, '-' | '‐'))
@@ -158,11 +181,51 @@ impl Context {
             }
         }
     }
-    fn repeated(&self, key: (u8, String), page: u32) -> bool {
-        self.edges
-            .get(&key)
-            .is_some_and(|pages| pages.iter().any(|&other| other.abs_diff(page) == 1))
+    // Window and batch callers supply the same two-page neighborhood.
+    // Never infer a page-number series from the shape of a single token.
+    fn repeated(&self, line: &layout::Segment, page: u32) -> bool {
+        let Some((edge, [x, y])) = line.edge(page) else {
+            return false;
+        };
+        let Some(hits) = self.edges.get(&edge) else {
+            return false;
+        };
+        let mut before = [false; EDGE_RADIUS as usize];
+        let mut after = [false; EDGE_RADIUS as usize];
+        for hit in hits {
+            let delta = hit.page.abs_diff(page);
+            if delta == 0
+                || delta > EDGE_RADIUS
+                || (hit.position[0] - x).abs() > 0.015
+                || (hit.position[1] - y).abs() > 0.005
+            {
+                continue;
+            }
+            match edge {
+                Edge::Running(margin, _) => {
+                    if delta == 1 || margin == 3 {
+                        return true;
+                    }
+                }
+                Edge::Folio { .. } => {
+                    let side = if hit.page < page {
+                        &mut before
+                    } else {
+                        &mut after
+                    };
+                    side[delta as usize - 1] = true;
+                }
+            }
+        }
+        (before[0] && before[1]) || (after[0] && after[1]) || (before[0] && after[0])
     }
+
+    pub fn needs_edge_evidence(&self, page: &Layout) -> bool {
+        page.lines.iter().any(|line| {
+            line.edge(page.page_index).is_some() && !self.repeated(line, page.page_index)
+        })
+    }
+
     fn keep_hyphen(&self, left: &str, right: &str) -> bool {
         let prefix = left
             .rsplit(|c: char| !c.is_alphabetic())
@@ -272,6 +335,78 @@ mod tests {
             3
         );
         page.validate(0).unwrap();
+    }
+
+    #[test]
+    fn isolated_or_interrupted_numbers_are_not_a_column() {
+        for input in [
+            layout(&[("410", 12, 100), ("411", 12, 200), ("412", 12, 300)]),
+            layout(&[
+                ("410", 12, 100),
+                ("Prose", 60, 110),
+                ("411", 12, 120),
+                ("More", 60, 130),
+                ("412", 12, 140),
+            ]),
+            layout(&[("410", 12, 100), ("411", 12, 110), ("412", 12, 133)]),
+        ] {
+            let p = input.finish(&Context::default());
+            assert!(p.lines.iter().all(|l| l.role == Role::Body));
+            for value in ["410", "411", "412"] {
+                assert!(p.text.contains(value));
+            }
+        }
+    }
+
+    #[test]
+    fn protect_moving_headers_and_ambiguous_references() {
+        for samples in [
+            [("Moving", 50, 35), ("Moving", 180, 35), ("Moving", 350, 35)],
+            [
+                ("Unique 1", 50, 35),
+                ("Unique 2", 50, 35),
+                ("Unique 3", 50, 35),
+            ],
+            [("[8]", 280, 760), ("[9]", 280, 760), ("[7]", 280, 760)],
+            [("[8]", 280, 760), ("9", 280, 760), ("[10]", 280, 760)],
+            [("[8]", 80, 760), ("[9]", 80, 760), ("[10]", 80, 760)],
+            [("[8]", 280, 760), ("[9]", 280, 748), ("[10]", 280, 765)],
+        ] {
+            let mut ctx = Context::default();
+            let mut pages = Vec::new();
+            for (i, sample) in samples.iter().enumerate() {
+                let mut p = layout(&[*sample, ("Text", 100, 200)]);
+                p.page_index = i as u32;
+                ctx.observe(&p);
+                pages.push(p);
+            }
+            for page in pages {
+                let p = page.finish(&ctx);
+                assert!(p.lines.iter().all(|l| l.role == Role::Body), "{samples:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn require_three_isolated_folios() {
+        for (count, peer) in [(2, false), (3, true), (3, false)] {
+            let mut ctx = Context::default();
+            let mut pages = Vec::new();
+            for (i, number) in ["[8]", "[9]", "[10]"].iter().take(count).enumerate() {
+                let mut rows = vec![(*number, 280, 760), ("Text", 100, 200)];
+                if peer {
+                    rows.push(("Note", 70 + 40 * i as u32, 760));
+                }
+                let mut p = layout(&rows);
+                p.page_index = i as u32;
+                ctx.observe(&p);
+                pages.push(p);
+            }
+            for page in pages {
+                let p = page.finish(&ctx);
+                assert_eq!(p.text.contains('['), peer || count < 3);
+            }
+        }
     }
 
     #[test]

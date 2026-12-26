@@ -490,3 +490,6 @@ async fn spanning_abstract_and_review_numbers_at_every_publication() {
     }
     h.reset();
 }
+
+#[path = "index/margins.rs"]
+mod margins;

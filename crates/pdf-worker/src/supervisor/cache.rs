@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-const VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-2";
+const VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-3";
 const GEOMETRY: &str = "visual-normalized-v1";
 
 /// A single writer for the app, with no snapshot or authorization retained.

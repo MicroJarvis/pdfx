@@ -1,0 +1,84 @@
+{
+  "annual": [
+    "2000 was the first year of data collection.\nWe sampled every month.\n2001 was the final year of data collection.",
+    "2002 was the first year of data collection.\nWe sampled every month.\n2003 was the final year of data collection.",
+    "2004 was the first year of data collection.\nWe sampled every month.\n2005 was the final year of data collection.",
+    "2006 was the first year of data collection.\nWe sampled every month.\n2007 was the final year of data collection."
+  ],
+  "yearGap": [
+    "2000 was the first year of data collection.\nWe sampled every month.\n2002 was the final year of data collection.",
+    "2002 was the first year of data collection.\nWe sampled every month.\n2004 was the final year of data collection.",
+    "2004 was the first year of data collection.\nWe sampled every month.\n2006 was the final year of data collection.",
+    "2006 was the first year of data collection.\nWe sampled every month.\n2008 was the final year of data collection."
+  ],
+  "interior": [
+    "2000 was the first year of data collection.\nWe sampled every month.\n2001 was the final year of data collection.",
+    "2002 was the first year of data collection.\nWe sampled every month.\n2003 was the final year of data collection.",
+    "2004 was the first year of data collection.\nWe sampled every month.\n2005 was the final year of data collection.",
+    "2006 was the first year of data collection.\nWe sampled every month.\n2007 was the final year of data collection."
+  ],
+  "small": [
+    "Trial 01 reported 2020.\nTrial 02 reported 2021.\nTrial 03 reported 2022.\nTrial 04 reported 2023.\nTrial 05 reported 2024.",
+    "Trial 06 reported 2020.\nTrial 07 reported 2021.\nTrial 08 reported 2022.\nTrial 09 reported 2023.\nTrial 10 reported 2024.",
+    "Trial 11 reported 2020.\nTrial 12 reported 2021.\nTrial 13 reported 2022.\nTrial 14 reported 2023.\nTrial 15 reported 2024.",
+    "Trial 16 reported 2020.\nTrial 17 reported 2021.\nTrial 18 reported 2022.\nTrial 19 reported 2023.\nTrial 20 reported 2024."
+  ],
+  "odd": [
+    "Measuring the effect of context on the quality of graph partitions\nOur comparisons use self-attention and end-to-end error rates.\nPage 01 west band 0 row 04 estimates.\nPage 01 west band 0 row 05 estimates.\nPage 01 west band 0 row 06 estimates.\nPage 01 west band 0 row 07 estimates.\nPage 01 west band 0 row 08 estimates.\nPage 01 west band 0 row 09 estimates.\nPage 01 west band 0 row 10 estimates.\nPage 01 west band 0 row 11 estimates.\nPage 01 west band 0 row 12 estimates.\nPage 01 west band 0 row 13 estimates.\nPage 01 west band 0 row 14 estimates.\nPage 01 west band 0 row 15 estimates.\nPage 01 west band 0 row 16 estimates.\nPage 01 west band 0 row 17 estimates.\nTraining uses a joint representation of several classes.\nPage 01 east band 0 row 02 estimates.\nPage 01 east band 0 row 03 estimates.\nPage 01 east band 0 row 04 estimates.\nPage 01 east band 0 row 05 estimates.\nPage 01 east band 0 row 06 estimates.\nPage 01 east band 0 row 07 estimates.\nPage 01 east band 0 row 08 estimates.\nPage 01 east band 0 row 09 estimates.\nPage 01 east band 0 row 10 estimates.\nPage 01 east band 0 row 11 estimates.\nPage 01 east band 0 row 12 estimates.\nPage 01 east band 0 row 13 estimates.\nPage 01 east band 0 row 14 estimates.\nPage 01 east band 0 row 15 estimates.\nPage 01 east band 0 row 16 estimates.\nPage 01 east band 0 row 17 estimates.\nPage 01 east band 0 row 18 estimates.\nFigure 2. Model predictions for balanced and unbalanced graph partitions\nOur comparisons use self-attention and end-to-end error rates.\nPage 01 west band 1 row 04 estimates.\nPage 01 west band 1 row 05 estimates.\nPage 01 west band 1 row 06 estimates.\nPage 01 west band 1 row 07 estimates.\nPage 01 west band 1 row 08 estimates.\nPage 01 west band 1 row 09 estimates.\nPage 01 west band 1 row 10 estimates.\nPage 01 west band 1 row 11 estimates.\nPage 01 west band 1 row 12 estimates.\nPage 01 west band 1 row 13 estimates.\nPage 01 west band 1 row 14 estimates.\nPage 01 west band 1 row 15 estimates.\nPage 01 west band 1 row 16 estimates.\nPage 01 west band 1 row 17 estimates.\nTraining uses a joint representation of several classes.\nPage 01 east band 1 row 02 estimates.\nPage 01 east band 1 row 03 estimates.\nPage 01 east band 1 row 04 estimates.\nPage 01 east band 1 row 05 estimates.\nPage 01 east band 1 row 06 estimates.\nPage 01 east band 1 row 07 estimates.\nPage 01 east band 1 row 08 estimates.\nPage 01 east band 1 row 09 estimates.\nPage 01 east band 1 row 10 estimates.\nPage 01 east band 1 row 11 estimates.\nPage 01 east band 1 row 12 estimates.\nPage 01 east band 1 row 13 estimates.\nPage 01 east band 1 row 14 estimates.\nPage 01 east band 1 row 15 estimates.\nPage 01 east band 1 row 16 estimates.\nPage 01 east band 1 row 17 estimates.\nPage 01 east band 1 row 18 estimates.",
+    "Measuring the effect of context on the quality of graph partitions\nOur comparisons use self-attention and end-to-end error rates.\nPage 02 west band 0 row 04 estimates.\nPage 02 west band 0 row 05 estimates.\nPage 02 west band 0 row 06 estimates.\nPage 02 west band 0 row 07 estimates.\nPage 02 west band 0 row 08 estimates.\nPage 02 west band 0 row 09 estimates.\nPage 02 west band 0 row 10 estimates.\nPage 02 west band 0 row 11 estimates.\nPage 02 west band 0 row 12 estimates.\nPage 02 west band 0 row 13 estimates.\nPage 02 west band 0 row 14 estimates.\nPage 02 west band 0 row 15 estimates.\nPage 02 west band 0 row 16 estimates.\nPage 02 west band 0 row 17 estimates.\nTraining uses a joint representation of several classes.\nPage 02 east band 0 row 02 estimates.\nPage 02 east band 0 row 03 estimates.\nPage 02 east band 0 row 04 estimates.\nPage 02 east band 0 row 05 estimates.\nPage 02 east band 0 row 06 estimates.\nPage 02 east band 0 row 07 estimates.\nPage 02 east band 0 row 08 estimates.\nPage 02 east band 0 row 09 estimates.\nPage 02 east band 0 row 10 estimates.\nPage 02 east band 0 row 11 estimates.\nPage 02 east band 0 row 12 estimates.\nPage 02 east band 0 row 13 estimates.\nPage 02 east band 0 row 14 estimates.\nPage 02 east band 0 row 15 estimates.\nPage 02 east band 0 row 16 estimates.\nPage 02 east band 0 row 17 estimates.\nPage 02 east band 0 row 18 estimates.\nFigure 2. Model predictions for balanced and unbalanced graph partitions\nOur comparisons use self-attention and end-to-end error rates.\nPage 02 west band 1 row 04 estimates.\nPage 02 west band 1 row 05 estimates.\nPage 02 west band 1 row 06 estimates.\nPage 02 west band 1 row 07 estimates.\nPage 02 west band 1 row 08 estimates.\nPage 02 west band 1 row 09 estimates.\nPage 02 west band 1 row 10 estimates.\nPage 02 west band 1 row 11 estimates.\nPage 02 west band 1 row 12 estimates.\nPage 02 west band 1 row 13 estimates.\nPage 02 west band 1 row 14 estimates.\nPage 02 west band 1 row 15 estimates.\nPage 02 west band 1 row 16 estimates.\nPage 02 west band 1 row 17 estimates.\nTraining uses a joint representation of several classes.\nPage 02 east band 1 row 02 estimates.\nPage 02 east band 1 row 03 estimates.\nPage 02 east band 1 row 04 estimates.\nPage 02 east band 1 row 05 estimates.\nPage 02 east band 1 row 06 estimates.\nPage 02 east band 1 row 07 estimates.\nPage 02 east band 1 row 08 estimates.\nPage 02 east band 1 row 09 estimates.\nPage 02 east band 1 row 10 estimates.\nPage 02 east band 1 row 11 estimates.\nPage 02 east band 1 row 12 estimates.\nPage 02 east band 1 row 13 estimates.\nPage 02 east band 1 row 14 estimates.\nPage 02 east band 1 row 15 estimates.\nPage 02 east band 1 row 16 estimates.\nPage 02 east band 1 row 17 estimates.\nPage 02 east band 1 row 18 estimates.",
+    "Measuring the effect of context on the quality of graph partitions\nOur comparisons use self-attention and end-to-end error rates.\nPage 03 west band 0 row 04 estimates.\nPage 03 west band 0 row 05 estimates.\nPage 03 west band 0 row 06 estimates.\nPage 03 west band 0 row 07 estimates.\nPage 03 west band 0 row 08 estimates.\nPage 03 west band 0 row 09 estimates.\nPage 03 west band 0 row 10 estimates.\nPage 03 west band 0 row 11 estimates.\nPage 03 west band 0 row 12 estimates.\nPage 03 west band 0 row 13 estimates.\nPage 03 west band 0 row 14 estimates.\nPage 03 west band 0 row 15 estimates.\nPage 03 west band 0 row 16 estimates.\nPage 03 west band 0 row 17 estimates.\nTraining uses a joint representation of several classes.\nPage 03 east band 0 row 02 estimates.\nPage 03 east band 0 row 03 estimates.\nPage 03 east band 0 row 04 estimates.\nPage 03 east band 0 row 05 estimates.\nPage 03 east band 0 row 06 estimates.\nPage 03 east band 0 row 07 estimates.\nPage 03 east band 0 row 08 estimates.\nPage 03 east band 0 row 09 estimates.\nPage 03 east band 0 row 10 estimates.\nPage 03 east band 0 row 11 estimates.\nPage 03 east band 0 row 12 estimates.\nPage 03 east band 0 row 13 estimates.\nPage 03 east band 0 row 14 estimates.\nPage 03 east band 0 row 15 estimates.\nPage 03 east band 0 row 16 estimates.\nPage 03 east band 0 row 17 estimates.\nPage 03 east band 0 row 18 estimates.\nFigure 2. Model predictions for balanced and unbalanced graph partitions\nOur comparisons use self-attention and end-to-end error rates.\nPage 03 west band 1 row 04 estimates.\nPage 03 west band 1 row 05 estimates.\nPage 03 west band 1 row 06 estimates.\nPage 03 west band 1 row 07 estimates.\nPage 03 west band 1 row 08 estimates.\nPage 03 west band 1 row 09 estimates.\nPage 03 west band 1 row 10 estimates.\nPage 03 west band 1 row 11 estimates.\nPage 03 west band 1 row 12 estimates.\nPage 03 west band 1 row 13 estimates.\nPage 03 west band 1 row 14 estimates.\nPage 03 west band 1 row 15 estimates.\nPage 03 west band 1 row 16 estimates.\nPage 03 west band 1 row 17 estimates.\nTraining uses a joint representation of several classes.\nPage 03 east band 1 row 02 estimates.\nPage 03 east band 1 row 03 estimates.\nPage 03 east band 1 row 04 estimates.\nPage 03 east band 1 row 05 estimates.\nPage 03 east band 1 row 06 estimates.\nPage 03 east band 1 row 07 estimates.\nPage 03 east band 1 row 08 estimates.\nPage 03 east band 1 row 09 estimates.\nPage 03 east band 1 row 10 estimates.\nPage 03 east band 1 row 11 estimates.\nPage 03 east band 1 row 12 estimates.\nPage 03 east band 1 row 13 estimates.\nPage 03 east band 1 row 14 estimates.\nPage 03 east band 1 row 15 estimates.\nPage 03 east band 1 row 16 estimates.\nPage 03 east band 1 row 17 estimates.\nPage 03 east band 1 row 18 estimates.",
+    "Measuring the effect of context on the quality of graph partitions\nOur comparisons use self-attention and end-to-end error rates.\nPage 04 west band 0 row 04 estimates.\nPage 04 west band 0 row 05 estimates.\nPage 04 west band 0 row 06 estimates.\nPage 04 west band 0 row 07 estimates.\nPage 04 west band 0 row 08 estimates.\nPage 04 west band 0 row 09 estimates.\nPage 04 west band 0 row 10 estimates.\nPage 04 west band 0 row 11 estimates.\nPage 04 west band 0 row 12 estimates.\nPage 04 west band 0 row 13 estimates.\nPage 04 west band 0 row 14 estimates.\nPage 04 west band 0 row 15 estimates.\nPage 04 west band 0 row 16 estimates.\nPage 04 west band 0 row 17 estimates.\nTraining uses a joint representation of several classes.\nPage 04 east band 0 row 02 estimates.\nPage 04 east band 0 row 03 estimates.\nPage 04 east band 0 row 04 estimates.\nPage 04 east band 0 row 05 estimates.\nPage 04 east band 0 row 06 estimates.\nPage 04 east band 0 row 07 estimates.\nPage 04 east band 0 row 08 estimates.\nPage 04 east band 0 row 09 estimates.\nPage 04 east band 0 row 10 estimates.\nPage 04 east band 0 row 11 estimates.\nPage 04 east band 0 row 12 estimates.\nPage 04 east band 0 row 13 estimates.\nPage 04 east band 0 row 14 estimates.\nPage 04 east band 0 row 15 estimates.\nPage 04 east band 0 row 16 estimates.\nPage 04 east band 0 row 17 estimates.\nPage 04 east band 0 row 18 estimates.\nFigure 2. Model predictions for balanced and unbalanced graph partitions\nOur comparisons use self-attention and end-to-end error rates.\nPage 04 west band 1 row 04 estimates.\nPage 04 west band 1 row 05 estimates.\nPage 04 west band 1 row 06 estimates.\nPage 04 west band 1 row 07 estimates.\nPage 04 west band 1 row 08 estimates.\nPage 04 west band 1 row 09 estimates.\nPage 04 west band 1 row 10 estimates.\nPage 04 west band 1 row 11 estimates.\nPage 04 west band 1 row 12 estimates.\nPage 04 west band 1 row 13 estimates.\nPage 04 west band 1 row 14 estimates.\nPage 04 west band 1 row 15 estimates.\nPage 04 west band 1 row 16 estimates.\nPage 04 west band 1 row 17 estimates.\nTraining uses a joint representation of several classes.\nPage 04 east band 1 row 02 estimates.\nPage 04 east band 1 row 03 estimates.\nPage 04 east band 1 row 04 estimates.\nPage 04 east band 1 row 05 estimates.\nPage 04 east band 1 row 06 estimates.\nPage 04 east band 1 row 07 estimates.\nPage 04 east band 1 row 08 estimates.\nPage 04 east band 1 row 09 estimates.\nPage 04 east band 1 row 10 estimates.\nPage 04 east band 1 row 11 estimates.\nPage 04 east band 1 row 12 estimates.\nPage 04 east band 1 row 13 estimates.\nPage 04 east band 1 row 14 estimates.\nPage 04 east band 1 row 15 estimates.\nPage 04 east band 1 row 16 estimates.\nPage 04 east band 1 row 17 estimates.\nPage 04 east band 1 row 18 estimates."
+  ],
+  "cycle": [
+    "Result 1.",
+    "Result 2.",
+    "Result 3.",
+    "Result 4.",
+    "Result 5.",
+    "Result 6.",
+    "Result 7.",
+    "Result 8.",
+    "Result 9.",
+    "Result 10.",
+    "Result 11.",
+    "Result 12."
+  ],
+  "constant": [
+    "Result 1.",
+    "Result 2.",
+    "Result 3.",
+    "Result 4.",
+    "Result 5.",
+    "Result 6.",
+    "Result 7.",
+    "Result 8.",
+    "Result 9.",
+    "Result 10.",
+    "Result 11.",
+    "Result 12."
+  ],
+  "footers": [
+    "Body text.",
+    "Body text.",
+    "Body text.",
+    "Body text."
+  ],
+  "ref": [
+    "Trial 01 reported 2020.\nTrial 02 reported 2021.\nTrial 03 reported 2022.\nTrial 04 reported 2023.\nTrial 05 reported 2024.",
+    "Trial 06 reported 2020.\nTrial 07 reported 2021.\nTrial 08 reported 2022.\nTrial 09 reported 2023.\nTrial 10 reported 2024.",
+    "Trial 11 reported 2020.\nTrial 12 reported 2021.\nTrial 13 reported 2022.\nTrial 14 reported 2023.\nTrial 15 reported 2024.",
+    "Trial 16 reported 2020.\nTrial 17 reported 2021.\nTrial 18 reported 2022.\nTrial 19 reported 2023.\nTrial 20 reported 2024."
+  ],
+  "plain": [
+    "Trial 01 reported 2020.\nTrial 02 reported 2021.\nTrial 03 reported 2022.\nTrial 04 reported 2023.\nTrial 05 reported 2024.",
+    "Trial 06 reported 2020.\nTrial 07 reported 2021.\nTrial 08 reported 2022.\nTrial 09 reported 2023.\nTrial 10 reported 2024.",
+    "Trial 11 reported 2020.\nTrial 12 reported 2021.\nTrial 13 reported 2022.\nTrial 14 reported 2023.\nTrial 15 reported 2024.",
+    "Trial 16 reported 2020.\nTrial 17 reported 2021.\nTrial 18 reported 2022.\nTrial 19 reported 2023.\nTrial 20 reported 2024."
+  ],
+  "bracketBody": [
+    "[1] Trial 1 in 2020.\n[2] Trial 2 in 2021.\n[3] Trial 3 in 2022.\n[4] Trial 4 in 2023.\n[5] Trial 5 in 2024.",
+    "[6] Trial 6 in 2020.\n[7] Trial 7 in 2021.\n[8] Trial 8 in 2022.\n[9] Trial 9 in 2023.\n[10] Trial 10 in 2024.",
+    "[11] Trial 11 in 2020.\n[12] Trial 12 in 2021.\n[13] Trial 13 in 2022.\n[14] Trial 14 in 2023.\n[15] Trial 15 in 2024.",
+    "[16] Trial 16 in 2020.\n[17] Trial 17 in 2021.\n[18] Trial 18 in 2022.\n[19] Trial 19 in 2023.\n[20] Trial 20 in 2024."
+  ]
+}

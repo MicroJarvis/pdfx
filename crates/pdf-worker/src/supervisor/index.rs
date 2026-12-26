@@ -2,7 +2,7 @@
 //! existing pipe one page at a time. CPU and SQLite work run off the UI thread.
 use super::{cache::Store, *};
 use pdfx_contracts::PageIndex;
-use pdfx_paper::{Context, Layout, PageText};
+use pdfx_paper::{Context, EDGE_RADIUS, Layout, PageText};
 use std::{collections::BTreeMap, sync::Weak, time::Instant};
 use tokio::{runtime::Handle, sync::watch};
 
@@ -242,7 +242,9 @@ impl Run {
                 // Discard obsolete speculative pages on a fast scroll. Keep
                 // the current background batch bounded even for 10k pages.
                 pending.retain(|&id, _| {
-                    wanted.contains(&id) || (done.saturating_sub(1)..=done + batch(n)).contains(&id)
+                    wanted.contains(&id)
+                        || (done.saturating_sub(EDGE_RADIUS)..done + batch(n) + EDGE_RADIUS)
+                            .contains(&id)
                 });
                 let mut visible = HashMap::new();
                 let mut context = Context::default();
@@ -271,6 +273,40 @@ impl Run {
                     }
                     if count > GLYPH_BUDGET {
                         return Err(ErrorCode::Limit);
+                    }
+                }
+                if self
+                    .window
+                    .has_changed()
+                    .map_err(|_| ErrorCode::Cancelled)?
+                {
+                    continue;
+                }
+                // A three-page first window cannot confirm the middle page
+                // of an alternating header. Read only missing edge evidence.
+                // Extra pages never enter the visible set or the word counts.
+                let lo = window.first.saturating_sub(2).max(done);
+                let hi = (window.last + 3).min(n);
+                let neighbors = (lo.saturating_sub(EDGE_RADIUS)..lo)
+                    .rev()
+                    .chain(hi..(hi + EDGE_RADIUS).min(n));
+                for id in neighbors {
+                    if self
+                        .window
+                        .has_changed()
+                        .map_err(|_| ErrorCode::Cancelled)?
+                    {
+                        break;
+                    }
+                    let mut nearby =
+                        lo.max(id.saturating_sub(EDGE_RADIUS))..hi.min(id + EDGE_RADIUS + 1);
+                    if !nearby.any(|i| context.needs_edge_evidence(&pending[&i])) {
+                        continue;
+                    }
+                    if let Some(layout) = pending.get(&id) {
+                        context.observe_edges(layout);
+                    } else {
+                        context.observe_edges(&self.load(id)?);
                     }
                 }
                 if self
@@ -310,8 +346,7 @@ impl Run {
                     .map_err(|_| ErrorCode::Cancelled)?;
                 continue;
             }
-            // One overlapping page on each side supplies evidence for
-            // repeated running heads even at a batch boundary.
+            // Keep two pages on both sides, including at a glyph-budget cut.
             let limit = (done + batch(n)).min(n);
             let mut end = done;
             let mut count = 0;
@@ -322,16 +357,21 @@ impl Run {
                 count += page.glyph_count();
                 end += 1;
             }
-            if end < n && !pending.contains_key(&end) {
-                pending.insert(end, self.load(end)?);
+            let evidence_end = (end + EDGE_RADIUS).min(n);
+            if let Some(id) = (end..evidence_end).find(|id| !pending.contains_key(id)) {
+                pending.insert(id, self.load(id)?);
                 if n > 100 {
                     std::thread::sleep(Duration::from_millis(2));
                 }
                 continue;
             }
             let mut context = Context::default();
-            for i in done.saturating_sub(1)..(end + 1).min(n) {
-                context.observe(&pending[&i]);
+            for i in done.saturating_sub(EDGE_RADIUS)..evidence_end {
+                if (done.saturating_sub(1)..end + 1).contains(&i) {
+                    context.observe(&pending[&i]);
+                } else {
+                    context.observe_edges(&pending[&i]);
+                }
             }
             let pages: Vec<_> = (done..end)
                 .map(|i| Arc::new(pending[&i].finish(&context)))
@@ -355,7 +395,7 @@ impl Run {
                     Ok(())
                 })
             })?;
-            pending.retain(|&id, _| end < n && id >= end - 1);
+            pending.retain(|&id, _| end < n && id >= end.saturating_sub(EDGE_RADIUS));
             done = end;
         }
     }
