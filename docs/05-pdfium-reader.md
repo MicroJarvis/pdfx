@@ -98,3 +98,34 @@ node -e 'for (const [k,p] of Object.entries(require("./package-lock.json").packa
 - 新增直接 Rust 依赖均提供 MIT 或 Apache-2.0 许可。pdfium-render 为 MIT OR Apache-2.0，rfd、tokio 为 MIT。前端锁文件未变，运行依赖为 React、React DOM、scheduler（MIT）及 Tauri API（Apache-2.0 OR MIT）。未发现 GPLv3 运行依赖。传递链含 libloading 0.9.1（ISC）。已有依赖图还含 MPL-2.0、Unicode-3.0、Zlib 等条款，如 selectors、option-ext、ICU、zlib-rs，开发工具 lightningcss 为 MPL-2.0。
 - 上游归档根 LICENSE 为 MIT，licenses/pdfium.txt 含 BSD 三条款与 Apache 文本。otool 显示 dylib 仅外链 Apple 系统框架和 libSystem。包内另有 abseil、highway、dragonbox、llvm-libc 的 Apache 或附例外文本，dragonbox 另附 Boost，agg23 为许可式声明，fast_float、lcms、simdutf、HarfBuzz 为 MIT 类。FreeType 按 FTL，OpenJPEG 为 BSD，libjpeg-turbo 含 IJG/BSD，libpng、zlib、ICU 分别保留 PNG、zlib、Unicode 及第三方声明。ICU 通知中的 GPLv3 段落针对 config.guess 构建脚本并附 Autoconf 例外，归档无该脚本，运行路径不引入它。
 - 此分支不提交或打包 dylib。严格限定 MIT、Apache-2.0、BSD 三类时，上述其他许可仍需单独裁决。保留缓存内所有声明。正式分发前按 04 §6.3 补齐最终二进制和内置字体来源、SBOM、归属和 NOTICE、许可复核、签名及公证。未满足前不得据本次开发机检查放行发布。
+
+## 万页翻页的可选诊断
+
+仅 macOS 的 debug 构建可显式启用 `reader-trace`（包含 `reader-smoke`）。它只给 main 窗口的 long-visible 和 long-hide 安装观测，安装时核对编译目录下固定万页夹具的完整 SHA-256。默认没有观测。正常发行版和仅启用 reader-smoke 的壳不链接观测器，两种壳执行相同的 tests/reader-smoke.js。不得对用户文件使用。
+
+离线用例只处理合成记录，不启动窗口。要求 Python 3.10+ 和项目 Node 环境。
+
+```sh
+node tests/check-reader-trace.mjs
+python3 -B tests/test_trace_ledger.py -v
+```
+
+在已经准备好前端、固定 PDFium 和同版 release worker 的工作树中运行。输出目录须为新目录。仅在独占空闲、解锁、亮屏、允许动画的真实 2× 桌面启动。以下示例预留五分钟，按实际授权改用明确的截止时间戳。
+
+```sh
+node tests/reader-fixtures.mjs
+out=$(mktemp -d "$PWD/target/reader-trace.XXXXXX")
+mkdir "$out/raw" "$out/trace"
+cargo build --offline --locked -p pdfx --features reader-smoke
+cp target/debug/pdfx target/release/pdfx-pdf-worker "$out/raw/"
+cargo build --offline --locked -p pdfx --features reader-trace
+cp target/debug/pdfx target/release/pdfx-pdf-worker "$out/trace/"
+python3 -B tests/reader_trace.py "$out/desk" "$out/raw/pdfx" "$out/trace/pdfx" --until $(($(date +%s)+300))
+# 即使采集中断，也可另开输出目录只读重算
+python3 -B tests/trace_ledger.py "$out/desk" "$out/desk/plan" "$out/replay"
+```
+
+- 驱动预存全计划，启动后记 PID，在读到真实 DPR 和文件身份后核对父子进程、proc_pidpath 和同目录 worker 的摘要。仅在被测进程内按本窗口对象匹配滚轮、惯性阶段、鼠标类别、焦点、激活和遮挡，不采键入内容，不申请系统权限。会话检查仅判断桌面可用性，空闲时长不能说明哪个窗口收到输入。遇锁屏、休眠、冲突或期限不足则停止，保留已完成、在途和未启动位置。
+- 观测组 `PDFX_READER_TRACE=observe` 与原壳各按上文两模式各三进程。另两进程 `wheel` 仅在第 3 击、329% 第二轮上一页之后，向当前测试 NSWindow 内命中的视图直接送一次 212 像素滚轮。可见组约 64 ms，隐藏组在实际恢复时请求。没有全局投递、补点、锁位或延迟补滚。预期原断言仍失败，只有本地正控与 WK 滚轮、首次异位、保留新位置和原超时都符合时才记为阳性，独立于主测。不得用合成轨迹或新通过撤销历史失败。
+- `.log` 是逐行写入的原始流。WK 非阻塞发送，最多 32 个未决请求，原生有界队列 256 项并由专用线程写出，结束才排空。驱动按行无缓冲落盘，无法保证强杀时未送达的尾部或断电持久性。序号、丢弃数、末尾计数和校时缺失均需审查。丢失、进程中断、未送达的系统事件和不完整采样都不能解释为没有输入。原壳仅有原生测试日志。
+- `ledger/turns.csv` 保留原始 landing JSON，inset 缺失和 null 以 inset_present 区分，均判失败。已见滚动行或按钮而无 landing 记 interrupted，未见启动记 not-started。进程退出码独立于单击判定。`processes.json` 记录校时、缺口和分账。`*.jsonl` 逐条保存原始数据及相对按钮时标，按原始序号核实相邻事件。每个观测进程在开始及每击取五次 performance.now 与 CLOCK_UPTIME_RAW 往返，局部选最小 RTT 中点，原生回调使用最近校准点。半 RTT 加一个 WK 步长仅估计量化和往返误差，另记偏移极差，不能涵盖调度延迟。异端同毫秒先后不可靠。原生序号取最近收到的按钮号，边界处应结合原始时标。布局投影按带 left 的 scrollTo、脚本定位按 scrollHeight、翻页按其余目标识别。first 是同步位置之后首次采到异位，须结合 landing 截点剔除下一轮准备动作。时限、稳定、显隐及像素最终仍以原壳断言为准。

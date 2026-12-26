@@ -17,3 +17,4 @@ tauri = { version = "2", features = [] }
 [features]
 custom-protocol = ["tauri/custom-protocol"]
 reader-smoke = ["custom-protocol"]
+reader-trace = ["reader-smoke"]

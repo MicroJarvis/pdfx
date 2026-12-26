@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tauri::{Manager, State, WebviewWindow, ipc::Response, webview::PageLoadEvent};
 
+#[cfg(all(reader_trace, debug_assertions))]
+mod trace;
+
 fn authorize(window: &WebviewWindow) -> Result<(), ErrorCode> {
     if window.label() == "main" {
         Ok(())
@@ -205,8 +208,12 @@ fn smoke_hide(window: WebviewWindow) {
 #[cfg(all(debug_assertions, feature = "reader-smoke"))]
 #[tauri::command]
 fn smoke_exit(app: tauri::AppHandle, passed: Option<bool>, report: String) {
+    #[cfg(all(reader_trace, debug_assertions))]
+    trace::landing(&report);
     println!("WebView smoke: {report}");
     if let Some(passed) = passed {
+        #[cfg(all(reader_trace, debug_assertions))]
+        trace::finish();
         app.exit(if passed { 0 } else { 1 });
     }
 }
@@ -264,9 +271,13 @@ fn main() {
                     Ok("long-reopen") => webview.eval("window.pdfxLongMode = 'reopen'").unwrap(),
                     _ => {}
                 }
-                webview
-                    .eval(include_str!("../../tests/reader-smoke.js"))
-                    .unwrap();
+                let smoke = include_str!("../../tests/reader-smoke.js");
+                #[cfg(all(reader_trace, debug_assertions))]
+                if let Some(control) = trace::mode(webview.label()) {
+                    webview.eval(trace::script(smoke, control)).unwrap();
+                    return;
+                }
+                webview.eval(smoke).unwrap();
             }
         });
     #[cfg(all(debug_assertions, feature = "reader-smoke"))]
@@ -276,6 +287,8 @@ fn main() {
         open_document,
         render_page,
         cancel_stream,
+        #[cfg(all(reader_trace, debug_assertions))]
+        trace::reader_trace,
         smoke_hide,
         smoke_exit
     ]);
