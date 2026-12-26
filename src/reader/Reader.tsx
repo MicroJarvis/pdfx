@@ -46,7 +46,7 @@ interface TileProps {
   doc: Document;
   tile: Tile;
   view: View;
-  schedule: ReturnType<typeof scheduler>;
+  schedule: ReturnType<typeof scheduler> | null;
   retry: number;
   fail: (error: unknown) => void;
 }
@@ -56,6 +56,7 @@ function PageTile({ doc, tile, view, schedule, retry, fail }: TileProps) {
   const [x, y] = tile.tileOrigin;
   const [w, h] = tile.fullSize;
   useEffect(() => {
+    if (!schedule) return;
     const canvas = ref.current!;
     const abort = new AbortController();
     const remove = schedule(canvas, async () => {
@@ -78,9 +79,11 @@ function PageTile({ doc, tile, view, schedule, retry, fail }: TileProps) {
 
 const clamp = (zoom: number) => Math.min(8, Math.max(0.01, zoom));
 
-function Viewer({ doc, revoke }: { doc: Document; revoke: (reason: unknown) => void }) {
+function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; revoke: (reason: unknown) => void }) {
   const ref = useRef<HTMLElement>(null);
-  const schedule = useMemo(scheduler, []);
+  // Opening invalidates the old epoch before the new handle arrives. Abort
+  // pending tiles, keep painted canvases, and resume if the picker is cancelled.
+  const schedule = useMemo(() => opening ? null : scheduler(), [opening]);
   const [box, setBox] = useState<Bounds>({ width: 0, height: 0, top: 0, left: 0 });
   const [dpr, setDpr] = useState(window.devicePixelRatio);
   const pinchStart = useRef(1);
@@ -205,11 +208,18 @@ function Viewer({ doc, revoke }: { doc: Document; revoke: (reason: unknown) => v
 
   const jump = (i: number) => {
     const el = ref.current!;
-    const instant = document.hidden || matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // WebKit can abandon a smooth scroll anywhere on a compressed track,
+    // even while visible. Commit the target now so later input always wins.
+    const instant = pages.height > pages.track || document.hidden ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches;
     const row = pages.rows[i]!;
     const top = pages.physical(row.top - Math.max(20, (box.height - row.height) / 2));
-    el.scrollTo({ top, behavior: instant ? "instant" : "smooth" });
-    if (instant) setBox(old => ({ ...old, top: el.scrollTop }));
+    el.scrollTo({ top: instant ? Math.round(top) : top, behavior: instant ? "instant" : "smooth" });
+    if (instant) {
+      const next = { ...box, top: el.scrollTop, left: el.scrollLeft };
+      remember(next);
+      setBox(next);
+    }
   };
   const rows = view.viewRev ? visible(pages, { ...box, top: logicalTop }, view) : [];
   return <>
@@ -259,7 +269,7 @@ export function Reader() {
     {busy ? "正在打开…" : "打开 PDF"}</button>;
   return <div className="reader">
     <header><strong>PDFX</strong><span>{doc?.name ?? "本地阅读"}</span>{doc && button}</header>
-    {doc ? <Viewer key={doc.docHandle} doc={doc} revoke={revoke} /> :
+    {doc ? <Viewer key={doc.docHandle} doc={doc} opening={busy} revoke={revoke} /> :
       <main className="empty">
         <svg width="110" height="128" viewBox="0 0 110 128" aria-hidden="true">
           <g stroke="currentColor" strokeWidth="2" strokeLinejoin="round">

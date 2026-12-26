@@ -52,7 +52,7 @@ fn smoke_path() -> std::path::PathBuf {
     base.join(match std::env::var("PDFX_SMOKE_FIXTURE").as_deref() {
         Ok("a1") => "target/reader-a1.pdf",
         Ok("a2") => "target/reader-a2.pdf",
-        Ok("long") => "target/reader-long.pdf",
+        Ok("long" | "long-visible" | "long-hide" | "long-reopen") => "target/reader-long.pdf",
         Ok("units") => "tests/units.pdf",
         _ => "tests/rotations.pdf",
     })
@@ -164,6 +164,21 @@ fn packet(outcome: Outcome, phase: &str) -> Result<Response, ErrorCode> {
 
 #[cfg(all(debug_assertions, feature = "reader-smoke"))]
 #[tauri::command]
+fn smoke_hide(window: WebviewWindow) {
+    if std::env::var("PDFX_SMOKE_FIXTURE").as_deref() != Ok("long-hide") {
+        return;
+    }
+    // Allow for IPC and window server latency. Measure real visibility in WK.
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(25));
+        window.hide().unwrap();
+        std::thread::sleep(Duration::from_millis(650));
+        window.show().unwrap();
+    });
+}
+
+#[cfg(all(debug_assertions, feature = "reader-smoke"))]
+#[tauri::command]
 fn smoke_exit(app: tauri::AppHandle, passed: Option<bool>, report: String) {
     println!("WebView smoke: {report}");
     if let Some(passed) = passed {
@@ -188,6 +203,12 @@ fn main() {
                         .eval(format!("window.pdfxAccessFixture = '{}'", mode))
                         .unwrap();
                 }
+                match std::env::var("PDFX_SMOKE_FIXTURE").as_deref() {
+                    Ok("long-visible") => webview.eval("window.pdfxLongMode = 'visible'").unwrap(),
+                    Ok("long-hide") => webview.eval("window.pdfxLongMode = 'hide'").unwrap(),
+                    Ok("long-reopen") => webview.eval("window.pdfxLongMode = 'reopen'").unwrap(),
+                    _ => {}
+                }
                 webview
                     .eval(include_str!("../../tests/reader-smoke.js"))
                     .unwrap();
@@ -199,6 +220,7 @@ fn main() {
         open_document,
         render_page,
         cancel_stream,
+        smoke_hide,
         smoke_exit
     ]);
     #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
@@ -214,6 +236,14 @@ fn main() {
         let mut context = context;
         // Keep the entire 1120 × 760 fixture viewport available on macOS.
         context.config_mut().app.windows[0].decorations = false;
+        // A shown but occluded WK window can remain hidden to the page.
+        // Only the visibility tests require controlled foreground exposure.
+        if matches!(
+            std::env::var("PDFX_SMOKE_FIXTURE").as_deref(),
+            Ok("long-visible" | "long-hide")
+        ) {
+            context.config_mut().app.windows[0].always_on_top = true;
+        }
         context.config_mut().app.windows[0].background_throttling =
             Some(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
         std::thread::spawn(|| {

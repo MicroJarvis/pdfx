@@ -43,7 +43,7 @@
     el.dispatchEvent(new Event("gesturestart"));
     el.dispatchEvent(Object.assign(new Event("gesturechange"), {scale: target / zoom()}));
   };
-  async function turn(n, label) {
+  async function turn(n, label, restored = () => true) {
     const compressed = Number(el.dataset.height) > el.scrollHeight;
     const trace = () => log("turn to " + n + " " + document.visibilityState +
       " scrollTop " + el.scrollTop + " current " + find("nav span").textContent);
@@ -60,7 +60,7 @@
         last = el.scrollTop;
         since = performance.now();
       }
-      if (!current(n) || !sample(n) || performance.now() - since < 160) return false;
+      if (!restored() || !current(n) || !sample(n) || performance.now() - since < 160) return false;
       const ratio = (Number(el.dataset.height) - el.clientHeight) / (el.scrollHeight - el.clientHeight);
       return ratio <= 1 || Math.abs(area(page(n)).top - area(el).top - 20) <= Math.ceil(ratio);
     });
@@ -137,7 +137,72 @@
     await continuous(2);
     await turn(3, "下一页");
   }
+  async function longTurn(n, label, cycle) {
+    const mode = window.pdfxLongMode;
+    if (!mode) return turn(n, label);
+    check(!document.hidden && !matchMedia("(prefers-reduced-motion: reduce)").matches,
+      "requires visible window and motion enabled");
+    const changes = [];
+    const start = performance.now();
+    const record = () => changes.push([document.visibilityState, performance.now() - start]);
+    document.addEventListener("visibilitychange", record);
+    const hide = mode === "hide";
+    if (hide) void window.__TAURI_INTERNALS__.invoke("smoke_hide");
+    // turn() clicks synchronously before its first await. Even a WebKit
+    // animation that happens to finish must not be needed to reach this Y.
+    const finished = turn(n, label, () => !document.hidden && (!hide || changes.length >= 2));
+    const initial = el.scrollTop;
+    try {
+      await finished;
+    } finally {
+      document.removeEventListener("visibilitychange", record);
+      const actual = document.elementFromPoint(...center())?.closest("section");
+      const actualPage = Number(actual?.ariaLabel?.split(" ")[1]);
+      const result = {
+        mode, cycle, percent: Math.round(zoom()*100), target: n, changes,
+        elapsed: performance.now()-start, nav: find("nav span").textContent,
+        actual: actual?.ariaLabel, initial, top: el.scrollTop,
+        inset: page(n) && area(page(n)).top-area(el).top, rgba: sample(n),
+        actualRgba: sample(actualPage),
+      };
+      await log("landing " + JSON.stringify(result));
+    }
+    check(performance.now()-start < 18000, "turn exceeded 18s");
+    check(initial === el.scrollTop, "compressed turn did not commit on click");
+    check(document.elementFromPoint(...center())?.closest("section") === page(n), "wrong center page");
+    check(changes.map(([state]) => state).join() === (hide ? "hidden,visible" : ""), "visibility sequence");
+    if (hide) {
+      const hiddenAt = changes[0][1];
+      const duration = changes[1][1] - hiddenAt;
+      check(Math.abs(hiddenAt-33) <= 15 && Math.abs(duration-650) <= 50, "hide timing");
+    }
+  }
   async function long() {
+    if (window.pdfxLongMode === "reopen") {
+      pinch(9); // Clamp at exactly 8 even with a fractional fit scale.
+      await wait("800%", () => Number(el.dataset.renderZoom) === 8);
+      await bottom(10000);
+      click("上一页");
+      await delay(10);
+      check(current(9999), "expected a pending turn on the old handle");
+      let stale = false;
+      const alerts = new MutationObserver(records => {
+        for (const record of records) for (const node of record.addedNodes) {
+          if (node instanceof Element && node.matches('[role="alert"]')) stale = true;
+        }
+      });
+      alerts.observe(document.body, {childList: true, subtree: true});
+      find(".open").click();
+      await wait("new handle", () => find(".viewport") && find(".viewport") !== el);
+      el = find(".viewport");
+      await landed(1);
+      await delay(900);
+      alerts.disconnect();
+      check(!stale && current(1) && el.scrollTop === 0 && sample(1) === "0,0,255,255",
+        "old turn interfered with reopen");
+      await log("reopened at page 1 without stale alerts, RGBA " + sample(1));
+      return;
+    }
     for (let i=0;i<5;i++) {
       const prior = zoom();
       click("放大");
@@ -148,18 +213,20 @@
       if (percent===800) pinch(8);
       await wait("scale " + percent, () => Math.round(zoom()*100) === percent);
       await wait("redraw", () => el.dataset.renderZoom === el.dataset.zoom && (percent !== 800 || revision() > old));
-      await bottom(10000);
-      check(Math.abs(Number(el.dataset.height)-height)<1 && el.scrollHeight <= 16000000, "track " + el.dataset.height);
-      check(!page(1) && Math.abs(area(page(10000)).bottom-area(el).bottom+20)<2, "truncated end");
-      const red = sample(10000);
-      check(red === "255,0,0,255","last red " + red);
-      await turn(9999, "上一页");
-      const blue = sample(9999);
-      check(blue === "0,0,255,255", "previous blue " + blue);
-      await turn(10000, "下一页");
-      check(sample(10000)===red, "next red");
-      await log(percent + "% logical " + el.dataset.height + " scrollHeight " + el.scrollHeight +
-        " 10000 -> 9999 -> 10000 RGBA " + red + " / " + blue + " / " + sample(10000));
+      for (let cycle=1; cycle <= (window.pdfxLongMode ? 3 : 1); cycle++) {
+        await bottom(10000);
+        check(Math.abs(Number(el.dataset.height)-height)<1 && el.scrollHeight <= 16000000, "track " + el.dataset.height);
+        check(!page(1) && Math.abs(area(page(10000)).bottom-area(el).bottom+20)<2, "truncated end");
+        const red = sample(10000);
+        check(red === "255,0,0,255","last red " + red);
+        await longTurn(9999, "上一页", cycle);
+        const blue = sample(9999);
+        check(blue === "0,0,255,255", "previous blue " + blue);
+        await longTurn(10000, "下一页", cycle);
+        check(sample(10000)===red, "next red");
+        await log(percent + "% logical " + el.dataset.height + " scrollHeight " + el.scrollHeight +
+          " 10000 -> 9999 -> 10000 RGBA " + red + " / " + blue + " / " + sample(10000));
+      }
     }
   }
   async function units() {
