@@ -18,6 +18,7 @@ pub struct Frame<T> {
 pub enum Command {
     Health,
     Open { size: usize },
+    Extract { page_index: u32 },
     Render(Render),
 }
 
@@ -25,6 +26,7 @@ pub enum Command {
 pub enum Response {
     Ready,
     Opened { access: Access, pages: Vec<Page> },
+    Extracted { page_index: u32, size: usize },
     Rendered(Bitmap),
 }
 
@@ -58,6 +60,7 @@ impl Access {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Page {
+    pub geometry_version: pdfx_contracts::GeometryVersion,
     pub page_index: u32,
     pub width: f64,
     pub height: f64,

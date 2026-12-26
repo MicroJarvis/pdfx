@@ -94,6 +94,7 @@ pub fn read(bytes: Rc<Vec<u8>>) -> Result<Vec<Page>, ErrorCode> {
             1.
         };
         let mut page = Page {
+            geometry_version: pdfx_contracts::GeometryVersion::VisualNormalizedV1,
             page_index: index.get(),
             pdf_rotate: attrs.rotation,
             user_unit,

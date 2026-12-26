@@ -1,5 +1,6 @@
 //! The entire native engine lifetime, including Drop, lives on this thread.
 mod access;
+mod extract;
 mod geometry;
 use pdfium_render::prelude::*;
 use pdfx_contracts::{ErrorCode, stream::Cursor};
@@ -48,7 +49,7 @@ fn open(engine: &Pdfium, bytes: Vec<u8>, epoch: u32) -> Result<Open<'_>, ErrorCo
     }
     for page in &pages {
         // FPDF_GetPageSizeByIndexF checks native geometry without loading
-        // page contents. Only a render request may call FPDF_LoadPage.
+        // page contents. Only render and text requests may call FPDF_LoadPage.
         let size = document
             .pages()
             .page_size(page.page_index as i32)
@@ -102,6 +103,11 @@ fn render(doc: &Open<'_>, args: Render, pixels: &mut Vec<u8>) -> Reply {
 
 fn main() -> Result<(), &'static str> {
     let engine = load()?;
+    // Initialize PDFium's system font mapper during engine startup. This
+    // empty in-memory document is discarded before accepting any snapshot.
+    if let Ok(mut blank) = engine.create_new_pdf() {
+        let _ = blank.fonts_mut().helvetica();
+    }
     let mut doc = None;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
@@ -155,6 +161,10 @@ fn main() -> Result<(), &'static str> {
                     response
                 })
             }
+            Command::Extract { page_index } => match &doc {
+                Some(d) if d.epoch == epoch => extract::extract(d, page_index, &mut pixels),
+                _ => Err(ErrorCode::StaleHandle),
+            },
             Command::Render(args) => match &doc {
                 Some(d) if d.epoch == epoch => render(d, args, &mut pixels),
                 _ => Err(ErrorCode::StaleHandle),

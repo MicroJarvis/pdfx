@@ -112,7 +112,17 @@ async fn direct_worker_clears_document_on_rejection() {
             .await
             .unwrap();
             assert_eq!(reply.unwrap_err(), ErrorCode::StaleHandle);
-            println!("{generator}-{kind} worker PDF_LOCKED then STALE_HANDLE");
+            let extract = wire::Command::Extract { page_index: 0 };
+            let reply = tokio::time::timeout(
+                BUDGET,
+                exchange(&mut input, &mut output, key(epoch, 3), extract, &[]),
+            )
+            .await
+            .unwrap();
+            assert_eq!(reply.unwrap_err(), ErrorCode::StaleHandle);
+            println!(
+                "{generator}-{kind} worker PDF_LOCKED then STALE_HANDLE for render and extract"
+            );
         }
     }
     drop(input);

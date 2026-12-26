@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Envelope } from "../contracts/bindings";
-import { pageIndex } from "../src/ipc/region";
+import { geometryVersion, pageIndex } from "../src/ipc/region";
 import vectors from "./contracts.json";
 import { documentPacket, tilePixels, type Page, type Tile } from "../src/ipc/pdf";
 import { layout, pageAt, project, readingPoint, visible } from "../src/reader/layout";
@@ -37,7 +37,7 @@ it("checks identity, generation, tile dimensions and byte count before drawing",
 it("virtualizes a 1000-page strip and keeps DPR out of layout", () => {
   const pages: Page[] = Array.from({ length: 1000 }, (_, i) => ({
     pageIndex: pageIndex(i, 1000), width: 612, height: 792, userUnit: 1, pdfRotate: 0,
-    mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792],
+    geometryVersion, mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792],
   }));
   const strip = layout(pages, view.zoom, 1280);
   const box = { width: 1280, height: 800, top: strip.rows[500]!.top, left: 0 };
@@ -53,7 +53,7 @@ it("virtualizes a 1000-page strip and keeps DPR out of layout", () => {
 
 const unitPage: Page = {
   pageIndex: pageIndex(0, 1), width: 800, height: 600, userUnit: 2, pdfRotate: 90,
-  mediaBox: [0, 0, 340, 440], cropBox: [10, 20, 310, 420],
+  geometryVersion, mediaBox: [0, 0, 340, 440], cropBox: [10, 20, 310, 420],
 };
 
 it("validates canonical IDs and effective geometry on received documents", () => {
@@ -63,7 +63,7 @@ it("validates canonical IDs and effective geometry on received documents", () =>
   expect(parse(vectors.docId).pages[0]).toEqual(unitPage);
   for (const bad of vectors.invalidDocIds) expect(() => parse(bad)).toThrow("PROTOCOL_ERROR");
   for (const bad of [{ userUnit: 0 }, { userUnit: 1 }, { userUnit: 75001 }, { width: 1600 },
-    { pdfRotate: 45 }, { cropBox: [10, 20, 310, 420, 100] }]) {
+    { geometryVersion: "v2" }, { geometryVersion: undefined }, { pdfRotate: 45 }, { cropBox: [10, 20, 310, 420, 100] }]) {
     expect(() => parse(vectors.docId, bad)).toThrow("PROTOCOL_ERROR");
   }
 });
@@ -84,7 +84,7 @@ it.each(vectors.projections)("matches PDFium at zoom $zoom, DPR $dpr, U=$unit", 
 it("keeps all 10000 pages addressable across bounded scroll and zoom", () => {
   const pages = Array.from({ length: 10000 }, (_, i): Page => ({
     pageIndex: pageIndex(i, 10000), width: 612, height: 792, userUnit: 1, pdfRotate: 0,
-    mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792],
+    geometryVersion, mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792],
   }));
   const box = { width: 1120, height: 671, top: 0, left: 0 };
   const small = layout(pages, 1, box.width, box.height);

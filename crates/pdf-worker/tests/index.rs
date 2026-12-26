@@ -1,0 +1,373 @@
+use pdfx_contracts::{ErrorCode, stream::Envelope};
+use pdfx_paper::Role;
+use pdfx_pdf_worker::{Action, Document, IndexStatus, Output, Supervisor, sha256, wire::Render};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+const HASH: &str = "6fc8d666de4f9bdb0461154b7d3b780465d845519f2de178df603d15b9c0909f";
+fn paper() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/paper.pdf")
+}
+fn host() -> (Supervisor, PathBuf) {
+    let dir = paper()
+        .parent()
+        .unwrap()
+        .join("../target/s3")
+        .join(uuid::Uuid::new_v4().to_string());
+    (
+        Supervisor::new(env!("CARGO_BIN_EXE_pdfx-pdf-worker").into()).with_cache(dir.clone()),
+        dir,
+    )
+}
+fn key(epoch: u32, id: u32) -> Envelope {
+    Envelope {
+        v: 1,
+        epoch,
+        seq: 0,
+        request_id: format!("r{id}"),
+        stream_id: format!("s{id}"),
+    }
+}
+async fn open(h: &Supervisor, epoch: u32, path: PathBuf) -> Result<Document, ErrorCode> {
+    let o = h
+        .execute(key(epoch, 0), Action::Open(path), Duration::from_secs(30))
+        .await?;
+    let Output::Opened(d) = o.result? else {
+        panic!()
+    };
+    Ok(d)
+}
+async fn wait(h: &Supervisor, d: &Document, rev: u32, page: u32, complete: bool) -> IndexStatus {
+    let start = Instant::now();
+    loop {
+        let status = h
+            .viewport(h.epoch(), &d.doc_handle, rev, page, page)
+            .unwrap();
+        assert!(
+            status.error.is_none() && start.elapsed() < Duration::from_secs(20),
+            "{status:?}"
+        );
+        if status.ready && (!complete || status.pages == d.page_count) {
+            return status;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+fn expected() -> String {
+    let mut lines = vec!["Learning representations for synthetic scientific documents".to_owned()];
+    for band in 0..2 {
+        if band == 1 {
+            lines
+                .push("Table 1. Summary of the two experimental conditions across cohorts.".into());
+        }
+        lines.push("We start this comparison with self-attention in the first experiment.".into());
+        for j in 3..=17 {
+            lines.push(format!("Left {band}.{j:02} in the original experiment."));
+        }
+        lines.push("The method yields a compact representation with a smaller error.".into());
+        for j in 2..=18 {
+            lines.push(format!("Right {band}.{j:02} reports the standard error."));
+        }
+    }
+    lines.join("\n")
+}
+
+#[tokio::test]
+async fn paper_order_location_and_reopen() {
+    let (h, dir) = host();
+    h.prepare().await.unwrap();
+    let before = std::fs::read(paper()).unwrap();
+    assert_eq!(sha256(&before), HASH);
+    let d = open(&h, 1, paper()).await.unwrap();
+    let s = wait(&h, &d, 0, 0, true).await;
+    println!("cold {s:?} dir={}", dir.display());
+    let expected = expected();
+    let mut chars = 0;
+    for i in 0..15 {
+        wait(&h, &d, i + 1, i, true).await;
+        let p = h.text_page(1, &d.doc_handle, i).unwrap();
+        p.validate(i).unwrap();
+        assert_eq!(p.text, expected);
+        chars += p.source.len();
+        let margins = p
+            .lines
+            .iter()
+            .filter(|l| l.role == Role::MarginArtifact)
+            .collect::<Vec<_>>();
+        assert_eq!(margins.len(), 38);
+        let label = format!("{:03}", 36 * i + 1);
+        assert!(margins.iter().any(|l| {
+            l.glyphs
+                .clone()
+                .map(|i| p.glyphs[i as usize].ch)
+                .collect::<String>()
+                == label
+        }));
+        let offset = expected.find("representation with").unwrap();
+        let (left, g) = p.locate(offset + 4).unwrap();
+        let (right, next) = p.locate(offset + 5).unwrap();
+        assert_eq!(left + 1, right);
+        assert_eq!(g.ch, 'e');
+        assert_eq!(next.ch, 's');
+        assert_eq!(p.offsets(g.raw).next().unwrap(), offset + 4);
+        assert!(
+            p.glyphs
+                .iter()
+                .any(|g| g.ch == '-' && p.offsets(g.raw).next().is_none())
+        );
+        // Independent glyph origin for right column initial s at (304,680).
+        // Compare against actual ink in the corresponding worker raster.
+        let [x, y] = [324. / 600., 110. / 800.];
+        let [u, v] = [[x, y], [1. - y, x], [1. - x, 1. - y], [y, 1. - x]][i as usize % 4];
+        let [l, t, r, b] = next.bbox;
+        assert!(
+            ((l + r) * 0.5 - u).abs() < 0.01 && ((t + b) * 0.5 - v).abs() < 0.012,
+            "{next:?}"
+        );
+        assert_eq!(next.turn, i as u8 % 4);
+        if i < 4 {
+            let args = Render {
+                page_index: i,
+                view_rev: 1,
+                zoom: 0.75,
+                dpr: 1.,
+                tile_origin: [0, 0],
+            };
+            let Output::Rendered(info, rgba) = h
+                .execute(
+                    key(1, i + 1),
+                    Action::Render {
+                        doc_handle: d.doc_handle.clone(),
+                        args,
+                    },
+                    Duration::from_secs(10),
+                )
+                .await
+                .unwrap()
+                .result
+                .unwrap()
+            else {
+                panic!()
+            };
+            let (w, h) = (info.width as f64, info.height as f64);
+            let ink = ((t * h).floor() as usize..(b * h).ceil() as usize).any(|y| {
+                ((l * w).floor() as usize..(r * w).ceil() as usize)
+                    .any(|x| rgba[4 * (y * w as usize + x)] < 150)
+            });
+            assert!(ink);
+            println!("page={i} s={:?} origin={u},{v} ink={ink}", next.bbox);
+        }
+    }
+    println!("chars={chars}, text/page={}", expected.chars().count());
+    let d2 = open(&h, 2, paper()).await.unwrap();
+    let status = wait(&h, &d2, 0, 0, true).await;
+    println!("warm {status:?}");
+    assert!(status.cached);
+    assert_eq!(
+        h.text_page(1, &d.doc_handle, 0).unwrap_err(),
+        ErrorCode::StaleHandle
+    );
+    assert_eq!(h.text_page(2, &d2.doc_handle, 0).unwrap().text, expected);
+    assert_eq!(before, std::fs::read(paper()).unwrap());
+    h.reset();
+}
+
+#[tokio::test]
+async fn viewport_priority_switch_reset_and_access_revocation() {
+    let (h, dir) = host();
+    let first = open(&h, 1, paper()).await.unwrap();
+    let status = wait(&h, &first, 2, 9, false).await;
+    assert_eq!(status.pages, 0, "foreground must publish before commit");
+    for i in 7..=11 {
+        assert_eq!(
+            h.text_page(1, &first.doc_handle, i).unwrap().text,
+            expected()
+        );
+    }
+    assert_eq!(
+        h.text_page(1, &first.doc_handle, 0).unwrap_err(),
+        ErrorCode::Busy
+    );
+    assert_eq!(
+        h.viewport(1, &first.doc_handle, 1, 2, 2).unwrap_err(),
+        ErrorCode::StaleHandle
+    );
+    assert_eq!(
+        h.viewport(1, &first.doc_handle, 3, 0, 15).unwrap_err(),
+        ErrorCode::BadInput
+    );
+    let second = open(&h, 2, paper().with_file_name("units.pdf"))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.text_page(1, &first.doc_handle, 9).unwrap_err(),
+        ErrorCode::StaleHandle
+    );
+    wait(&h, &second, 1, 1, true).await;
+    assert!(
+        h.text_page(2, &second.doc_handle, 1)
+            .unwrap()
+            .text
+            .is_empty()
+    );
+    let locked = paper()
+        .with_file_name("access")
+        .join("quartz-empty-allow.pdf");
+    assert_eq!(open(&h, 3, locked).await.unwrap_err(), ErrorCode::PdfLocked);
+    assert_eq!(
+        h.text_page(2, &second.doc_handle, 1).unwrap_err(),
+        ErrorCode::StaleHandle
+    );
+    let d = open(&h, 4, paper()).await.unwrap();
+    h.reset();
+    assert_eq!(
+        h.text_page(4, &d.doc_handle, 0).unwrap_err(),
+        ErrorCode::StaleHandle
+    );
+    let db = rusqlite::Connection::open(dir.join("cache.sqlite")).unwrap();
+    let (rows, docs): (usize, usize) = db
+        .query_row(
+            "SELECT count(*),count(DISTINCT cache_key) FROM text_page",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((rows, docs), (3, 1));
+    println!(
+        "foreground 7..11 before background, switch to scans, reject locked, reset: rows={rows} docs={docs}"
+    );
+}
+
+#[tokio::test]
+async fn failed_cache_never_reports_ready_or_returns_unchecked_text() {
+    let (h, dir) = host();
+    let d = open(&h, 1, paper()).await.unwrap();
+    wait(&h, &d, 0, 0, true).await;
+    let db = rusqlite::Connection::open(dir.join("cache.sqlite")).unwrap();
+    db.execute(
+        "UPDATE text_page SET logical_text='tampered' WHERE page_index=0",
+        [],
+    )
+    .unwrap();
+    let d = open(&h, 2, paper()).await.unwrap();
+    let start = Instant::now();
+    loop {
+        let status = h.viewport(2, &d.doc_handle, 0, 0, 0).unwrap();
+        assert!(!status.ready && start.elapsed() < Duration::from_secs(5));
+        if let Some(error) = status.error {
+            assert_eq!(error, ErrorCode::IoFailed);
+            assert_eq!(h.text_page(2, &d.doc_handle, 0).unwrap_err(), error);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    db.execute("DELETE FROM text_page WHERE page_index=0", [])
+        .unwrap();
+    let recovered = open(&h, 3, paper()).await.unwrap();
+    assert!(!wait(&h, &recovered, 0, 0, true).await.cached);
+    assert_eq!(
+        h.text_page(3, &recovered.doc_handle, 0).unwrap().text,
+        expected()
+    );
+    h.reset();
+}
+
+#[tokio::test]
+#[ignore = "run with node tests/index-bench.mjs for fresh host processes"]
+async fn sample() {
+    let (h, dir) = host();
+    if std::env::var_os("PDFX_PREPARE").is_some() {
+        h.prepare().await.unwrap();
+    }
+    let mut timings = Vec::new();
+    for epoch in 1..=2 {
+        let started = Instant::now();
+        let d = open(&h, epoch, paper()).await.unwrap();
+        let opened_us = started.elapsed().as_micros();
+        let status = wait(&h, &d, 0, 0, true).await;
+        assert_eq!(status.cached, epoch == 2);
+        assert_eq!(
+            h.text_page(epoch, &d.doc_handle, 0).unwrap().text,
+            expected()
+        );
+        assert_eq!(d.doc_id.as_str(), format!("sha256:{HASH}"));
+        timings.push(serde_json::json!({"openUs":opened_us,"status":status}));
+    }
+    let db = rusqlite::Connection::open(dir.join("cache.sqlite")).unwrap();
+    let (pages,chars):(usize,usize)=db.query_row("SELECT count(*),sum(length(logical_text)) FROM text_page WHERE geometry_version='visual-normalized-v1'",[],|row|Ok((row.get(0)?,row.get(1)?))).unwrap();
+    assert_eq!((pages, chars), (15, 15 * expected().len()));
+    println!(
+        "sample {}",
+        serde_json::json!({"pages":pages,"chars":chars,"timings":timings,"dir":dir})
+    );
+    h.reset();
+}
+
+#[tokio::test]
+async fn inherited_crops_and_proportional_font() {
+    let (h, _) = host();
+    let d = open(&h, 1, paper().with_file_name("rotations.pdf"))
+        .await
+        .unwrap();
+    wait(&h, &d, 1, 1, true).await;
+    for page in 0..4 {
+        let p = h.text_page(1, &d.doc_handle, page).unwrap();
+        let mut lines = vec!["PDFX / Fig. 1"];
+        if page == 0 {
+            lines.extend(["Original typesetting, one column."; 12]);
+        } else {
+            lines.extend(["First column"; 12]);
+            lines.extend(["Second column"; 12]);
+        }
+        assert_eq!(p.text, lines.join("\n"));
+    }
+    h.reset();
+}
+
+#[tokio::test]
+async fn killed_index_worker_fails_once_and_reopens_cleanly() {
+    let (h, dir) = host();
+    h.reset();
+    let Output::Ready(pid) = h
+        .execute(key(1, 0), Action::Health, Duration::from_secs(10))
+        .await
+        .unwrap()
+        .result
+        .unwrap()
+    else {
+        panic!()
+    };
+    let d = open(&h, 2, paper()).await.unwrap();
+    assert!(
+        std::process::Command::new("/bin/kill")
+            .arg("-KILL")
+            .arg(pid.to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let start = Instant::now();
+    loop {
+        let state = h.viewport(2, &d.doc_handle, 0, 0, 0).unwrap();
+        assert_eq!(state.pages, 0);
+        if let Some(error) = state.error {
+            assert_eq!(error, ErrorCode::StreamBroken);
+            assert_eq!(h.text_page(2, &d.doc_handle, 0).unwrap_err(), error);
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert!(
+        !dir.join("cache.sqlite").exists(),
+        "failed extraction must not create a database"
+    );
+    let d = open(&h, 3, paper()).await.unwrap();
+    assert!(!wait(&h, &d, 0, 0, true).await.cached);
+    assert_eq!(h.text_page(3, &d.doc_handle, 0).unwrap().text, expected());
+    println!("SIGKILL {pid} during indexing, STREAM_BROKEN, 0 rows, explicit reopen 15 pages");
+    h.reset();
+}

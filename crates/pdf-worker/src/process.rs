@@ -111,6 +111,52 @@ impl Process {
         Ok((access, pages))
     }
 
+    async fn restore(
+        &mut self,
+        key: &Envelope,
+        bytes: &[u8],
+        pages: &[Page],
+    ) -> Result<(), ErrorCode> {
+        if self.loaded != Some(key.epoch) {
+            let (_, restored) = self.open(&internal(key.epoch), bytes).await?;
+            if restored != pages {
+                return Err(ErrorCode::DocChanged);
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn extract(
+        &mut self,
+        epoch: u32,
+        index: u32,
+        bytes: &[u8],
+        pages: &[Page],
+    ) -> Result<Vec<pdfx_paper::Glyph>, ErrorCode> {
+        let key = internal(epoch);
+        self.restore(&key, bytes, pages).await?;
+        match self
+            .call(&key, Command::Extract { page_index: index }, &[])
+            .await?
+        {
+            Response::Extracted { page_index, size }
+                if page_index == index && size <= pdfx_paper::MAX_BYTES =>
+            {
+                let mut bytes = vec![0; size];
+                self.output.read_exact(&mut bytes).await.map_err(broken)?;
+                let glyphs: Vec<pdfx_paper::Glyph> = pdfx_paper::decode(&bytes)?;
+                if glyphs.len() > pdfx_paper::MAX_CHARS
+                    || !glyphs.iter().all(|g| g.valid())
+                    || !glyphs.windows(2).all(|w| w[0].raw < w[1].raw)
+                {
+                    return Err(ErrorCode::ProtocolError);
+                }
+                Ok(glyphs)
+            }
+            _ => Err(ErrorCode::ProtocolError),
+        }
+    }
+
     pub async fn render(
         &mut self,
         key: &Envelope,
@@ -119,12 +165,7 @@ impl Process {
         bytes: &[u8],
         pages: &[Page],
     ) -> Result<(Bitmap, Vec<u8>), ErrorCode> {
-        if self.loaded != Some(key.epoch) {
-            let (_, restored) = self.open(&internal(key.epoch), bytes).await?;
-            if restored != pages {
-                return Err(ErrorCode::DocChanged);
-            }
-        }
+        self.restore(key, bytes, pages).await?;
         match self.call(key, Command::Render(args), &[]).await? {
             Response::Rendered(bitmap) if bitmap == expected => {
                 // Allocate from the independently checked local tile budget.

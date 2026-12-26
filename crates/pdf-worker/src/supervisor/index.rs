@@ -1,0 +1,366 @@
+//! One cancellable task per authorized snapshot. All PDFium calls borrow the
+//! existing pipe one page at a time. CPU and SQLite work run off the UI thread.
+use super::{cache::Store, *};
+use pdfx_contracts::PageIndex;
+use pdfx_paper::{Context, Layout, PageText};
+use std::{collections::BTreeMap, sync::Weak, time::Instant};
+use tokio::{runtime::Handle, sync::watch};
+
+#[derive(Debug, Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexStatus {
+    pub ready: bool,
+    pub pages: usize,
+    pub cached: bool,
+    pub error: Option<ErrorCode>,
+    pub open_us: u64,
+    pub tier0_us: Option<u64>,
+    pub tier1_us: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Window {
+    rev: u32,
+    first: u32,
+    last: u32,
+}
+
+impl Window {
+    fn priority(self, n: u32) -> impl Iterator<Item = u32> {
+        (self.first..=self.last)
+            .chain((self.first.saturating_sub(2)..self.first).rev())
+            .chain(self.last + 1..(self.last + 3).min(n))
+    }
+}
+
+pub(super) struct Job {
+    revision: u32,
+    window: watch::Sender<Window>,
+    _cancel: oneshot::Sender<()>,
+    visible: HashMap<u32, Arc<PageText>>,
+    status: IndexStatus,
+}
+
+impl Supervisor {
+    pub fn with_cache(mut self, cache_dir: PathBuf) -> Self {
+        self.cache = Some(Store::new(cache_dir));
+        self
+    }
+
+    /// Only the live document can update priority or read derived data.
+    pub fn viewport(
+        &self,
+        epoch: u32,
+        handle: &str,
+        rev: u32,
+        first: u32,
+        last: u32,
+    ) -> Result<IndexStatus, ErrorCode> {
+        let mut session = self.session.lock().unwrap();
+        let count = session.authorize(epoch, handle)?;
+        PageIndex::new(last, count)?;
+        if first > last || last - first > 63 {
+            return Err(ErrorCode::BadInput);
+        }
+        let job = session.index.as_mut().ok_or(ErrorCode::NotFound)?;
+        let old = *job.window.borrow();
+        let changed = (old.first, old.last) != (first, last);
+        if rev < job.revision || (rev == job.revision && changed) {
+            return Err(ErrorCode::StaleHandle);
+        }
+        job.revision = rev;
+        if changed {
+            job.status.ready = false;
+            job.visible.clear();
+            job.window.send_replace(Window { rev, first, last });
+        }
+        Ok(job.status.clone())
+    }
+
+    pub fn text_page(
+        &self,
+        epoch: u32,
+        handle: &str,
+        index: u32,
+    ) -> Result<Arc<PageText>, ErrorCode> {
+        let session = self.session.lock().unwrap();
+        PageIndex::new(index, session.authorize(epoch, handle)?)?;
+        let job = session.index.as_ref().ok_or(ErrorCode::NotFound)?;
+        if let Some(error) = job.status.error {
+            return Err(error);
+        }
+        job.visible.get(&index).cloned().ok_or(ErrorCode::Busy)
+    }
+}
+
+impl Session {
+    fn authorize(&self, epoch: u32, handle: &str) -> Result<u32, ErrorCode> {
+        let snap = self.snapshot.as_ref().ok_or(ErrorCode::StaleHandle)?;
+        if self.epoch != epoch || snap.data.doc_handle != handle {
+            return Err(ErrorCode::StaleHandle);
+        }
+        snap.data.check_access()?;
+        Ok(snap.data.page_count as u32)
+    }
+}
+
+// Bound memory by character count as well as by page count.
+const GLYPH_BUDGET: usize = 320_000;
+
+struct Run {
+    host: Weak<Mutex<Session>>,
+    pipe: Arc<AsyncMutex<Option<Process>>>,
+    exe: PathBuf,
+    snap: Arc<Snapshot>,
+    epoch: u32,
+    started: Instant,
+    window: watch::Receiver<Window>,
+    cancel: oneshot::Receiver<()>,
+}
+
+impl Job {
+    pub(super) fn start(
+        host: &Supervisor,
+        store: Store,
+        snap: Arc<Snapshot>,
+        epoch: u32,
+        started: Instant,
+    ) -> Self {
+        let open_us = started.elapsed().as_micros() as u64;
+        let (tx, window) = watch::channel(Window {
+            rev: 0,
+            first: 0,
+            last: 0,
+        });
+        let (stop, cancel) = oneshot::channel();
+        let mut run = Run {
+            host: Arc::downgrade(&host.session),
+            pipe: host.process.clone(),
+            exe: host.exe.clone(),
+            snap,
+            epoch,
+            started,
+            window,
+            cancel,
+        };
+        tokio::task::spawn_blocking(move || {
+            if let Err(error) = run.work(store)
+                && let Some(host) = run.host.upgrade()
+            {
+                let mut session = host.lock().unwrap();
+                if session.epoch != epoch {
+                    return;
+                }
+                if matches!(error, ErrorCode::PdfLocked | ErrorCode::Denied) {
+                    session.snapshot = None;
+                    session.index = None;
+                } else if let Some(job) = session.index.as_mut() {
+                    job.status.error = Some(error);
+                    job.status.ready = false;
+                    job.visible.clear();
+                }
+            }
+        });
+        Self {
+            revision: 0,
+            window: tx,
+            _cancel: stop,
+            visible: HashMap::new(),
+            status: IndexStatus {
+                open_us,
+                ..IndexStatus::default()
+            },
+        }
+    }
+}
+
+fn io(_: rusqlite::Error) -> ErrorCode {
+    ErrorCode::IoFailed
+}
+
+impl Run {
+    fn publish(&self, f: impl FnOnce(&mut Job) -> Result<(), ErrorCode>) -> Result<(), ErrorCode> {
+        let host = self.host.upgrade().ok_or(ErrorCode::Cancelled)?;
+        let mut session = host.lock().unwrap();
+        session.authorize(self.epoch, &self.snap.data.doc_handle)?;
+        f(session.index.as_mut().ok_or(ErrorCode::Cancelled)?)
+    }
+
+    fn load(&mut self, id: u32) -> Result<Layout, ErrorCode> {
+        let epoch = self.epoch;
+        let doc = &self.snap;
+        let pipe = &self.pipe;
+        let exe = &self.exe;
+        let host = &self.host;
+        let check = || {
+            let h = host.upgrade().ok_or(ErrorCode::Cancelled)?;
+            h.lock().unwrap().authorize(epoch, &doc.data.doc_handle)?;
+            Ok::<_, ErrorCode>(())
+        };
+        let work = async {
+            let mut slot = pipe.lock().await;
+            check()?;
+            let mut child = match slot.take() {
+                Some(p) => p,
+                None => Process::start(exe, epoch).await?,
+            };
+            let glyphs = child
+                .extract(epoch, id, &doc.bytes, &doc.data.pages)
+                .await?;
+            *slot = Some(child);
+            if let Err(error) = check() {
+                slot.take();
+                return Err(error);
+            }
+            Ok(glyphs)
+        };
+        let glyphs = Handle::current().block_on(async {
+            tokio::select! {
+                biased;
+                _=&mut self.cancel=>Err(ErrorCode::Cancelled),
+                r=timeout(Duration::from_secs(10),work)=>r.unwrap_or(Err(ErrorCode::Timeout)),
+            }
+        })?;
+        let p = &doc.data.pages[id as usize];
+        Ok(Layout::new(id, glyphs, [p.width, p.height]))
+    }
+
+    fn work(&mut self, store: Store) -> Result<(), ErrorCode> {
+        let n = self.snap.data.page_count as u32;
+        // A new database needs durable schema writes. Do not put these
+        // writes ahead of the first viewport on an empty cache.
+        let cached = store.exists()
+            && store.with(&self.snap.data, |db| db.complete(n as usize).map_err(io))?;
+        let mut done = if cached { n } else { 0 };
+        let mut pending = BTreeMap::<u32, Layout>::new();
+        let mut shown = None;
+        let mut start = Instant::now();
+        loop {
+            let window = *self.window.borrow_and_update();
+            if shown != Some(window) {
+                let wanted: Vec<_> = window.priority(n).collect();
+                // Discard obsolete speculative pages on a fast scroll. Keep
+                // the current background batch bounded even for 10k pages.
+                pending.retain(|&id, _| {
+                    wanted.contains(&id) || (done.saturating_sub(1)..=done + batch(n)).contains(&id)
+                });
+                let mut visible = HashMap::new();
+                let mut context = Context::default();
+                let mut count = 0;
+                for &id in &wanted {
+                    if self
+                        .window
+                        .has_changed()
+                        .map_err(|_| ErrorCode::Cancelled)?
+                    {
+                        break;
+                    }
+                    if id < done {
+                        let page = store.with(&self.snap.data, |db| db.read(id).map_err(io))?;
+                        count += page.glyphs.len();
+                        visible.insert(id, Arc::new(page));
+                    } else {
+                        let page = match pending.entry(id) {
+                            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                            std::collections::btree_map::Entry::Vacant(e) => {
+                                e.insert(self.load(id)?)
+                            }
+                        };
+                        count += page.glyph_count();
+                        context.observe(page);
+                    }
+                    if count > GLYPH_BUDGET {
+                        return Err(ErrorCode::Limit);
+                    }
+                }
+                if self
+                    .window
+                    .has_changed()
+                    .map_err(|_| ErrorCode::Cancelled)?
+                {
+                    continue;
+                }
+                for &id in &wanted {
+                    if id >= done {
+                        visible.insert(id, Arc::new(pending[&id].finish(&context)));
+                    }
+                }
+                self.publish(|job| {
+                    if *job.window.borrow() == window {
+                        job.visible = visible;
+                        job.status.ready = true;
+                        job.status.cached = cached;
+                        job.status.pages = done as usize;
+                        if job.status.tier0_us.is_none() {
+                            job.status.tier0_us = Some(self.started.elapsed().as_micros() as u64);
+                            start = Instant::now();
+                            if cached {
+                                job.status.tier1_us = Some(0);
+                            }
+                        }
+                    }
+                    Ok(())
+                })?;
+                shown = Some(window);
+                continue;
+            }
+            if done == n {
+                Handle::current()
+                    .block_on(self.window.changed())
+                    .map_err(|_| ErrorCode::Cancelled)?;
+                continue;
+            }
+            // One overlapping page on each side supplies evidence for
+            // repeated running heads even at a batch boundary.
+            let limit = (done + batch(n)).min(n);
+            let mut end = done;
+            let mut count = 0;
+            while end < limit && count < GLYPH_BUDGET {
+                let Some(page) = pending.get(&end) else {
+                    break;
+                };
+                count += page.glyph_count();
+                end += 1;
+            }
+            if end < n && !pending.contains_key(&end) {
+                pending.insert(end, self.load(end)?);
+                if n > 100 {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                continue;
+            }
+            let mut context = Context::default();
+            for i in done.saturating_sub(1)..(end + 1).min(n) {
+                context.observe(&pending[&i]);
+            }
+            let pages: Vec<_> = (done..end)
+                .map(|i| Arc::new(pending[&i].finish(&context)))
+                .collect();
+            self.publish(|_| Ok(()))?;
+            store.with(&self.snap.data, |db| {
+                let tx = db.stage(&pages).map_err(io)?;
+                // Invalidation and publication share a linearization point.
+                // A cancelled batch drops its transaction without a commit.
+                self.publish(|job| {
+                    tx.commit().map_err(io)?;
+                    for page in pages {
+                        if let Some(slot) = job.visible.get_mut(&page.page_index) {
+                            *slot = page;
+                        }
+                    }
+                    job.status.pages = end as usize;
+                    if end == n {
+                        job.status.tier1_us = Some(start.elapsed().as_micros() as u64);
+                    }
+                    Ok(())
+                })
+            })?;
+            pending.retain(|&id, _| end < n && id >= end - 1);
+            done = end;
+        }
+    }
+}
+
+fn batch(n: u32) -> u32 {
+    if n <= 100 { n } else { 32 }
+}

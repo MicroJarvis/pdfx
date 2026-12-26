@@ -337,6 +337,19 @@
       check(name === generator + "-plain.pdf" && current(1) && sample(1) === expected,
         "plain reopen " + name + " RGBA " + sample(1));
       await log(access + " reopened " + name + " visible RGBA " + sample(1) + " " + digest.title);
+    } else if (name==="paper.pdf") {
+      const ready = () => find("[data-index]")?.dataset.index === "文字索引已就绪";
+      await wait("index to SQLite", ready);
+      await turn(2, "下一页");
+      await bottom(15);
+      await wait("last page indexed", ready);
+      const first = el;
+      find(".open").click();
+      await wait("new snapshot", () => find(".viewport") && first !== find(".viewport"));
+      el = find(".viewport");
+      await landed(1);
+      await wait("cached reopen", ready);
+      await log("index 1 -> 2 -> 15 -> reopen 1, " + find("[data-index]").dataset.index);
     } else if (name==="reader-a1.pdf") await sharedImage(1000,started);
     else if (name==="reader-a2.pdf") await sharedImage(10000,started);
     else if (name==="reader-long.pdf") await long();

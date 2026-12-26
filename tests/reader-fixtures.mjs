@@ -80,3 +80,35 @@ const long = fixture(10000, i =>
   `/MediaBox [0 0 612 792] /Resources << >> /Contents ${10003 + (i % 2)} 0 R`,
   ["0 0 1", "1 0 0"].map(rgb => stream(rgb + " rg 0 0 612 792 re f\n")));
 writeFileSync("target/reader-long.pdf", long);
+
+// A 15-page synthetic paper. Draw lower bands and right columns FIRST,
+// entirely independently of the reading-order oracle in tests/index.rs.
+if (process.argv.includes("--paper")) {
+  const pages = Array.from({ length: 15 }, (_, i) => {
+    const at = (x, y, text, size = 10) => `BT /F ${size} Tf ${x} ${y} Td (${text}) Tj ET\n`;
+    let content = at(267, 18, String(i + 1)) + at(170, 758, "Transactions on Synthetic Papers");
+    for (const band of [1, 0]) {
+      for (let j = 17; j >= 0; j--) {
+        const y = (band ? 368 : 680) - j * 16;
+        const row = String(j + 1).padStart(2, "0");
+        const line = String(i * 36 + band * 18 + j + 1).padStart(3, "0");
+        const left = j === 17 ? "The method yields a compact repre-" :
+          j === 1 ? "attention in the first experiment." :
+          j === 0 ? "We start this comparison with self-" :
+          `Left ${band}.${row} in the original experiment.`;
+        const right = j === 0 ? "sentation with a smaller error." :
+          `Right ${band}.${row} reports the standard error.`;
+        content += at(304, y, right) + at(-12, y, line, 8) + at(30, y, left);
+      }
+    }
+    content += at(30, 388, "Table 1. Summary of the two experimental conditions across cohorts.", 12);
+    content += at(30, 710, "Learning representations for synthetic scientific documents", 14);
+    content += at(-18, 830, "CLIPPED");
+    return stream(content);
+  });
+  const paper = fixture(15, i =>
+    `/MediaBox [-50 -60 610 810] /CropBox [-20 -10 580 790] /UserUnit 1.25 /Rotate ${90 * (i % 4)} ` +
+    `/Resources << /Font << /F 18 0 R >> >> /Contents ${19 + i} 0 R`,
+    ["<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>", ...pages]);
+  writeFileSync("tests/paper.pdf", paper);
+}

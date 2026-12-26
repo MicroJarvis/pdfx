@@ -3,3 +3,8 @@ name = "pdfx-paper"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+pdfx-contracts.workspace = true
+bincode = { version = "2.0.1", default-features = false, features = ["serde", "std"] }
+serde.workspace = true

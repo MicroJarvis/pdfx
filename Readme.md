@@ -4,6 +4,8 @@ macOS 优先的原版 PDF 阅读器。设计以 [00 架构基线](docs/00-archit
 
 M1-S2 接通独立 PDFium 子进程与虚拟阅读器。桌面版用系统选择器打开本地 PDF，支持翻页、连续滚动、缩放与适应页宽。保留原版位图和只读快照，不连接网关、不读写资料库。详见 [PDFium 安装、离线验证与许可边界](docs/05-pdfium-reader.md)。
 
+M1-S3 在同一快照上按视口优先建立逐字和阅读顺序索引。页脚显示状态，缓存仅写应用私有目录。详见 [文字索引、测法和实测记录](docs/06-text-index.md)。
+
 ## 本地开发
 
 在仓库根目录使用 Rust stable（edition 2024，含 rustfmt 和 Clippy）、Node.js 与 npm。macOS 需安装 Xcode 命令行工具。首次验证环境为 Apple Silicon、Rust 1.100.1、Node.js 25.8.1、npm 11.19.1。
@@ -40,7 +42,7 @@ npm run tauri -- build --no-bundle
 | src/reader、src/ipc | 虚拟页面、瓦片调度和 WebView 输入校验 |
 | contracts | Rust 页序、几何、IPC 错误及流状态机，生成 TypeScript 类型 |
 | crates/geometry | 有效可见页到固有旋转后归一化坐标的转换 |
-| crates/pdf-worker、crates/paper | PDFium 子进程及宿主管理器、学术解析预留边界 |
+| crates/pdf-worker、crates/paper | PDFium 子进程、宿主管理器与私有索引缓存、分栏和逻辑文字映射 |
 | crates/assistant | 限定 Magpie 数字回环端点并核对实际对端，尚未实现 HTTP 握手 |
 | crates/library | 开放伴生 JSON 的一基页序读写转换 |
 | tests | Rust 和 TypeScript 共用的契约向量与前端单测 |

@@ -1,4 +1,7 @@
+mod cache;
+mod index;
 use crate::{process::Process, sha256, wire::*};
+pub use index::IndexStatus;
 use pdfx_contracts::{
     DocId, ErrorCode,
     stream::{Cursor, Envelope, Stream, Terminal},
@@ -82,6 +85,7 @@ impl Pending {
 
 #[derive(Default)]
 struct Session {
+    index: Option<index::Job>,
     epoch: u32,
     view_rev: u32,
     snapshot: Option<Arc<Snapshot>>,
@@ -192,20 +196,40 @@ fn snapshot(path: PathBuf) -> Result<(String, Vec<u8>, String), ErrorCode> {
 
 /// The short session lock owns cancellation vs publication. A separate async
 /// lock serializes pipe access without ever blocking cancel on a native call.
+#[derive(Clone)]
 pub struct Supervisor {
     exe: PathBuf,
-    session: Mutex<Session>,
-    process: AsyncMutex<Option<Process>>,
+    session: Arc<Mutex<Session>>,
+    cache: Option<cache::Store>,
+    process: Arc<AsyncMutex<Option<Process>>>,
 }
 
 impl Supervisor {
     pub fn new(exe: PathBuf) -> Self {
         Self {
             exe,
-            session: Mutex::default(),
-            process: AsyncMutex::default(),
+            session: Arc::default(),
+            cache: None,
+            process: Arc::default(),
         }
     }
+    /// Warm only the verified engine while the empty reader loads. No file
+    /// grant, document or cached text is acquired before a successful Open.
+    pub async fn prepare(&self) -> Result<(), ErrorCode> {
+        let epoch = self.epoch();
+        let mut slot = self.process.lock().await;
+        if slot.is_none() && self.epoch() == epoch {
+            let process = timeout(Duration::from_secs(10), Process::start(&self.exe, epoch))
+                .await
+                .map_err(|_| ErrorCode::Timeout)??;
+            let session = self.session.lock().unwrap();
+            if session.epoch == epoch || !session.pending.is_empty() {
+                *slot = Some(process);
+            }
+        }
+        Ok(())
+    }
+
     pub fn epoch(&self) -> u32 {
         self.session.lock().unwrap().epoch
     }
@@ -236,6 +260,7 @@ impl Supervisor {
         action: Action,
         budget: Duration,
     ) -> Result<Outcome, ErrorCode> {
+        let started = std::time::Instant::now();
         let mut stop = self.session.lock().unwrap().begin(&key, &action)?;
         let work = timeout(budget, self.perform(&key, action));
         let result = tokio::select! {
@@ -256,6 +281,15 @@ impl Supervisor {
                 Ok((output, snapshot)) => {
                     stream.begin_commit();
                     if let Some(snapshot) = snapshot {
+                        session.index = self.cache.as_ref().map(|store| {
+                            index::Job::start(
+                                self,
+                                store.clone(),
+                                snapshot.clone(),
+                                key.epoch,
+                                started,
+                            )
+                        });
                         session.snapshot = Some(snapshot);
                     }
                     (stream.finish_commit(Ok(())).unwrap(), Ok(output))
@@ -265,6 +299,7 @@ impl Supervisor {
                     if matches!(code, ErrorCode::PdfLocked | ErrorCode::Denied)
                         && key.epoch == session.epoch
                     {
+                        session.index = None;
                         session.snapshot = None;
                     }
                     (stream.fail(code).expect("worker cannot cancel"), Err(code))

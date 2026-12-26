@@ -1,6 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { openDocument, renderTile, shortDigest, type Document, type Tile, type View } from "../ipc/pdf";
+import { indexViewport, openDocument, renderTile, shortDigest, type Document, type Tile, type View } from "../ipc/pdf";
 import { layout, pageAt, pointsToCss, project, readingPoint, visible, type Bounds } from "./layout";
 
 const errorCode = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -221,6 +221,37 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
       setBox(next);
     }
   };
+  const first = pageAt(pages, logicalTop);
+  const last = pageAt(pages, logicalTop + box.height);
+  const revision = useRef(0);
+  const [index, setIndex] = useState("");
+  useEffect(() => {
+    if (!box.height || opening) return;
+    const rev = ++revision.current;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function update() {
+      try {
+        const status = await indexViewport(doc, rev, first, last);
+        if (stopped) return;
+        if (status.error) throw new Error(status.error);
+        if (status.ready && status.pages === doc.pageCount) {
+          setIndex("文字索引已就绪");
+        } else {
+          setIndex(status.ready ? `文字索引 ${status.pages} / ${doc.pageCount}` : "正在索引当前页…");
+          timer = setTimeout(update, status.ready ? 500 : 75);
+        }
+      } catch (reason) {
+        if (stopped) return;
+        if (["PDF_LOCKED", "DENIED", "STALE_HANDLE"].includes(errorCode(reason))) revoke(reason);
+        else setIndex("文字索引不可用，请重新打开");
+      }
+    }
+    setIndex("");
+    void update();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [doc, first, last, box.height, opening, revoke]);
+
   const rows = view.viewRev ? visible(pages, { ...box, top: logicalTop }, view) : [];
   return <>
     <nav aria-label="阅读工具">
@@ -242,7 +273,7 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
       </div>
     </main>
     {error && <aside role="alert">{error}<button onClick={() => { setError(""); setRetry(retry + 1); }}>重试</button></aside>}
-    <footer><span>只读 · {dpr}×</span><code title={doc.docId}>SHA-256　{shortDigest(doc.docId)}…</code></footer>
+    <footer><span>只读 · {dpr}×</span><span data-index={index}>{index}</span><code title={doc.docId}>SHA-256　{shortDigest(doc.docId)}…</code></footer>
   </>;
 }
 

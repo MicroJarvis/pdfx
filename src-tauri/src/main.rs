@@ -50,6 +50,7 @@ fn smoke_path() -> std::path::PathBuf {
         return base.join(format!("tests/access/{name}.pdf"));
     }
     base.join(match std::env::var("PDFX_SMOKE_FIXTURE").as_deref() {
+        Ok("index") => "tests/paper.pdf",
         Ok("a1") => "target/reader-a1.pdf",
         Ok("a2") => "target/reader-a2.pdf",
         Ok("long" | "long-visible" | "long-hide" | "long-reopen") => "target/reader-long.pdf",
@@ -106,6 +107,30 @@ async fn render_page(
         )
         .await?;
     packet(outcome, "render_page")
+}
+
+#[tauri::command]
+async fn index_viewport(
+    window: WebviewWindow,
+    host: State<'_, Supervisor>,
+    epoch: u32,
+    doc_handle: String,
+    revision: u32,
+    first: u32,
+    last: u32,
+) -> Result<pdfx_pdf_worker::IndexStatus, ErrorCode> {
+    authorize(&window)?;
+    let status = host.viewport(epoch, &doc_handle, revision, first, last)?;
+    #[cfg(all(debug_assertions, feature = "reader-smoke"))]
+    if std::env::var("PDFX_SMOKE_FIXTURE").as_deref() == Ok("index")
+        && (status.ready || status.error.is_some())
+    {
+        println!(
+            "Index viewport {}",
+            json!({"epoch":epoch,"revision":revision,"first":first,"last":last,"status":status})
+        );
+    }
+    Ok(status)
 }
 
 #[tauri::command]
@@ -190,11 +215,41 @@ fn main() {
     let exe = std::env::current_exe()
         .expect("PDFX executable")
         .with_file_name("pdfx-pdf-worker");
+    // Start only the isolated engine while Tauri initializes. The first
+    // navigation has no session to revoke. Subsequent loads reset as usual.
+    let engine = Supervisor::new(exe);
+    engine.reset();
+    let first_load = std::sync::atomic::AtomicBool::new(true);
+    let warm = engine.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = warm.prepare().await;
+    });
     let app = tauri::Builder::default()
-        .manage(Supervisor::new(exe))
-        .on_page_load(|webview, payload| {
-            if payload.event() == PageLoadEvent::Started && webview.label() == "main" {
+        .setup(move |app| {
+            #[cfg(all(debug_assertions, feature = "reader-smoke"))]
+            let cache = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../target/reader-cache")
+                .join(std::process::id().to_string());
+            #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
+            let cache = app.path().app_cache_dir()?.join("text");
+            app.manage(engine.with_cache(cache));
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
+                window.state::<Supervisor>().reset();
+            }
+        })
+        .on_page_load(move |webview, payload| {
+            if payload.event() == PageLoadEvent::Started
+                && webview.label() == "main"
+                && !first_load.swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
                 webview.state::<Supervisor>().reset();
+                let app = webview.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = app.state::<Supervisor>().prepare().await;
+                });
             }
             #[cfg(all(debug_assertions, feature = "reader-smoke"))]
             if payload.event() == PageLoadEvent::Finished {
@@ -216,6 +271,7 @@ fn main() {
         });
     #[cfg(all(debug_assertions, feature = "reader-smoke"))]
     let app = app.invoke_handler(tauri::generate_handler![
+        index_viewport,
         document_epoch,
         open_document,
         render_page,
@@ -225,6 +281,7 @@ fn main() {
     ]);
     #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
     let app = app.invoke_handler(tauri::generate_handler![
+        index_viewport,
         document_epoch,
         open_document,
         render_page,

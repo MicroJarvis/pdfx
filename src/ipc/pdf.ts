@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { DocId, Envelope, PageIndex, Rect } from "../../contracts/bindings";
-import { pageIndex } from "./region";
+import { geometryVersion, pageIndex } from "./region";
 import { cursor, isTerminal } from "./stream";
 
 export interface Page {
+  geometryVersion: typeof geometryVersion;
   pageIndex: PageIndex;
   width: number;
   height: number;
@@ -86,7 +87,7 @@ export function documentPacket(key: Envelope, buffer: ArrayBuffer): Document {
     const width = (Math.min(mr, cr) - Math.max(ml, cl)) * page.userUnit;
     const height = (Math.min(mt, ct) - Math.max(mb, cb)) * page.userUnit;
     const swapped = page.pdfRotate === 90 || page.pdfRotate === 270;
-    protocol(pageIndex(i, data.pageCount) === page.pageIndex &&
+    protocol(page.geometryVersion === geometryVersion && pageIndex(i, data.pageCount) === page.pageIndex &&
       Number.isFinite(page.userUnit) && page.userUnit > 0 && page.userUnit <= 75000 &&
       page.width === (swapped ? height : width) && page.height === (swapped ? width : height) &&
       [page.width, page.height].every(v => Number.isFinite(v) && v > 0 && v <= 100000) &&
@@ -118,4 +119,20 @@ export async function renderTile(doc: Document, tile: Tile, view: View, signal: 
   } finally {
     signal.removeEventListener("abort", cancel);
   }
+}
+
+interface IndexStatus {
+  ready: boolean;
+  pages: number;
+  error: string | null;
+}
+
+// Only the page window and revision cross IPC. Text and anchors stay in Rust.
+export async function indexViewport(doc: Document, revision: number, first: number, last: number) {
+  const status = await invoke<IndexStatus>("index_viewport", {
+    epoch: doc.epoch, docHandle: doc.docHandle, revision, first, last
+  });
+  protocol(typeof status.ready === "boolean" && Number.isInteger(status.pages) &&
+    status.pages >= 0 && status.pages <= doc.pageCount && (status.error === null || typeof status.error === "string"));
+  return status;
 }

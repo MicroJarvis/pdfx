@@ -13,4 +13,4 @@ pub fn sha256(bytes: &[u8]) -> String {
 }
 
 mod process;
-pub use supervisor::{Action, Document, Outcome, Output, Supervisor};
+pub use supervisor::{Action, Document, IndexStatus, Outcome, Output, Supervisor};
