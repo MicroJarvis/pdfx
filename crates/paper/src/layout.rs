@@ -15,7 +15,6 @@ pub(super) struct Segment {
     right: f64,
     y: f64,
     margin: u8,
-    number: Option<u32>,
     artifact: bool,
 }
 
@@ -102,11 +101,6 @@ fn segment(glyphs: &[Glyph], size: [f64; 2], em: f64) -> Segment {
     } else {
         0
     };
-    let number = if text.len() <= 5 && matches!(margin, 1 | 2) {
-        text.parse().ok()
-    } else {
-        None
-    };
     Segment {
         glyphs: glyphs.to_vec(),
         text,
@@ -115,8 +109,112 @@ fn segment(glyphs: &[Glyph], size: [f64; 2], em: f64) -> Segment {
         right,
         y,
         margin,
-        number,
         artifact: false,
+    }
+}
+
+// A review number may be closer to the body than a column gutter.
+// Find a possible cut without changing the line until a column is confirmed.
+#[derive(Clone, Copy)]
+struct Label {
+    line: usize,
+    value: u32,
+    x: f64,
+    digits: usize,
+}
+
+fn label(line: usize, s: &Segment, size: [f64; 2], em: f64, right: bool) -> Option<Label> {
+    let glyphs = &s.glyphs;
+    let at = |i: usize| &glyphs[if right { glyphs.len() - 1 - i } else { i }];
+    let edge = |g: &Glyph| {
+        let [l, r, w, ..] = frame(g, size);
+        if right { [w - r, w - l, w] } else { [l, r, w] }
+    };
+    let [x, mut end, w] = edge(at(0));
+    if x >= 0.06 * w || !at(0).ch.is_ascii_digit() {
+        return None;
+    }
+    let mut digits = 1;
+    while digits < glyphs.len() {
+        let g = at(digits);
+        let [start, stop, ..] = edge(g);
+        let gap = start - end;
+        // Within a normal segment require a real gap and smaller type.
+        // Keep ordinary numeric prefixes (including numbered lists) intact.
+        if gap >= 0.75 * em && at(0).em < g.em {
+            break;
+        }
+        if !g.ch.is_ascii_digit() || digits == 5 {
+            return None;
+        }
+        end = stop;
+        digits += 1;
+    }
+    if (x + end) / 2. >= 0.06 * w {
+        return None;
+    }
+    let start = if right { glyphs.len() - digits } else { 0 };
+    let value = glyphs[start..start + digits]
+        .iter()
+        .fold(0, |v, g| v * 10 + (g.ch as u32 - '0' as u32));
+    Some(Label {
+        line,
+        value,
+        x,
+        digits,
+    })
+}
+
+fn mark_numbers(lines: &mut Vec<Segment>, size: [f64; 2], em: f64, right: bool) {
+    let mut previous: Option<Label> = None;
+    let mut prior_step: Option<(Label, u32)> = None;
+    let mut cuts = vec![0; lines.len()];
+    for (i, s) in lines.iter().enumerate() {
+        let Some(current) = label(i, s, size, em, right) else {
+            continue;
+        };
+        if let Some(prev) = previous {
+            let last = &lines[prev.line];
+            let aligned = last.glyphs[0].turn == s.glyphs[0].turn
+                && last.y < s.y
+                && (prev.x - current.x).abs() <= em;
+            let step = current.value.saturating_sub(prev.value);
+            if aligned && step > 0 {
+                // A larger stride needs three aligned observations.
+                let triple = prior_step.filter(|(_, delta)| *delta == step);
+                if step == 1 || triple.is_some() {
+                    cuts[prev.line] = prev.digits;
+                    cuts[i] = current.digits;
+                    if let Some((first, _)) = triple {
+                        cuts[first.line] = first.digits;
+                    }
+                }
+                prior_step = Some((prev, step));
+            } else {
+                prior_step = None;
+            }
+        }
+        previous = Some(current);
+    }
+    for (line, digits) in cuts.into_iter().enumerate() {
+        if digits == 0 {
+            continue;
+        }
+        let s = &mut lines[line];
+        if digits == s.glyphs.len() {
+            s.artifact = true;
+        } else {
+            let (a, b) = s.glyphs.split_at(if right {
+                s.glyphs.len() - digits
+            } else {
+                digits
+            });
+            let (number, body) = if right { (b, a) } else { (a, b) };
+            let mut artifact = segment(number, size, em);
+            artifact.artifact = true;
+            *s = segment(body, size, em);
+            lines.push(artifact);
+        }
     }
 }
 
@@ -165,25 +263,8 @@ impl Layout {
                 }
             }
         }
-        // An isolated margin value is not evidence of a line-number column.
-        for side in [1, 2] {
-            let mut previous: Option<(usize, u32)> = None;
-            for i in 0..lines.len() {
-                if lines[i].margin != side {
-                    continue;
-                }
-                if let Some(n) = lines[i].number {
-                    if let Some((j, m)) = previous
-                        && n == m + 1
-                        && lines[j].y < lines[i].y
-                    {
-                        lines[j].artifact = true;
-                        lines[i].artifact = true;
-                    }
-                    previous = Some((i, n));
-                }
-            }
-        }
+        mark_numbers(&mut lines, size, em, false);
+        mark_numbers(&mut lines, size, em, true);
         Self {
             page_index,
             lines,
@@ -220,9 +301,19 @@ impl Layout {
                 && body
                     .get(i + 1)
                     .is_none_or(|next| next.y - l.y > 2. * self.em);
+            // Continue a spanning block through its short, aligned final
+            // line. A second segment on this baseline starts a column band.
+            let continuation = i > 0
+                && start == i
+                && l.glyphs[0].turn == body[i - 1].glyphs[0].turn
+                && l.y - body[i - 1].y <= 2. * self.em
+                && (l.left - body[i - 1].left).abs() <= self.em
+                && body
+                    .get(i + 1)
+                    .is_none_or(|next| next.y - l.y > 0.35 * self.em);
             if l.left < mid
                 && l.right > mid
-                && (l.right - l.left > 0.62 * (right - left) || isolated)
+                && (l.right - l.left > 0.62 * (right - left) || isolated || continuation)
             {
                 columns(&mut body[start..i], self.em, &mut ordered);
                 ordered.push(l);

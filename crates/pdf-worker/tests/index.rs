@@ -371,3 +371,122 @@ async fn killed_index_worker_fails_once_and_reopens_cleanly() {
     println!("SIGKILL {pid} during indexing, STREAM_BROKEN, 0 rows, explicit reopen 15 pages");
     h.reset();
 }
+
+// Synthetic Courier pages drawn in reverse order (abstracts), or with the
+// review numbers in their own text objects. Never derive the oracle from PDFium.
+fn layout_gold(name: &str) -> String {
+    match name {
+        "compact" => "Abstract. Two methods are evaluated on ten different examples.\nThe results agree across all settings.\nL1\nL2\nR1\nR2".into(),
+        "adjacent" | "spaced" => (1..=5).map(|i| format!("Text line {i}")).collect::<Vec<_>>().join("\n"),
+        "abstract" | "control" => {
+            let mut lines = vec![
+                "Abstract. We compare several techniques for solving sparse systems.".to_owned(),
+                "The proposed method is evaluated in a series of controlled trials.".into(),
+                if name == "abstract" {
+                    "We report our results in the next section."
+                } else {
+                    "We report our results in the next section of this research paper."
+                }.into(),
+            ];
+            for side in ["Left", "Right"] {
+                lines.extend((1..=5).map(|i| format!("{side} {i}. The result is significant.")));
+            }
+            lines.join("\n")
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn check_layout(p: &pdfx_paper::PageText, name: &str, i: u32) {
+    p.validate(i).unwrap();
+    assert_eq!(p.text, layout_gold(name), "{name} page {i}");
+    for (j, ch) in p.text.chars().enumerate() {
+        if ch == '\n' {
+            assert!(p.locate(j).is_none());
+        } else {
+            let (line, g) = p.locate(j).unwrap();
+            assert_eq!(p.lines[line].role, Role::Body);
+            assert_eq!(g.ch, ch);
+            assert_eq!(p.offsets(g.raw).collect::<Vec<_>>(), [j]);
+        }
+    }
+    assert!(p.glyphs.iter().all(|g| g.turn == i as u8));
+    let mut numbers = 0;
+    for line in p.lines.iter().filter(|l| l.role == Role::MarginArtifact) {
+        let digits = &p.glyphs[line.glyphs.start as usize..line.glyphs.end as usize];
+        let label: String = digits.iter().map(|g| g.ch).collect();
+        assert_eq!(label, format!("{:03}", i * 5 + numbers + 1));
+        // The label starts at (-17, 650 - 16*row) before crop and rotation.
+        let x = 13. / 600.;
+        let y = (120. + 16. * numbers as f64) / 800.;
+        let [u, v] = [[x, y], [1. - y, x], [1. - x, 1. - y], [y, 1. - x]][i as usize];
+        let [a, b] = digits[0].quad()[3];
+        assert!((a - u).abs() < 0.004 && (b - v).abs() < 0.004);
+        for digit in digits {
+            assert!(p.offsets(digit.raw).next().is_none());
+        }
+        numbers += 1;
+    }
+    assert_eq!(
+        numbers,
+        if matches!(name, "adjacent" | "spaced") {
+            5
+        } else {
+            0
+        }
+    );
+}
+
+#[tokio::test]
+async fn spanning_abstract_and_review_numbers_at_every_publication() {
+    let (h, dir) = host();
+    let seed = open(&h, 1, paper().with_file_name("units.pdf"))
+        .await
+        .unwrap();
+    wait(&h, &seed, 0, 0, true).await;
+    let db = rusqlite::Connection::open(dir.join("cache.sqlite")).unwrap();
+    for name in ["compact", "abstract", "control", "adjacent", "spaced"] {
+        let path = paper().with_file_name(format!("{name}.pdf"));
+        let before = std::fs::read(&path).unwrap();
+        // Hold the writer until the first window (page 1 ±2) has published.
+        // Release it before doing any costly assertions.
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let d = open(&h, h.epoch() + 1, path.clone()).await.unwrap();
+        let first = wait(&h, &d, 1, 1, false).await;
+        assert_eq!(first.pages, 0);
+        assert!(!first.cached);
+        let early: Vec<_> = (0..4)
+            .map(|i| h.text_page(h.epoch(), &d.doc_handle, i).unwrap())
+            .collect();
+        db.execute_batch("COMMIT").unwrap();
+        let full = wait(&h, &d, 1, 1, true).await;
+        assert_eq!(full.pages, 4);
+        assert!(!full.cached);
+        let mut encoded = Vec::new();
+        for (i, p) in early.iter().enumerate() {
+            let i = i as u32;
+            check_layout(p, name, i);
+            let final_page = h.text_page(h.epoch(), &d.doc_handle, i).unwrap();
+            let bytes = pdfx_paper::encode(&**p).unwrap();
+            assert_eq!(bytes, pdfx_paper::encode(&*final_page).unwrap());
+            let sql: String = db
+                .query_row(
+                    "SELECT logical_text FROM text_page WHERE cache_key LIKE ?1 AND page_index=?2",
+                    rusqlite::params![format!("{}/%", d.doc_id.as_str()), i],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(sql, p.text);
+            encoded.push(bytes);
+        }
+        let d = open(&h, h.epoch() + 1, path.clone()).await.unwrap();
+        assert!(wait(&h, &d, 1, 1, true).await.cached);
+        for (i, bytes) in encoded.into_iter().enumerate() {
+            let page = h.text_page(h.epoch(), &d.doc_handle, i as u32).unwrap();
+            assert_eq!(bytes, pdfx_paper::encode(&*page).unwrap());
+        }
+        assert_eq!(before, std::fs::read(path).unwrap());
+        println!("{name}: four orientations identical at viewport, commit and cache hit");
+    }
+    h.reset();
+}

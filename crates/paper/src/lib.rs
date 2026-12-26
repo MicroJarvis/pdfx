@@ -249,6 +249,32 @@ mod tests {
     }
 
     #[test]
+    fn separate_right_labels_but_preserve_numeric_content() {
+        let rows = [
+            ("1. Sample 2024", 15, 100),
+            ("005", 573, 100),
+            ("2. Sample 2025", 15, 120),
+            ("010", 573, 120),
+            ("3. Sample 2026", 15, 140),
+            ("015", 573, 140),
+            ("999 Unrelated", 10, 160),
+        ];
+        let page = layout(&rows).finish(&Context::default());
+        assert_eq!(
+            page.text,
+            "1. Sample 2024\n2. Sample 2025\n3. Sample 2026\n999 Unrelated"
+        );
+        assert_eq!(
+            page.lines
+                .iter()
+                .filter(|l| l.role == Role::MarginArtifact)
+                .count(),
+            3
+        );
+        page.validate(0).unwrap();
+    }
+
+    #[test]
     fn ligatures_hyphens_and_original_ranges() {
         let input = layout(&[
             ("oﬃce ﬁle ﬂow", 40, 100),
