@@ -5,7 +5,35 @@ use pdfx_contracts::{
 use pdfx_pdf_worker::{Action, Document, Output, Supervisor, sha256, wire::Render};
 use std::{path::PathBuf, process::Command, time::Duration};
 
+mod access;
 mod shared_image;
+
+async fn exchange(
+    input: &mut tokio::process::ChildStdin,
+    output: &mut tokio::process::ChildStdout,
+    envelope: Envelope,
+    body: pdfx_pdf_worker::wire::Command,
+    bytes: &[u8],
+) -> pdfx_pdf_worker::wire::Reply {
+    use pdfx_pdf_worker::wire::{Frame, HEADER_LIMIT, Reply};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let request = serde_json::to_vec(&Frame {
+        envelope: envelope.clone(),
+        body,
+    })
+    .unwrap();
+    input.write_u32(request.len() as u32).await.unwrap();
+    input.write_all(&request).await.unwrap();
+    input.write_all(bytes).await.unwrap();
+    input.flush().await.unwrap();
+    let size = output.read_u32().await.unwrap() as usize;
+    assert!(size <= HEADER_LIMIT);
+    let mut buffer = vec![0; size];
+    output.read_exact(&mut buffer).await.unwrap();
+    let frame: Frame<Reply> = serde_json::from_slice(&buffer).unwrap();
+    assert_eq!(frame.envelope, Envelope { seq: 1, ..envelope });
+    frame.body
+}
 
 const BUDGET: Duration = Duration::from_secs(10);
 const HASH: &str = "426377988a1ac61fb58b5e0b323b22216f5853e0ccee2c9d6988a891fe286a2a";

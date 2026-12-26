@@ -2131,6 +2131,7 @@ name = "pdfx-pdf-worker"
 version = "0.1.0"
 dependencies = [
  "hayro-syntax",
+ "objc2-core-graphics",
  "pdfium-render",
  "pdfx-contracts",
  "serde",

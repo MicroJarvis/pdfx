@@ -1,14 +1,15 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { openDocument, renderTile, shortDigest, type Document, type Tile, type View } from "../ipc/pdf";
 import { layout, pageAt, pointsToCss, project, readingPoint, visible, type Bounds } from "./layout";
 
+const errorCode = (error: unknown) => error instanceof Error ? error.message : String(error);
 const message = (error: unknown) => {
-  const code = error instanceof Error ? error.message : String(error);
-  switch (code) {
+  switch (errorCode(error)) {
     case "STREAM_BROKEN": return "渲染进程中断，请重试。";
     case "TIMEOUT": return "渲染超时，请重试。";
-    case "PDF_LOCKED": return "此文档需要密码。";
+    case "PDF_LOCKED": return "此 PDF 已加密，无法打开。请选择未加密的文档。";
+    case "DENIED": return "没有读取此 PDF 的权限。请选择其他文档。";
     case "CORRUPT": return "无法解析这份 PDF。";
     case "LIMIT": return "文档超过当前读取上限。";
     case "GEOMETRY_UNSAFE": return "无法确认页面尺寸、单位或旋转，已停止加载。";
@@ -47,7 +48,7 @@ interface TileProps {
   view: View;
   schedule: ReturnType<typeof scheduler>;
   retry: number;
-  fail: (error: string) => void;
+  fail: (error: unknown) => void;
 }
 
 function PageTile({ doc, tile, view, schedule, retry, fail }: TileProps) {
@@ -66,7 +67,7 @@ function PageTile({ doc, tile, view, schedule, retry, fail }: TileProps) {
         canvas.getContext("2d", { alpha: false })!.putImageData(image, 0, 0);
         canvas.dataset.view = String(view.viewRev);
       } catch (error) {
-        if (!abort.signal.aborted) fail(message(error));
+        if (!abort.signal.aborted) fail(error);
       }
     });
     return () => { remove(); abort.abort(); };
@@ -77,14 +78,19 @@ function PageTile({ doc, tile, view, schedule, retry, fail }: TileProps) {
 
 const clamp = (zoom: number) => Math.min(8, Math.max(0.01, zoom));
 
-function Viewer({ doc }: { doc: Document }) {
+function Viewer({ doc, revoke }: { doc: Document; revoke: (reason: unknown) => void }) {
   const ref = useRef<HTMLElement>(null);
   const schedule = useMemo(scheduler, []);
   const [box, setBox] = useState<Bounds>({ width: 0, height: 0, top: 0, left: 0 });
   const [dpr, setDpr] = useState(window.devicePixelRatio);
   const pinchStart = useRef(1);
   const [manual, setManual] = useState<number | null>(null);
-  const [error, fail] = useState("");
+  const [error, setError] = useState("");
+  const fail = useCallback((reason: unknown) => {
+    const code = errorCode(reason);
+    if (code === "PDF_LOCKED" || code === "DENIED") revoke(reason);
+    else setError(message(reason));
+  }, [revoke]);
   const [retry, setRetry] = useState(0);
   const widest = useMemo(() => Math.max(...doc.pages.map(p => p.width)), [doc]);
   const zoom = manual ?? clamp((box.width - 40) / (widest * pointsToCss));
@@ -164,7 +170,7 @@ function Viewer({ doc }: { doc: Document }) {
     // Keep existing canvases during continuous zoom. Redraw at device
     // resolution once input settles, independently of page layout.
     const timer = setTimeout(() => {
-      fail("");
+      setError("");
       setView(old => ({ zoom, dpr, viewRev: old.viewRev + 1 }));
     }, view.viewRev ? 100 : 0);
     return () => clearTimeout(timer);
@@ -225,7 +231,7 @@ function Viewer({ doc }: { doc: Document }) {
           </section>)}
       </div>
     </main>
-    {error && <aside role="alert">{error}<button onClick={() => { fail(""); setRetry(retry + 1); }}>重试</button></aside>}
+    {error && <aside role="alert">{error}<button onClick={() => { setError(""); setRetry(retry + 1); }}>重试</button></aside>}
     <footer><span>只读 · {dpr}×</span><code title={doc.docId}>SHA-256　{shortDigest(doc.docId)}…</code></footer>
   </>;
 }
@@ -235,6 +241,10 @@ export function Reader() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const desktop = isTauri();
+  const revoke = useCallback((reason: unknown) => {
+    setDoc(undefined);
+    setError(message(reason));
+  }, []);
   async function open() {
     if (busy) return;
     setBusy(true);
@@ -242,17 +252,14 @@ export function Reader() {
     try {
       setDoc(await openDocument());
     } catch (reason) {
-      if (reason !== "CANCELLED") {
-        setDoc(undefined);
-        setError(message(reason));
-      }
+      if (errorCode(reason) !== "CANCELLED") revoke(reason);
     } finally { setBusy(false); }
   }
   const button = <button className="open" onClick={open} disabled={busy || !desktop}>
     {busy ? "正在打开…" : "打开 PDF"}</button>;
   return <div className="reader">
     <header><strong>PDFX</strong><span>{doc?.name ?? "本地阅读"}</span>{doc && button}</header>
-    {doc ? <Viewer key={doc.docHandle} doc={doc} /> :
+    {doc ? <Viewer key={doc.docHandle} doc={doc} revoke={revoke} /> :
       <main className="empty">
         <svg width="110" height="128" viewBox="0 0 110 128" aria-hidden="true">
           <g stroke="currentColor" strokeWidth="2" strokeLinejoin="round">

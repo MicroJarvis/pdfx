@@ -23,6 +23,41 @@ fn document_epoch(window: WebviewWindow, host: State<'_, Supervisor>) -> Result<
     Ok(host.epoch())
 }
 
+#[cfg(all(debug_assertions, feature = "reader-smoke"))]
+fn access_fixture() -> Option<String> {
+    let mode = std::env::var("PDFX_SMOKE_FIXTURE").ok()?;
+    let (generator, variant) = mode.split_once('-')?;
+    (matches!(generator, "quartz" | "reportlab")
+        && matches!(
+            variant,
+            "empty-allow" | "empty-deny" | "user-allow" | "user-deny"
+        ))
+    .then_some(mode)
+}
+
+#[cfg(all(debug_assertions, feature = "reader-smoke"))]
+fn smoke_path() -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static FIRST: AtomicBool = AtomicBool::new(true);
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    if let Some(mode) = access_fixture() {
+        let (generator, _) = mode.split_once('-').unwrap();
+        let name = if FIRST.swap(false, Ordering::Relaxed) {
+            mode
+        } else {
+            format!("{generator}-plain")
+        };
+        return base.join(format!("tests/access/{name}.pdf"));
+    }
+    base.join(match std::env::var("PDFX_SMOKE_FIXTURE").as_deref() {
+        Ok("a1") => "target/reader-a1.pdf",
+        Ok("a2") => "target/reader-a2.pdf",
+        Ok("long") => "target/reader-long.pdf",
+        Ok("units") => "tests/units.pdf",
+        _ => "tests/rotations.pdf",
+    })
+}
+
 #[tauri::command]
 async fn open_document(
     window: WebviewWindow,
@@ -34,23 +69,19 @@ async fn open_document(
     if host.epoch().checked_add(1) != Some(key.epoch) {
         return Err(ErrorCode::StaleHandle);
     }
-    let path = if cfg!(all(debug_assertions, feature = "reader-smoke")) {
-        let fixture = match std::env::var("PDFX_SMOKE_FIXTURE").as_deref() {
-            Ok("a1") => "../target/reader-a1.pdf",
-            Ok("a2") => "../target/reader-a2.pdf",
-            Ok("long") => "../target/reader-long.pdf",
-            Ok("units") => "../tests/units.pdf",
-            _ => "../tests/rotations.pdf",
-        };
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(fixture)
-    } else {
-        rfd::AsyncFileDialog::new()
+    #[cfg(all(debug_assertions, feature = "reader-smoke"))]
+    let grant = Some(smoke_path());
+    #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
+    let grant = None;
+    let path = match grant {
+        Some(path) => path,
+        None => rfd::AsyncFileDialog::new()
             .add_filter("PDF", &["pdf"])
             .pick_file()
             .await
             .ok_or(ErrorCode::Cancelled)?
             .path()
-            .to_owned()
+            .to_owned(),
     };
     let outcome = host
         .execute(key, Action::Open(path), Duration::from_secs(30))
@@ -91,7 +122,10 @@ fn cancel_stream(
 // No global events or separate, re-usable binary identifiers.
 fn packet(outcome: Outcome, phase: &str) -> Result<Response, ErrorCode> {
     let (data, pixels, error) = match outcome.result {
-        Ok(Output::Opened(doc)) => (json!(doc), Vec::new(), None),
+        Ok(Output::Opened(doc)) => {
+            doc.check_access()?;
+            (json!(doc), Vec::new(), None)
+        }
         Ok(Output::Rendered(tile, rgba)) => (json!(tile), rgba, None),
         Ok(Output::Ready(_)) => return Err(ErrorCode::ProtocolError),
         Err(code) => (
@@ -116,6 +150,11 @@ fn packet(outcome: Outcome, phase: &str) -> Result<Response, ErrorCode> {
         "error": error
     }))
     .map_err(|_| ErrorCode::ProtocolError)?;
+    #[cfg(all(debug_assertions, feature = "reader-smoke"))]
+    if phase == "open_document" && access_fixture().is_some() && error.is_some() {
+        assert!(data.is_null() && pixels.is_empty());
+        println!("Rejected IPC {}", String::from_utf8_lossy(&header));
+    }
     let mut bytes = Vec::with_capacity(4 + header.len() + pixels.len());
     bytes.extend_from_slice(&(header.len() as u32).to_be_bytes());
     bytes.extend(header);
@@ -144,6 +183,11 @@ fn main() {
             }
             #[cfg(all(debug_assertions, feature = "reader-smoke"))]
             if payload.event() == PageLoadEvent::Finished {
+                if let Some(mode) = access_fixture() {
+                    webview
+                        .eval(format!("window.pdfxAccessFixture = '{}'", mode))
+                        .unwrap();
+                }
                 webview
                     .eval(include_str!("../../tests/reader-smoke.js"))
                     .unwrap();

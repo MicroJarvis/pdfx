@@ -24,11 +24,36 @@ pub enum Command {
 #[derive(Serialize, Deserialize, Debug)]
 pub enum Response {
     Ready,
-    Opened(Vec<Page>),
+    Opened { access: Access, pages: Vec<Page> },
     Rendered(Bitmap),
 }
 
 pub type Reply = Result<Response, ErrorCode>;
+
+/// All observations are mandatory on every open, including snapshot recovery.
+/// Both PDFium permission APIs specify 0xffffffff for an unprotected document.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[serde(deny_unknown_fields)]
+pub struct Access {
+    pub encrypted: bool,
+    pub allows_copying: bool,
+    pub revision: i32,
+    pub permissions: u32,
+    pub user_permissions: u32,
+}
+
+impl Access {
+    pub fn check(self) -> Result<(), ErrorCode> {
+        if self.encrypted || self.revision != -1 {
+            return Err(ErrorCode::PdfLocked);
+        }
+        if !self.allows_copying || self.permissions != u32::MAX || self.user_permissions != u32::MAX
+        {
+            return Err(ErrorCode::Denied);
+        }
+        Ok(())
+    }
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

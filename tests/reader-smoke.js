@@ -7,10 +7,11 @@
   const check = (ok, message) => { if (!ok) throw new Error(message); };
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   let el;
-  async function wait(label, test) {
+  async function wait(label, test, previousAlert) {
     const deadline = performance.now() + 18000;
     while (!test()) {
-      check(!find('[role="alert"]') && performance.now() < deadline,
+      const alert = find('[role="alert"]');
+      check((!alert || alert === previousAlert) && performance.now() < deadline,
         label + " top=" + el?.scrollTop + " " + document.body.innerText);
       await delay(40);
     }
@@ -43,16 +44,27 @@
     el.dispatchEvent(Object.assign(new Event("gesturechange"), {scale: target / zoom()}));
   };
   async function turn(n, label) {
+    const compressed = Number(el.dataset.height) > el.scrollHeight;
+    const trace = () => log("turn to " + n + " " + document.visibilityState +
+      " scrollTop " + el.scrollTop + " current " + find("nav span").textContent);
+    if (compressed) el.addEventListener("scroll", trace);
     click(label);
     await landed(n);
-    // Wait for native smooth scrolling to finish in foreground windows.
+    // A single unchanged frame can occur mid-animation during tile redraw.
+    // On a compressed track also verify the page reached the requested inset,
+    // allowing one physical scroll pixel of rounding.
     let last = el.scrollTop;
-    await delay(100);
+    let since = performance.now();
     await wait("settled " + n, () => {
-      const stable = el.scrollTop === last;
-      last = el.scrollTop;
-      return stable && current(n) && sample(n);
+      if (el.scrollTop !== last) {
+        last = el.scrollTop;
+        since = performance.now();
+      }
+      if (!current(n) || !sample(n) || performance.now() - since < 160) return false;
+      const ratio = (Number(el.dataset.height) - el.clientHeight) / (el.scrollHeight - el.clientHeight);
+      return ratio <= 1 || Math.abs(area(page(n)).top - area(el).top - 20) <= Math.ceil(ratio);
     });
+    if (compressed) el.removeEventListener("scroll", trace);
   }
   async function bottom(n) {
     el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
@@ -217,11 +229,34 @@
     await screen(count,"0,0,255,255");
     check(Math.abs(area(page(count)).bottom-area(el).bottom+20)<2,"last page edge");
   }
+  async function reject(name) {
+    let canvases = 0;
+    const observer = new MutationObserver(records => {
+      for (const record of records) for (const node of record.addedNodes) {
+        if (node instanceof Element) {
+          canvases += Number(node.matches("canvas")) + node.querySelectorAll("canvas").length;
+        }
+      }
+    });
+    observer.observe(document.body, {childList: true, subtree: true});
+    find(".open").click();
+    await wait("encrypted document rejection", () => find('[role="alert"]') || find(".viewport"));
+    await delay(150);
+    observer.disconnect();
+    const alert = find('[role="alert"]')?.textContent;
+    check(alert === "此 PDF 已加密，无法打开。请选择未加密的文档。", "unexpected response " + alert);
+    check(!canvases && !find("canvas, .viewport, footer code") && !find(".open").disabled,
+      "rejected document published " + canvases + " canvases");
+    await log(name + " PDF_LOCKED, mounted canvases " + canvases + ", " + alert);
+  }
   try {
     await wait("opening", () => find(".open"));
+    const access = window.pdfxAccessFixture;
+    if (access) await reject(access);
+    const previousAlert = find('[role="alert"]');
     const started = performance.now();
     find(".open").click();
-    await wait("viewport", () => find(".viewport"));
+    await wait("viewport", () => find(".viewport"), previousAlert);
     el = find(".viewport");
     await landed(1);
     check(innerWidth === 1120 && innerHeight === 760 && devicePixelRatio === 2, "expected 1120x760 Retina");
@@ -229,7 +264,13 @@
     const digest = find("footer code");
     check(/^sha256:[0-9a-f]{64}$/.test(digest.title) && digest.textContent==="SHA-256　"+digest.title.slice(7,23)+"…", "identity");
     await log(name + " " + innerWidth + "x" + innerHeight + " DPR " + devicePixelRatio + " " + digest.textContent);
-    if (name==="reader-a1.pdf") await sharedImage(1000,started);
+    if (access) {
+      const generator = access.split("-")[0];
+      const expected = generator === "quartz" ? "0,0,0,255" : "0,0,255,255";
+      check(name === generator + "-plain.pdf" && current(1) && sample(1) === expected,
+        "plain reopen " + name + " RGBA " + sample(1));
+      await log(access + " reopened " + name + " visible RGBA " + sample(1) + " " + digest.title);
+    } else if (name==="reader-a1.pdf") await sharedImage(1000,started);
     else if (name==="reader-a2.pdf") await sharedImage(10000,started);
     else if (name==="reader-long.pdf") await long();
     else if (name==="units.pdf") await units();

@@ -70,7 +70,10 @@ fn inherited(
 }
 
 pub fn read(bytes: Rc<Vec<u8>>) -> Result<Vec<Page>, ErrorCode> {
-    let pdf = Pdf::new(bytes).map_err(|_| GeometryUnsafe)?;
+    let pdf = Pdf::new(bytes).map_err(|error| match error {
+        hayro_syntax::LoadPdfError::Decryption(_) => ErrorCode::PdfLocked,
+        _ => GeometryUnsafe,
+    })?;
     let count = pdf.pages().len();
     if count > PAGE_LIMIT {
         return Err(ErrorCode::Limit);

@@ -1,9 +1,9 @@
 //! Many pages share exactly one uncompressed image.
 //! Keep the generated files under target so WKWebView opens these same bytes.
 use super::*;
-use pdfx_pdf_worker::wire::{self, Frame, Reply, Response};
+use pdfx_pdf_worker::wire::{self, Response};
 use std::{io::Write, process::Stdio, time::Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 
 const OPEN: Duration = Duration::from_secs(30);
 
@@ -156,25 +156,15 @@ async fn direct(name: &str, count: usize, side: usize) {
                 view_rev: 1,
             }),
         };
-        let request = serde_json::to_vec(&Frame {
-            envelope: envelope.clone(),
-            body,
-        })
-        .unwrap();
-        input.write_u32(request.len() as u32).await.unwrap();
-        input.write_all(&request).await.unwrap();
-        if page_index.is_none() {
-            input.write_all(&bytes).await.unwrap();
-        }
-        input.flush().await.unwrap();
-        let size = output.read_u32().await.unwrap() as usize;
-        assert!(size <= wire::HEADER_LIMIT);
-        let mut buffer = vec![0; size];
-        output.read_exact(&mut buffer).await.unwrap();
-        let frame: Frame<Reply> = serde_json::from_slice(&buffer).unwrap();
-        assert_eq!(frame.envelope, Envelope { seq: 1, ..envelope });
-        match (page_index, frame.body.unwrap()) {
-            (None, Response::Opened(pages)) => {
+        let data = if page_index.is_none() {
+            bytes.as_slice()
+        } else {
+            &[]
+        };
+        let reply = exchange(&mut input, &mut output, envelope, body, data).await;
+        match (page_index, reply.unwrap()) {
+            (None, Response::Opened { pages, access }) => {
+                access.check().unwrap();
                 assert_eq!(pages.len(), count);
                 assert!(pages.iter().enumerate().all(
                     |(i, p)| p.page_index as usize == i && [p.width, p.height] == [612., 792.]

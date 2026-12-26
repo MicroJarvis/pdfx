@@ -26,6 +26,14 @@ pub struct Document {
     pub page_count: usize,
     pub pages: Vec<Page>,
     pub name: String,
+    #[serde(skip)]
+    access: Access,
+}
+
+impl Document {
+    pub fn check_access(&self) -> Result<(), ErrorCode> {
+        self.access.check()
+    }
 }
 
 struct Snapshot {
@@ -252,7 +260,15 @@ impl Supervisor {
                     }
                     (stream.finish_commit(Ok(())).unwrap(), Ok(output))
                 }
-                Err(code) => (stream.fail(code).expect("worker cannot cancel"), Err(code)),
+                Err(code) => {
+                    // A failed access check during recovery revokes this epoch's handle.
+                    if matches!(code, ErrorCode::PdfLocked | ErrorCode::Denied)
+                        && key.epoch == session.epoch
+                    {
+                        session.snapshot = None;
+                    }
+                    (stream.fail(code).expect("worker cannot cancel"), Err(code))
+                }
             }
         };
         key.seq = 1;
@@ -287,8 +303,10 @@ impl Supervisor {
                 let (name, bytes, doc_sha256) = tokio::task::spawn_blocking(move || snapshot(path))
                     .await
                     .map_err(|_| ErrorCode::IoFailed)??;
-                let pages = active.open(key, &bytes).await?;
+                let (access, pages) = active.open(key, &bytes).await?;
+                access.check()?;
                 let data = Document {
+                    access,
                     doc_handle: Uuid::new_v4().to_string(),
                     doc_id: DocId::try_from(format!("sha256:{doc_sha256}"))?,
                     page_count: pages.len(),
@@ -308,6 +326,7 @@ impl Supervisor {
                     .snapshot
                     .clone()
                     .ok_or(ErrorCode::StaleHandle)?;
+                snap.data.check_access()?;
                 let expected = args.bitmap(&snap.data.pages)?;
                 let (info, pixels) = active
                     .render(key, args, expected, &snap.bytes, &snap.data.pages)

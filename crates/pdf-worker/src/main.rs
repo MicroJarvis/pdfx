@@ -1,4 +1,5 @@
 //! The entire native engine lifetime, including Drop, lives on this thread.
+mod access;
 mod geometry;
 use pdfium_render::prelude::*;
 use pdfx_contracts::{ErrorCode, stream::Cursor};
@@ -25,25 +26,15 @@ fn load() -> Result<Pdfium, &'static str> {
 }
 
 struct Open<'a> {
-    document: PdfDocument<'a>,
+    pdf: access::CheckedPdf<'a>,
     pages: Vec<Page>,
     epoch: u32,
 }
 
 fn open(engine: &Pdfium, bytes: Vec<u8>, epoch: u32) -> Result<Open<'_>, ErrorCode> {
-    // Both readers use the exact same allocation. Keep the native error
-    // classification for corrupt or password-protected files.
     let bytes = Rc::new(bytes);
-    let geometry = geometry::read(bytes.clone());
-    let bytes = Rc::try_unwrap(bytes).map_err(|_| ErrorCode::GeometryUnsafe)?;
-    let document = engine
-        .load_pdf_from_byte_vec(bytes, None)
-        .map_err(|error| match error {
-            PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => {
-                ErrorCode::PdfLocked
-            }
-            _ => ErrorCode::Corrupt,
-        })?;
+    let pdf = access::CheckedPdf::load(engine, bytes.clone())?;
+    let document = pdf.document();
     let count = document.pages().len();
     if count <= 0 {
         return Err(ErrorCode::Corrupt);
@@ -51,7 +42,7 @@ fn open(engine: &Pdfium, bytes: Vec<u8>, epoch: u32) -> Result<Open<'_>, ErrorCo
     if count as usize > PAGE_LIMIT {
         return Err(ErrorCode::Limit);
     }
-    let pages = geometry?;
+    let pages = geometry::read(bytes)?;
     if pages.len() != count as usize {
         return Err(ErrorCode::GeometryUnsafe);
     }
@@ -75,17 +66,14 @@ fn open(engine: &Pdfium, bytes: Vec<u8>, epoch: u32) -> Result<Open<'_>, ErrorCo
             }
         }
     }
-    Ok(Open {
-        document,
-        pages,
-        epoch,
-    })
+    Ok(Open { pdf, pages, epoch })
 }
 
 fn render(doc: &Open<'_>, args: Render, pixels: &mut Vec<u8>) -> Reply {
     let info = args.bitmap(&doc.pages)?;
     let page = doc
-        .document
+        .pdf
+        .document()
         .pages()
         .get(info.page_index as i32)
         .map_err(|_| ErrorCode::Corrupt)?;
@@ -159,7 +147,10 @@ fn main() -> Result<(), &'static str> {
                     .map_err(|_| "broken snapshot")?;
                 doc = None;
                 open(&engine, bytes, epoch).map(|opened| {
-                    let response = Response::Opened(opened.pages.clone());
+                    let response = Response::Opened {
+                        access: opened.pdf.access,
+                        pages: opened.pages.clone(),
+                    };
                     doc = Some(opened);
                     response
                 })

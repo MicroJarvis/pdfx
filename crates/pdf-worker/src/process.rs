@@ -88,13 +88,19 @@ impl Process {
         }
     }
 
-    pub async fn open(&mut self, key: &Envelope, bytes: &[u8]) -> Result<Vec<Page>, ErrorCode> {
-        let Response::Opened(pages) = self
+    pub async fn open(
+        &mut self,
+        key: &Envelope,
+        bytes: &[u8],
+    ) -> Result<(Access, Vec<Page>), ErrorCode> {
+        self.loaded = None;
+        let Response::Opened { access, pages } = self
             .call(key, Command::Open { size: bytes.len() }, bytes)
             .await?
         else {
             return Err(ErrorCode::ProtocolError);
         };
+        access.check()?;
         if pages.is_empty() || pages.len() > PAGE_LIMIT {
             return Err(ErrorCode::ProtocolError);
         }
@@ -102,7 +108,7 @@ impl Process {
             page.validate(PageIndex::new(i as u32, pages.len() as u32)?)?;
         }
         self.loaded = Some(key.epoch);
-        Ok(pages)
+        Ok((access, pages))
     }
 
     pub async fn render(
@@ -113,9 +119,11 @@ impl Process {
         bytes: &[u8],
         pages: &[Page],
     ) -> Result<(Bitmap, Vec<u8>), ErrorCode> {
-        if self.loaded != Some(key.epoch) && self.open(&internal(key.epoch), bytes).await? != pages
-        {
-            return Err(ErrorCode::DocChanged);
+        if self.loaded != Some(key.epoch) {
+            let (_, restored) = self.open(&internal(key.epoch), bytes).await?;
+            if restored != pages {
+                return Err(ErrorCode::DocChanged);
+            }
         }
         match self.call(key, Command::Render(args), &[]).await? {
             Response::Rendered(bitmap) if bitmap == expected => {
