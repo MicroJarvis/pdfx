@@ -58,7 +58,7 @@ svg { color: #155949; }
 h1 { margin: 18px 0 6px; font-size: 22px; font-weight: 600; }
 p { margin: 8px 0 22px; color: #50655f; }
 .viewport { overflow: auto; overscroll-behavior: contain; overflow-anchor: none; }
-.strip { position: relative; }
+.strip { position: relative; overflow: hidden; }
 section {
   position: absolute;
   background: white;

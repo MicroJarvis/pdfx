@@ -11,9 +11,14 @@ export interface Bounds {
   top: number;
 }
 
-export function layout(pages: Page[], zoom: number, viewportWidth: number) {
+export function layout(pages: Page[], zoom: number, viewportWidth: number, viewportHeight = 0) {
   const scale = pointsToCss * zoom;
-  let top = gap;
+  // Short end pages need room to reach the viewport center.
+  const padding = (page: Page) => {
+    const height = page.height * scale;
+    return height < viewportHeight ? Math.max(gap, viewportHeight / 2 - Math.min(gap, height / 2)) : gap;
+  };
+  let top = padding(pages[0]!);
   let width = viewportWidth;
   const rows = pages.map(page => {
     const row = { page, top, height: page.height * scale, width: page.width * scale };
@@ -21,7 +26,15 @@ export function layout(pages: Page[], zoom: number, viewportWidth: number) {
     top += row.height + gap;
     return row;
   });
-  return { rows, width, height: top };
+  const height = top - gap + padding(pages.at(-1)!);
+  // Keep the native track below WebKit's layout limit. Only scroll travel
+  // is compressed. Visible page sizes and tile offsets stay in CSS pixels.
+  const track = Math.min(16_000_000, Math.ceil(height));
+  const travel = Math.max(0, height - viewportHeight);
+  const ratio = Math.max(1, travel / Math.max(1, track - viewportHeight));
+  const logical = (scroll: number) => Math.max(0, Math.min(travel, scroll * ratio));
+  const physical = (y: number) => Math.max(0, Math.min(travel, y)) / ratio;
+  return { rows, width, height, track, logical, physical };
 }
 
 export type Layout = ReturnType<typeof layout>;
@@ -37,16 +50,34 @@ export function pageAt({ rows }: Layout, y: number) {
   return low;
 }
 
+export function readingPoint(pages: Layout, box: Bounds) {
+  const y = pages.logical(box.top) + box.height / 2;
+  const index = pageAt(pages, y);
+  const row = pages.rows[index]!;
+  return {
+    index,
+    x: (box.left + (box.width - pages.width) / 2) / row.width,
+    y: Math.max(0, Math.min(1, (y - row.top) / row.height)),
+  };
+}
+
+export function project(pages: Layout, box: Bounds, point: ReturnType<typeof readingPoint>) {
+  const row = pages.rows[point.index]!;
+  return {
+    top: pages.physical(row.top + point.y * row.height - box.height / 2),
+    left: (pages.width - box.width) / 2 + point.x * row.width,
+  };
+}
+
 // Only materialize the viewport and nearby tiles. Scroll offsets and zoom
 // are display inputs and never become part of a persistent region.
 export function visible(layout: Layout, box: Bounds, view: View) {
-  const scale = pointsToCss * view.zoom * view.dpr;
+  const scale = pointsToCss * view.zoom;
+  const extent = (points: number) => Math.max(1, Math.round(points * scale * view.dpr));
   const first = pageAt(layout, box.top - box.height);
   const last = pageAt(layout, box.top + 2 * box.height);
   return layout.rows.slice(first, last + 1).map(row => {
     const left = (layout.width - row.width) / 2;
-    // Match Rust across decimal IPC round trips near integral dimensions.
-    const extent = (points: number) => Math.max(1, Math.ceil(points * scale - 1e-7));
     const w = extent(row.page.width);
     const h = extent(row.page.height);
     const start = (v: number) => Math.max(0, Math.floor(v / edge) * edge);

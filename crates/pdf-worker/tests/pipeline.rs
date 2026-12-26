@@ -79,7 +79,7 @@ async fn real_rotations_pixels_retina_and_unchanged_original() {
     let before = std::fs::read(fixture()).unwrap();
     assert_eq!(sha256(&before), HASH);
     let doc = open(&host, 1).await;
-    assert_eq!(doc.doc_id, HASH);
+    assert_eq!(doc.doc_id.as_str(), format!("sha256:{HASH}"));
     assert_eq!(doc.page_count, 4);
     for (i, (x, y)) in [(38, 38), (202, 38), (142, 202), (38, 142)]
         .into_iter()
@@ -317,4 +317,145 @@ async fn cancellation_and_deadline_race_during_serial_work() {
             .unwrap_err(),
         ErrorCode::Conflict
     );
+}
+
+#[tokio::test]
+async fn replacing_only_the_last_byte_changes_identity() {
+    let host = host();
+    let path = std::env::temp_dir().join(format!("pdfx-{}.pdf", uuid::Uuid::new_v4()));
+    let mut bytes = std::fs::read(fixture()).unwrap();
+    let mut ids = Vec::new();
+    for epoch in [1, 2] {
+        std::fs::write(&path, &bytes).unwrap();
+        let done = host
+            .execute(key(epoch, 0), Action::Open(path.clone()), BUDGET)
+            .await
+            .unwrap();
+        let Output::Opened(doc) = done.result.unwrap() else {
+            panic!()
+        };
+        assert_eq!(doc.doc_id.as_str(), format!("sha256:{}", sha256(&bytes)));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        ids.push(doc.doc_id);
+        *bytes.last_mut().unwrap() = b'!';
+    }
+    std::fs::remove_file(path).unwrap();
+    assert_ne!(ids[0], ids[1]);
+    println!("last byte: {} -> {}", ids[0].as_str(), ids[1].as_str());
+}
+
+#[tokio::test]
+async fn unit_rotation_rounding_and_stitched_edges() {
+    let host = host();
+    let path = fixture().with_file_name("units.pdf");
+    let done = host
+        .execute(key(1, 0), Action::Open(path), BUDGET)
+        .await
+        .unwrap();
+    let Output::Opened(doc) = done.result.unwrap() else {
+        panic!()
+    };
+    assert_eq!(doc.pages[2].user_unit, 2.);
+    assert_eq!(doc.pages[2].visual_points(), [800., 600.]);
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/contracts.json")).unwrap();
+    let mut id = 0;
+    for case in vectors["projections"].as_array().unwrap() {
+        let page_index = case["page"].as_u64().unwrap() as u32;
+        let page = &doc.pages[page_index as usize];
+        assert_eq!(page.media_box, [0., 0., 340., 440.]);
+        assert_eq!(page.crop_box, [10., 20., 310., 420.]);
+        assert_eq!(page.pdf_rotate, 90);
+        assert_eq!(page.user_unit, case["unit"].as_f64().unwrap());
+        assert_eq!(
+            [page.width, page.height],
+            serde_json::from_value::<[f64; 2]>(case["pt"].clone()).unwrap()
+        );
+        let [w, h]: [u32; 2] = serde_json::from_value(case["px"].clone()).unwrap();
+        let mut image = vec![[0; 4]; (w * h) as usize];
+        let mut edge = [0; 2];
+        for y in (0..h).step_by(1024) {
+            for x in (0..w).step_by(1024) {
+                id += 1;
+                let args = Render {
+                    page_index,
+                    view_rev: id,
+                    zoom: case["zoom"].as_f64().unwrap(),
+                    dpr: case["dpr"].as_f64().unwrap(),
+                    tile_origin: [x, y],
+                };
+                let action = Action::Render {
+                    doc_handle: doc.doc_handle.clone(),
+                    args,
+                };
+                let result = host
+                    .execute(key(1, id), action, BUDGET)
+                    .await
+                    .unwrap()
+                    .result
+                    .unwrap();
+                let Output::Rendered(tile, rgba) = result else {
+                    panic!()
+                };
+                assert_eq!(tile.full_size, [w, h]);
+                assert_eq!(tile.tile_origin, [x, y]);
+                edge = [tile.width, tile.height];
+                for (dy, row) in rgba
+                    .as_chunks::<4>()
+                    .0
+                    .chunks_exact(tile.width as usize)
+                    .enumerate()
+                {
+                    let start = ((y + dy as u32) * w + x) as usize;
+                    image[start..start + row.len()].copy_from_slice(row);
+                }
+            }
+        }
+        assert_eq!(serde_json::json!(edge), case["edge"]);
+        assert_eq!(image.last().unwrap(), &[0, 255, 0, 255]);
+        let mut red = [w, h, 0, 0];
+        for (i, pixel) in image.iter().enumerate() {
+            assert_eq!(pixel[3], 255);
+            if *pixel == [255, 0, 0, 255] {
+                let [x, y] = [i as u32 % w, i as u32 / w];
+                red = [
+                    red[0].min(x),
+                    red[1].min(y),
+                    red[2].max(x + 1),
+                    red[3].max(y + 1),
+                ];
+            }
+        }
+        println!("projection {case}, solid red {red:?}");
+        let [wf, hf] = [w as f64, h as f64];
+        for (actual, expected) in red
+            .into_iter()
+            .zip([wf * 0.55, hf * 0.2, wf * 0.75, hf * 0.4])
+        {
+            assert!((actual as f64 - expected).abs() <= 1.);
+        }
+        if w == 2400 {
+            assert_eq!(red, [1320, 360, 1800, 720]);
+            for y in 1022..1026 {
+                for x in 1022..1026 {
+                    assert_eq!(image[y * 2400 + x], [0, 0, 255, 255]);
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn malformed_geometry_fails_closed() {
+    let source = std::fs::read_to_string(fixture().with_file_name("units.pdf")).unwrap();
+    for (old, new) in [("/UserUnit 2", "/UserUnit 0"), ("/Rotate 90", "/Rotate 89")] {
+        let path = std::env::temp_dir().join(format!("pdfx-{}.pdf", uuid::Uuid::new_v4()));
+        std::fs::write(&path, source.replacen(old, new, 1)).unwrap();
+        let done = host()
+            .execute(key(1, 0), Action::Open(path.clone()), BUDGET)
+            .await
+            .unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(done.result.unwrap_err(), ErrorCode::GeometryUnsafe);
+    }
 }

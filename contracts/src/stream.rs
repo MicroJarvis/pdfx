@@ -176,7 +176,8 @@ impl TryFrom<Record> for Terminal {
 
 #[cfg(test)]
 pub(crate) fn terminal_decl(cfg: &ts_rs::Config) -> String {
-    <Record as ts_rs::TS>::decl(cfg)
+    // Structural assignment in TS must also forbid a carried-over error code.
+    <Record as ts_rs::TS>::decl(cfg).replace("partial: false,", "partial: false, code?: never,")
 }
 
 impl Terminal {

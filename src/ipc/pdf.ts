@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Envelope, PageIndex } from "../../contracts/bindings";
+import type { DocId, Envelope, PageIndex, Rect } from "../../contracts/bindings";
 import { pageIndex } from "./region";
 import { cursor, isTerminal } from "./stream";
 
@@ -7,15 +7,16 @@ export interface Page {
   pageIndex: PageIndex;
   width: number;
   height: number;
+  userUnit: number;
   pdfRotate: 0 | 90 | 180 | 270;
-  mediaBox: number[];
-  cropBox: number[];
+  mediaBox: Rect;
+  cropBox: Rect;
 }
 
 export interface Document {
   epoch: number;
   docHandle: string;
-  docId: string;
+  docId: DocId;
   name: string;
   pageCount: number;
   pages: Page[];
@@ -59,14 +60,35 @@ export function unpack(key: Envelope, buffer: ArrayBuffer) {
   return { data, pixels: new Uint8ClampedArray(buffer, length + 4) };
 }
 
+export function isDocId(value: unknown): value is DocId {
+  return typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value);
+}
+
+export function shortDigest(id: DocId) {
+  return id.slice("sha256:".length, "sha256:".length + 16);
+}
+
 export async function openDocument(): Promise<Document> {
   const key = envelope(await invoke<number>("document_epoch") + 1);
-  const { data, pixels } = unpack(key, await invoke<ArrayBuffer>("open_document", { key }));
+  return documentPacket(key, await invoke<ArrayBuffer>("open_document", { key }));
+}
+
+export function documentPacket(key: Envelope, buffer: ArrayBuffer): Document {
+  const { data, pixels } = unpack(key, buffer);
   protocol(!pixels.length && Array.isArray(data.pages) && data.pages.length === data.pageCount &&
-    data.pageCount > 0 && typeof data.name === "string" && typeof data.docHandle === "string" &&
-    /^[a-f0-9]{64}$/.test(data.docId));
+    data.pageCount > 0 && data.pageCount <= 10000 && typeof data.name === "string" && typeof data.docHandle === "string" &&
+    isDocId(data.docId));
   data.pages.forEach((page: Page, i: number) => {
+    protocol([page.mediaBox, page.cropBox].every(rect =>
+      Array.isArray(rect) && rect.length === 4 && rect.every(Number.isFinite)));
+    const [ml, mb, mr, mt] = page.mediaBox;
+    const [cl, cb, cr, ct] = page.cropBox;
+    const width = (Math.min(mr, cr) - Math.max(ml, cl)) * page.userUnit;
+    const height = (Math.min(mt, ct) - Math.max(mb, cb)) * page.userUnit;
+    const swapped = page.pdfRotate === 90 || page.pdfRotate === 270;
     protocol(pageIndex(i, data.pageCount) === page.pageIndex &&
+      Number.isFinite(page.userUnit) && page.userUnit > 0 && page.userUnit <= 75000 &&
+      page.width === (swapped ? height : width) && page.height === (swapped ? width : height) &&
       [page.width, page.height].every(v => Number.isFinite(v) && v > 0 && v <= 100000) &&
       [0, 90, 180, 270].includes(page.pdfRotate));
   });

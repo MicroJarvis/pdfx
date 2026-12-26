@@ -1,4 +1,5 @@
 //! The entire native engine lifetime, including Drop, lives on this thread.
+mod page_units;
 use pdfium_render::prelude::*;
 use pdfx_contracts::{ErrorCode, PageIndex, stream::Cursor};
 use pdfx_pdf_worker::wire::*;
@@ -30,7 +31,8 @@ struct Open<'a> {
 
 fn bounds(b: PdfPageBoundaryBox) -> [f64; 4] {
     let r = b.bounds;
-    [r.left(), r.bottom(), r.right(), r.top()].map(|p| f64::from(p.value))
+    let [x, y, x2, y2] = [r.left(), r.bottom(), r.right(), r.top()].map(|p| f64::from(p.value));
+    [x.min(x2), y.min(y2), x.max(x2), y.max(y2)]
 }
 
 fn open(engine: &Pdfium, bytes: Vec<u8>, epoch: u32) -> Result<Open<'_>, ErrorCode> {
@@ -53,46 +55,59 @@ fn open(engine: &Pdfium, bytes: Vec<u8>, epoch: u32) -> Result<Open<'_>, ErrorCo
     for i in 0..count {
         let index = PageIndex::new(i as u32, count as u32)?;
         let p = document.pages().get(i).map_err(|_| ErrorCode::Corrupt)?;
-        // FPDFPage_Get{Media,Crop}Box reads only the leaf dictionary.
-        // Importing a single page into a transient PDFium document resolves
-        // inherited keys without mutating or rendering a copy of the source.
-        let (media_box, crop_box) = match (p.boundaries().media(), p.boundaries().crop()) {
-            (Ok(media), Ok(crop)) => (bounds(media), bounds(crop)),
-            _ => {
-                let mut scratch = engine
-                    .create_new_pdf()
-                    .map_err(|_| ErrorCode::GeometryUnsafe)?;
-                scratch
-                    .pages_mut()
-                    .copy_page_from_document(&document, i, 0)
-                    .map_err(|_| ErrorCode::GeometryUnsafe)?;
-                let resolved = scratch
-                    .pages()
-                    .get(0)
-                    .map_err(|_| ErrorCode::GeometryUnsafe)?;
-                let media = bounds(
-                    resolved
-                        .boundaries()
-                        .media()
-                        .map_err(|_| ErrorCode::GeometryUnsafe)?,
-                );
-                (
-                    media,
-                    resolved.boundaries().crop().map(bounds).unwrap_or(media),
-                )
-            }
-        };
-        let page = Page {
+        let pdf_rotate = p
+            .rotation()
+            .map_err(|_| ErrorCode::GeometryUnsafe)?
+            .as_degrees() as u16;
+        // PDFium resolves inherited page entries on import. The scratch copy
+        // is discarded after reading geometry and is never used for display.
+        let mut scratch = engine
+            .create_new_pdf()
+            .map_err(|_| ErrorCode::GeometryUnsafe)?;
+        scratch
+            .pages_mut()
+            .copy_page_from_document(&document, i, 0)
+            .map_err(|_| ErrorCode::GeometryUnsafe)?;
+        let user_unit = page_units::unit(&scratch, pdf_rotate)?;
+        let resolved = scratch
+            .pages()
+            .get(0)
+            .map_err(|_| ErrorCode::GeometryUnsafe)?;
+        let media_box = bounds(
+            resolved
+                .boundaries()
+                .media()
+                .map_err(|_| ErrorCode::GeometryUnsafe)?,
+        );
+        let crop_box = resolved
+            .boundaries()
+            .crop()
+            .map(bounds)
+            .unwrap_or(media_box);
+        let mut page = Page {
             page_index: index.get(),
-            width: f64::from(p.width().value),
-            height: f64::from(p.height().value),
-            pdf_rotate: p
-                .rotation()
-                .map_err(|_| ErrorCode::GeometryUnsafe)?
-                .as_degrees() as u16,
+            pdf_rotate,
+            user_unit,
             media_box,
             crop_box,
+            width: 0.,
+            height: 0.,
         };
+        [page.width, page.height] = page.visual_points();
+        // Check the native extents against the effective boxes. Derive point
+        // sizes from the boxes so a future unit-aware backend can't double U.
+        for (native, points) in [
+            (p.width().value, page.width),
+            (p.height().value, page.height),
+        ] {
+            let native = f64::from(native);
+            if ![points, points / user_unit]
+                .iter()
+                .any(|v| (v - native).abs() <= 1e-5 * v.max(1.))
+            {
+                return Err(ErrorCode::GeometryUnsafe);
+            }
+        }
         page.validate(index)?;
         pages.push(page);
     }

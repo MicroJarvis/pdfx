@@ -1,44 +1,212 @@
-// Injected by the debug-only Tauri smoke build. Uses the regular reader and
-// IPC handlers. The native file grant is restricted to tests/rotations.pdf.
+// Injected only into the debug reader-smoke build. Use the normal IPC path,
+// with the native grant limited to the three repository fixture names.
 (async () => {
   const finish = (passed, report) => window.__TAURI_INTERNALS__.invoke("smoke_exit", { passed, report });
+  const log = report => finish(null, report);
   const find = selector => document.querySelector(selector);
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  let el;
   async function wait(label, test) {
-    await finish(null, label);
-    const deadline = performance.now() + 12000;
+    const deadline = performance.now() + 18000;
     while (!test()) {
-      if (find('[role="alert"]') || performance.now() > deadline)
-        throw new Error(label + " " + document.visibilityState + " scrollTop=" + find(".viewport")?.scrollTop + " " + document.body.innerText);
-      await new Promise(resolve => setTimeout(resolve, 40));
+      check(!find('[role="alert"]') && performance.now() < deadline,
+        label + " top=" + el?.scrollTop + " " + document.body.innerText);
+      await delay(40);
     }
+  }
+  const page = n => find('section[aria-label="第 ' + n + ' 页"]');
+  const click = label => find('[aria-label="' + label + '"]').click();
+  const area = node => node.getBoundingClientRect();
+  const zoom = () => Number(el.dataset.zoom);
+  const revision = () => Number(el.dataset.view);
+  const current = n => find("nav span").textContent.startsWith(n + " / ");
+  const center = () => [area(el).left + el.clientWidth / 2, area(el).top + el.clientHeight / 2];
+  function sample(n, [x,y] = center()) {
+    const box = area(el);
+    if (!page(n) || x < box.left || x >= box.right || y < box.top || y >= box.bottom) return;
+    for (const canvas of page(n).querySelectorAll("canvas")) {
+      const r = area(canvas);
+      if (canvas.dataset.view === el.dataset.view && x >= r.left && x < r.right && y >= r.top && y < r.bottom) {
+        const col = Math.floor((x-r.left) * canvas.width/r.width);
+        const row = Math.floor((y-r.top) * canvas.height/r.height);
+        return canvas.getContext("2d").getImageData(col,row,1,1).data.join();
+      }
+    }
+  }
+  const landed = (n, old = 0) => wait("visible page " + n,
+    () => revision() > old && current(n) && sample(n)?.endsWith(",255"));
+  const fit = () => find("nav [aria-pressed]").click();
+  const actual = () => find('[title="原始大小"]').click();
+  const pinch = target => {
+    el.dispatchEvent(new Event("gesturestart"));
+    el.dispatchEvent(Object.assign(new Event("gesturechange"), {scale: target / zoom()}));
+  };
+  async function turn(n, label) {
+    click(label);
+    await landed(n);
+    // Wait for native smooth scrolling to finish in foreground windows.
+    let last = el.scrollTop;
+    await delay(100);
+    await wait("settled " + n, () => {
+      const stable = el.scrollTop === last;
+      last = el.scrollTop;
+      return stable && current(n) && sample(n);
+    });
+  }
+  async function bottom(n) {
+    el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
+    await landed(n);
+  }
+  function location(n) {
+    const r = area(page(n));
+    const [x,y] = center();
+    return [(x-r.left)/r.width, (y-r.top)/r.height];
+  }
+  async function preserve(n, label, change) {
+    const before = location(n);
+    const old = revision();
+    const from = zoom();
+    await change();
+    await wait("final zoom", () => el.dataset.renderZoom === el.dataset.zoom);
+    await landed(n, old);
+    const after = location(n);
+    const r = area(page(n));
+    const projected = el.scrollTop + (before[1]-after[1])*r.height;
+    const expected = Math.max(0,Math.min(el.scrollHeight-el.clientHeight,projected));
+    const error = Math.abs(expected-el.scrollTop);
+    await log(label + " p" + n + " " + Math.round(from*100) + "% -> " + Math.round(zoom()*100) +
+      "% center " + before.map(v => v.toFixed(4)) + " -> " + after.map(v => v.toFixed(4)) +
+      " error " + error.toFixed(2) + " CSS px, visible RGBA " + sample(n));
+    check(error < 1.25 && Math.abs(before[0]-after[0])*r.width < 1.25, "reading point moved");
+  }
+  function continuous(n) {
+    return preserve(n,"continuous",async () => {
+      for (const deltaY of [-30,-45,-20,35,25,10]) {
+        el.dispatchEvent(new WheelEvent("wheel",{ctrlKey:true,deltaY,cancelable:true}));
+        await delay(35);
+        check(current(n), "continuous page changed");
+      }
+    });
+  }
+  async function rotations() {
+    const r = area(page(1));
+    const marker = [r.left+38*r.width/180, r.top+38*r.height/240];
+    await wait("red marker", () => sample(1,marker) === "255,0,0,255");
+    check(Math.round(zoom()*100) === 338, "unexpected fit");
+    await bottom(4);
+    check(!page(1), "first page still mounted");
+    await preserve(4, "bottom", () => click("缩小"));
+    check(Math.round(zoom()*100) === 281, "unexpected zoom out");
+    await preserve(4, "enlarge", () => pinch(8));
+    await bottom(4);
+    await preserve(4, "bottom fit", fit);
+    await preserve(4, "last actual", actual);
+    await preserve(4, "last fit", fit);
+    await continuous(4);
+    await preserve(4,"reset fit",fit);
+    await turn(3, "上一页");
+    const seek = async (n, fraction) => {
+      const rect = area(page(n));
+      el.scrollTo({top: el.scrollTop + rect.top + fraction * rect.height - center()[1], behavior:"instant"});
+      await wait("seek " + n, () => current(n) && sample(n) && Math.abs(location(n)[1]-fraction)<.005);
+    };
+    await seek(3,.85);
+    await preserve(3,"near end",() => click("缩小"));
+    await preserve(3,"near end actual",actual);
+    await preserve(3,"near end fit",fit);
+    await continuous(3);
+    await preserve(3,"reset fit",fit);
+    await turn(2, "上一页");
+    await seek(2,.43);
+    await preserve(2,"middle",() => click("缩小"));
+    await preserve(2,"middle actual",actual);
+    await preserve(2,"middle fit",fit);
+    await continuous(2);
+    await turn(3, "下一页");
+  }
+  async function long() {
+    for (let i=0;i<5;i++) {
+      const prior = zoom();
+      click("放大");
+      await wait("zoom in", () => zoom()>prior);
+    }
+    for (const [percent,height] of [[329,34977951],[800,84680020]]) {
+      const old = revision();
+      if (percent===800) pinch(8);
+      await wait("scale " + percent, () => Math.round(zoom()*100) === percent);
+      await wait("redraw", () => el.dataset.renderZoom === el.dataset.zoom && (percent !== 800 || revision() > old));
+      await bottom(10000);
+      check(Math.abs(Number(el.dataset.height)-height)<1 && el.scrollHeight <= 16000000, "track " + el.dataset.height);
+      check(!page(1) && Math.abs(area(page(10000)).bottom-area(el).bottom+20)<2, "truncated end");
+      const red = sample(10000);
+      check(red === "255,0,0,255","last red " + red);
+      await turn(9999, "上一页");
+      const blue = sample(9999);
+      check(blue === "0,0,255,255", "previous blue " + blue);
+      await turn(10000, "下一页");
+      check(sample(10000)===red, "next red");
+      await log(percent + "% logical " + el.dataset.height + " scrollHeight " + el.scrollHeight +
+        " 10000 -> 9999 -> 10000 RGBA " + red + " / " + blue + " / " + sample(10000));
+    }
+  }
+  async function units() {
+    for (const [z,dpr,w,h,edgeW,edgeH] of [[1.125,2,2400,1800,352,776],[1,1.25,1333,1000,309,1000]]) {
+      const old = revision();
+      if (dpr!==devicePixelRatio) {
+        Object.defineProperty(window,"devicePixelRatio",{value:dpr});
+        window.dispatchEvent(new Event("resize"));
+      }
+      if (z===1) actual();
+      else pinch(z);
+      await landed(1,old);
+      const r = area(page(1));
+      check(Math.abs(r.width-z*800*4/3)<.05 && Math.abs(r.height-z*600*4/3)<.05, "wrong CSS");
+      const marker = [r.left+r.width*.65,r.top+r.height*.3];
+      await wait("marker",() => sample(1,marker)==="255,0,0,255");
+      const edge = () => [...page(1).querySelectorAll("canvas")].find(c =>
+        c.dataset.view===el.dataset.view && c.width===edgeW && c.height===edgeH);
+      await wait("edge tile", edge);
+      const canvas = edge();
+      const tiles = [...page(1).querySelectorAll("canvas")];
+      await wait("full bitmap", () => tiles.every(c => c.dataset.view===el.dataset.view));
+      const width = tiles.filter(c => c.style.top==="0%").reduce((sum,c) => sum + c.width, 0);
+      const height = tiles.filter(c => c.style.left==="0%").reduce((sum,c) => sum + c.height, 0);
+      check(width===w && height===h, "canvas raster " + width + "x" + height);
+      const pixel = canvas.getContext("2d").getImageData(edgeW-1,edgeH-1,1,1).data;
+      check(pixel.join()==="0,255,0,255", "edge pixel " + pixel);
+      await log("DPR " + dpr + " CSS " + r.width + "x" + r.height + " bitmap " + w + "x" + h +
+        " red " + sample(1,marker) + " edge " + edgeW + "x" + edgeH + " green " + pixel);
+    }
+    Object.defineProperty(window,"devicePixelRatio",{value:1});
+    const rev = revision();
+    window.dispatchEvent(new Event("resize"));
+    await turn(2,"下一页");
+    await landed(2,rev);
+    const r = area(page(2));
+    const tile = page(2).querySelector("canvas");
+    check(Math.abs(r.width-400*4/3)<.05 && r.height===400 && tile.width===533 && tile.height===400,
+      "U1 default or round mismatch");
+    const red = sample(2,[r.left+.65*r.width,r.top+.3*r.height]);
+    check(red==="255,0,0,255","U1 red " + red);
+    await log("U1 DPR 1 CSS " + r.width + "x" + r.height + " bitmap " + tile.width + "x" + tile.height + " red " + red);
   }
   try {
     await wait("opening", () => find(".open"));
     find(".open").click();
-    const first = 'section[aria-label="第 1 页"] canvas';
-    await wait("first tile", () => find(first)?.dataset.view);
-    const canvas = find(first);
-    const width = canvas.parentNode.getBoundingClientRect().width;
-    const scale = width * devicePixelRatio / 180;
-    const sample = Math.round(38 * scale);
-    const rgba = canvas.getContext("2d").getImageData(sample, sample, 1, 1).data;
-    if (rgba.join() !== "255,0,0,255") throw new Error("wrong sample " + rgba);
-    const revision = canvas.dataset.view;
-    find('[aria-label="放大"]').click();
-    await wait("zoom", () => find(first)?.dataset.view > revision &&
-      find(first).parentNode.getBoundingClientRect().width > width);
-    const enlarged = find(first).dataset.view;
-    find('[aria-pressed="false"]').click();
-    await wait("fit", () => find('[aria-pressed="true"]') &&
-      find(first)?.dataset.view > enlarged && Math.abs(find(first).parentNode.getBoundingClientRect().width - width) < 1);
-    find('[aria-label="下一页"]').click();
-    await wait("next", () => find("nav span").textContent === "2 / 4" &&
-      find('section[aria-label="第 2 页"] canvas[data-view]'));
-    const el = find(".viewport");
-    el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
-    await wait("virtual page", () => !find(first) && find('section[aria-label="第 4 页"] canvas[data-view]'));
-    await finish(true, "DPR " + devicePixelRatio + ", RGBA " + rgba + ", zoom, fit, page 2, virtual page 4");
+    await wait("viewport", () => find(".viewport"));
+    el = find(".viewport");
+    await landed(1);
+    check(innerWidth === 1120 && innerHeight === 760 && devicePixelRatio === 2, "expected 1120x760 Retina");
+    const name = find("header span").textContent;
+    const digest = find("footer code");
+    check(/^sha256:[0-9a-f]{64}$/.test(digest.title) && digest.textContent==="SHA-256　"+digest.title.slice(7,23)+"…", "identity");
+    await log(name + " " + innerWidth + "x" + innerHeight + " DPR " + devicePixelRatio + " " + digest.textContent);
+    if (name==="reader-long.pdf") await long();
+    else if (name==="units.pdf") await units();
+    else await rotations();
+    await finish(true, name + " passed");
   } catch (error) {
-    await finish(false, String(error));
+    await finish(false, String(error) + " " + error.stack);
   }
 })();

@@ -1,8 +1,9 @@
 import { expect, it } from "vitest";
 import type { Envelope } from "../contracts/bindings";
 import { pageIndex } from "../src/ipc/region";
-import { tilePixels, type Page, type Tile } from "../src/ipc/pdf";
-import { layout, pageAt, visible } from "../src/reader/layout";
+import vectors from "./contracts.json";
+import { documentPacket, tilePixels, type Page, type Tile } from "../src/ipc/pdf";
+import { layout, pageAt, project, readingPoint, visible } from "../src/reader/layout";
 
 const key: Envelope = { v: 1, requestId: "r", streamId: "s", epoch: 2, seq: 0 };
 const view = { zoom: 1.5, dpr: 2, viewRev: 8 };
@@ -35,7 +36,7 @@ it("checks identity, generation, tile dimensions and byte count before drawing",
 
 it("virtualizes a 1000-page strip and keeps DPR out of layout", () => {
   const pages: Page[] = Array.from({ length: 1000 }, (_, i) => ({
-    pageIndex: pageIndex(i, 1000), width: 612, height: 792, pdfRotate: 0,
+    pageIndex: pageIndex(i, 1000), width: 612, height: 792, userUnit: 1, pdfRotate: 0,
     mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792],
   }));
   const strip = layout(pages, view.zoom, 1280);
@@ -48,4 +49,70 @@ it("virtualizes a 1000-page strip and keeps DPR out of layout", () => {
   expect(row.tiles[0]!.fullSize).toEqual([2448, 3168]);
   expect(row.tiles.at(-1)!.width).toBe(400);
   expect(visible(strip, box, { ...view, dpr: 1 }).map(r => r.top)).toEqual(rows.map(r => r.top));
+});
+
+const unitPage: Page = {
+  pageIndex: pageIndex(0, 1), width: 800, height: 600, userUnit: 2, pdfRotate: 90,
+  mediaBox: [0, 0, 340, 440], cropBox: [10, 20, 310, 420],
+};
+
+it("validates canonical IDs and effective geometry on received documents", () => {
+  const parse = (docId: string, fields: object = {}) => documentPacket(key, packet({
+    data: { docId, name: "units.pdf", docHandle: "h", pageCount: 1, pages: [{ ...unitPage, ...fields }] },
+  }, 0));
+  expect(parse(vectors.docId).pages[0]).toEqual(unitPage);
+  for (const bad of vectors.invalidDocIds) expect(() => parse(bad)).toThrow("PROTOCOL_ERROR");
+  for (const bad of [{ userUnit: 0 }, { userUnit: 1 }, { userUnit: 75001 }, { width: 1600 },
+    { pdfRotate: 45 }, { cropBox: [10, 20, 310, 420, 100] }]) {
+    expect(() => parse(vectors.docId, bad)).toThrow("PROTOCOL_ERROR");
+  }
+});
+
+it.each(vectors.projections)("matches PDFium at zoom $zoom, DPR $dpr, U=$unit", ({ pt, unit, zoom, dpr, px, edge }) => {
+  const page = { ...unitPage, width: pt[0]!, height: pt[1]!, userUnit: unit };
+  const bounds = { width: 1400, height: 950, left: 0, top: 0 };
+  const strip = layout([page], zoom, bounds.width, bounds.height);
+  const row = visible(strip, bounds, { zoom, dpr, viewRev: 1 })[0]!;
+  expect(row.width).toBeCloseTo(400 * unit * zoom * 4 / 3);
+  expect(row.height).toBeCloseTo(300 * unit * zoom * 4 / 3);
+  expect(row.tiles[0]!.fullSize).toEqual(px);
+  expect(row.tiles.reduce((area, t) => area + t.width * t.height, 0)).toEqual(px[0]! * px[1]!);
+  const last = row.tiles.at(-1)!;
+  expect([last.width, last.height]).toEqual(edge);
+});
+
+it("keeps all 10000 pages addressable across bounded scroll and zoom", () => {
+  const pages = Array.from({ length: 10000 }, (_, i): Page => ({
+    pageIndex: pageIndex(i, 10000), width: 612, height: 792, userUnit: 1, pdfRotate: 0,
+    mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792],
+  }));
+  const box = { width: 1120, height: 671, top: 0, left: 0 };
+  const small = layout(pages, 1, box.width, box.height);
+  for (const zoom of [1080 / 816 * 1.2 ** 5, 8]) {
+    const strip = layout(pages, zoom, box.width, box.height);
+    expect(strip.height).toBeGreaterThan(33554432);
+    expect(strip.track).toBeLessThan(33554432);
+    expect(strip.logical(strip.track - box.height)).toBeCloseTo(strip.height - box.height);
+    for (const [i,row] of strip.rows.entries()) {
+      const top = Math.round(strip.physical(row.top));
+      const point = readingPoint(strip, { ...box, top });
+      if (point.index !== i) throw new Error("unreachable page " + i);
+      const next = readingPoint(small, { ...box, ...project(small, box, point) });
+      if (next.index !== i) throw new Error("lost page " + i);
+    }
+  }
+});
+
+it("projects the pre-shrink center onto a short last page", () => {
+  const pages = Array.from({ length: 4 }, (_, i) => ({ ...unitPage, pageIndex: pageIndex(i, 4),
+    width: i % 2 ? 240 : 180, height: i % 2 ? 180 : 240 }));
+  const from = layout(pages, 8, 1120, 671);
+  const box = { width: 1120, height: 671, top: from.track - 671, left: (from.width - 1120) / 2 };
+  const point = readingPoint(from, box);
+  expect(point.index).toBe(3);
+  const to = layout(pages, 1, 1120, 671);
+  const restored = readingPoint(to, { ...box, ...project(to, box, point) });
+  expect(restored.index).toBe(3);
+  expect(restored.x).toBeCloseTo(point.x);
+  expect(restored.y).toBeCloseTo(point.y);
 });

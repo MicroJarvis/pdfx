@@ -35,7 +35,12 @@ async fn open_document(
         return Err(ErrorCode::StaleHandle);
     }
     let path = if cfg!(all(debug_assertions, feature = "reader-smoke")) {
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/rotations.pdf")
+        let fixture = match std::env::var("PDFX_SMOKE_FIXTURE").as_deref() {
+            Ok("long") => "../target/reader-long.pdf",
+            Ok("units") => "../tests/units.pdf",
+            _ => "../tests/rotations.pdf",
+        };
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(fixture)
     } else {
         rfd::AsyncFileDialog::new()
             .add_filter("PDF", &["pdf"])
@@ -161,10 +166,12 @@ fn main() {
     #[cfg(all(debug_assertions, feature = "reader-smoke"))]
     let context = {
         let mut context = context;
+        // Keep the entire 1120 × 760 fixture viewport available on macOS.
+        context.config_mut().app.windows[0].decorations = false;
         context.config_mut().app.windows[0].background_throttling =
             Some(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
         std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_secs(60));
+            std::thread::sleep(Duration::from_secs(120));
             eprintln!("WebView smoke timed out");
             std::process::exit(1);
         });

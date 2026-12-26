@@ -1,3 +1,4 @@
+import { isDocId, shortDigest } from "../src/ipc/pdf";
 import { describe, expect, it } from "vitest";
 import type { IpcError, Terminal } from "../contracts/bindings";
 import { geometryVersion, pageIndex, parseRegion } from "../src/ipc/region";
@@ -63,5 +64,19 @@ it("rejects impossible terminal records", () => {
   expect(isTerminal(vectors.cancelled)).toBe(true);
   // @ts-expect-error cancellation cannot be a failure
   const invalid: Terminal = { state: "failed", code: "CANCELLED", partial: false };
+  expect(isTerminal(invalid)).toBe(false);
+});
+
+it("requires the canonical wire identity and displays only the digest prefix", () => {
+  const id = vectors.docId;
+  if (!isDocId(id)) throw new Error("invalid fixture");
+  expect(shortDigest(id)).toBe("426377988a1ac61f");
+  for (const invalid of vectors.invalidDocIds) expect(isDocId(invalid)).toBe(false);
+});
+
+it("forbids codes on completed records even through a variable", () => {
+  const extra = { state: "completed", partial: false, code: "TIMEOUT" } as const;
+  // @ts-expect-error completed records never carry a code
+  const invalid: Terminal = extra;
   expect(isTerminal(invalid)).toBe(false);
 });

@@ -1,4 +1,19 @@
 {
+  "docId": "sha256:426377988a1ac61fb58b5e0b323b22216f5853e0ccee2c9d6988a891fe286a2a",
+  "invalidDocIds": [
+    "426377988a1ac61fb58b5e0b323b22216f5853e0ccee2c9d6988a891fe286a2a",
+    "sha256:426377988A1AC61FB58B5E0B323B22216F5853E0CCEE2C9D6988A891FE286A2A",
+    "sha256:26377988a1ac61fb58b5e0b323b22216f5853e0ccee2c9d6988a891fe286a2a",
+    "sha256:426377988a1ac61fb58b5e0b323b22216f5853e0ccee2c9d6988a891fe286a2a0",
+    "sha256:z26377988a1ac61fb58b5e0b323b22216f5853e0ccee2c9d6988a891fe286a2a",
+    "SHA256:426377988a1ac61fb58b5e0b323b22216f5853e0ccee2c9d6988a891fe286a2a"
+  ],
+  "projections": [
+    {"page":0,"unit":2,"pt":[800,600],"zoom":1.125,"dpr":2,"px":[2400,1800],"edge":[352,776]},
+    {"page":0,"unit":2,"pt":[800,600],"zoom":1,"dpr":1.25,"px":[1333,1000],"edge":[309,1000]},
+    {"page":1,"unit":1,"pt":[400,300],"zoom":1,"dpr":1,"px":[533,400],"edge":[533,400]},
+    {"page":1,"unit":1,"pt":[400,300],"zoom":1.125,"dpr":1.25,"px":[750,563],"edge":[750,563]}
+  ],
   "validRegions": [
     {"pageIndex":0,"geometryVersion":"visual-normalized-v1","bbox":[0.0,0.0,1.0,1.0]},
     {"pageIndex":2,"geometryVersion":"visual-normalized-v1","bbox":[0.55,0.2,0.75,0.4]}

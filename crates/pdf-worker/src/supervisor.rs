@@ -1,6 +1,6 @@
 use crate::{process::Process, sha256, wire::*};
 use pdfx_contracts::{
-    ErrorCode,
+    DocId, ErrorCode,
     stream::{Cursor, Envelope, Stream, Terminal},
 };
 use serde::Serialize;
@@ -22,7 +22,7 @@ use uuid::Uuid;
 #[serde(rename_all = "camelCase")]
 pub struct Document {
     pub doc_handle: String,
-    pub doc_id: String,
+    pub doc_id: DocId,
     pub page_count: usize,
     pub pages: Vec<Page>,
     pub name: String,
@@ -284,13 +284,13 @@ impl Supervisor {
                 )
             }
             Action::Open(path) => {
-                let (name, bytes, doc_id) = tokio::task::spawn_blocking(move || snapshot(path))
+                let (name, bytes, doc_sha256) = tokio::task::spawn_blocking(move || snapshot(path))
                     .await
                     .map_err(|_| ErrorCode::IoFailed)??;
                 let pages = active.open(key, &bytes).await?;
                 let data = Document {
                     doc_handle: Uuid::new_v4().to_string(),
-                    doc_id,
+                    doc_id: DocId::try_from(format!("sha256:{doc_sha256}"))?,
                     page_count: pages.len(),
                     pages,
                     name,
