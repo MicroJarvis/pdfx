@@ -89,7 +89,8 @@ fn typescript_bindings() {
         ErrorCode::decl(&cfg),
         IpcError::decl(&cfg),
         stream::State::decl(&cfg),
-        stream::Terminal::decl(&cfg),
+        stream::Envelope::decl(&cfg),
+        stream::terminal_decl(&cfg),
     ] {
         source.push_str(&format!("export {decl}\n"));
     }

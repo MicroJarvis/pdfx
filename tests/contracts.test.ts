@@ -46,3 +46,22 @@ describe("shared wire vectors", () => {
     expect(terminal).toEqual(vectors.cancelled);
   });
 });
+
+import { cursor, isEnvelope, isTerminal } from "../src/ipc/stream";
+
+it("keeps the exact next frame pending across all rejected envelopes", () => {
+  const first = vectors.first;
+  if (!isEnvelope(first)) throw new Error();
+  const accept = cursor(first);
+  expect(accept(first)).toBe(true);
+  for (const frame of vectors.rejected) expect(accept(frame)).toBe(false);
+  expect(accept({ ...first, seq: 1 })).toBe(true);
+});
+
+it("rejects impossible terminal records", () => {
+  for (const record of vectors.invalidTerminals) expect(isTerminal(record)).toBe(false);
+  expect(isTerminal(vectors.cancelled)).toBe(true);
+  // @ts-expect-error cancellation cannot be a failure
+  const invalid: Terminal = { state: "failed", code: "CANCELLED", partial: false };
+  expect(isTerminal(invalid)).toBe(false);
+});

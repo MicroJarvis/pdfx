@@ -7,4 +7,5 @@ export type Region = { pageIndex: PageIndex, geometryVersion: GeometryVersion, b
 export type ErrorCode = "BAD_VERSION" | "BAD_INPUT" | "LIMIT" | "UNSUPPORTED" | "DENIED" | "PDF_LOCKED" | "STALE_HANDLE" | "DOC_CHANGED" | "GEOMETRY_UNSAFE" | "NOT_FOUND" | "AMBIGUOUS" | "STALE_ANCHOR" | "CONFLICT" | "BUSY" | "IO_FAILED" | "CORRUPT" | "MIGRATION_FAILED" | "OFFLINE" | "WRONG_SERVICE" | "AUTH_REQUIRED" | "RATE_LIMITED" | "TIMEOUT" | "STREAM_BROKEN" | "PROTOCOL_ERROR" | "CANCELLED" | "BACKPRESSURE" | "TOOL_DENIED" | "TOOL_INVALID" | "TOOL_LIMIT";
 export type IpcError = { code: ErrorCode, phase: string, retryable: boolean, retryAfterMs?: number, };
 export type State = "running" | "cancelling" | "committing" | "completed" | "cancelled" | "failed";
-export type Terminal = { "state": "completed", partial: false, } | { "state": "cancelled", code: "CANCELLED", partial: boolean, } | { "state": "failed", code: ErrorCode, partial: boolean, };
+export type Envelope = { v: 1, requestId: string, streamId: string, epoch: number, seq: number, };
+export type Terminal = { "state": "completed", partial: false, } | { "state": "cancelled", code: "CANCELLED", partial: boolean, } | { "state": "failed", code: Exclude<ErrorCode, "CANCELLED">, partial: boolean, };

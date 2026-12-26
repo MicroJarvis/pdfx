@@ -1,7 +1,54 @@
 //! One owner per stream. Only a returned Some(Terminal) may be published.
 //! The cancel acknowledgement is separate from the terminal event.
 use crate::ErrorCode;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Envelope {
+    #[cfg_attr(test, ts(type = "1"))]
+    pub v: u8,
+    pub request_id: String,
+    pub stream_id: String,
+    pub epoch: u32,
+    pub seq: u32,
+}
+
+impl Envelope {
+    pub fn valid(&self) -> bool {
+        self.v == 1
+            && [&self.request_id, &self.stream_id].iter().all(|s| {
+                (1..=128).contains(&s.len())
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_:.".contains(&b))
+            })
+    }
+}
+
+/// Identity is established by the caller, never learned from a reply.
+#[derive(Debug)]
+pub struct Cursor(Option<Envelope>);
+
+impl Cursor {
+    pub fn new(first: &Envelope) -> Result<Self, ErrorCode> {
+        if !first.valid() || first.seq != 0 {
+            return Err(ErrorCode::BadInput);
+        }
+        Ok(Self(Some(first.clone())))
+    }
+
+    pub fn accept(&mut self, frame: &Envelope) -> bool {
+        if self.0.as_ref() != Some(frame) {
+            return false;
+        }
+        self.0 = frame.seq.checked_add(1).map(|seq| Envelope {
+            seq,
+            ..frame.clone()
+        });
+        true
+    }
+}
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -16,9 +63,10 @@ pub enum State {
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(tag = "state", rename_all = "lowercase")]
-pub enum Terminal {
+#[cfg_attr(test, ts(rename = "Terminal"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase", deny_unknown_fields)]
+enum Record {
     Completed {
         #[cfg_attr(test, ts(type = "false"))]
         partial: bool,
@@ -29,17 +77,47 @@ pub enum Terminal {
         partial: bool,
     },
     Failed {
+        #[cfg_attr(test, ts(type = "Exclude<ErrorCode, \"CANCELLED\">"))]
         code: ErrorCode,
         partial: bool,
     },
 }
 
+/// Only validated wire records or Stream transitions can construct this type.
+/// ```compile_fail
+/// use pdfx_contracts::stream::Terminal;
+/// let _ = Terminal::Completed { partial: true };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Record")]
+pub struct Terminal(Record);
+
+impl TryFrom<Record> for Terminal {
+    type Error = &'static str;
+    fn try_from(record: Record) -> Result<Self, Self::Error> {
+        match record {
+            Record::Completed { partial: false }
+            | Record::Cancelled {
+                code: ErrorCode::Cancelled,
+                ..
+            } => Ok(Self(record)),
+            Record::Failed { code, .. } if code != ErrorCode::Cancelled => Ok(Self(record)),
+            _ => Err("invalid terminal"),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn terminal_decl(cfg: &ts_rs::Config) -> String {
+    <Record as ts_rs::TS>::decl(cfg)
+}
+
 impl Terminal {
     pub fn state(self) -> State {
-        match self {
-            Self::Completed { .. } => State::Completed,
-            Self::Cancelled { .. } => State::Cancelled,
-            Self::Failed { .. } => State::Failed,
+        match self.0 {
+            Record::Completed { .. } => State::Completed,
+            Record::Cancelled { .. } => State::Cancelled,
+            Record::Failed { .. } => State::Failed,
         }
     }
 }
@@ -98,7 +176,7 @@ impl Stream {
         if self.state() != State::Cancelling {
             return None;
         }
-        self.finish(Terminal::Cancelled {
+        self.finish(Record::Cancelled {
             code: ErrorCode::Cancelled,
             partial: self.has_content,
         })
@@ -118,8 +196,9 @@ impl Stream {
             return None;
         }
         match result {
-            Ok(()) => self.finish(Terminal::Completed { partial: false }),
-            Err(code) => self.finish(Terminal::Failed {
+            Err(ErrorCode::Cancelled) => None,
+            Ok(()) => self.finish(Record::Completed { partial: false }),
+            Err(code) => self.finish(Record::Failed {
                 code,
                 partial: self.has_content,
             }),
@@ -131,13 +210,14 @@ impl Stream {
         if code == ErrorCode::Cancelled || self.state() != State::Running {
             return None;
         }
-        self.finish(Terminal::Failed {
+        self.finish(Record::Failed {
             code,
             partial: self.has_content,
         })
     }
 
-    fn finish(&mut self, record: Terminal) -> Option<Terminal> {
+    fn finish(&mut self, record: Record) -> Option<Terminal> {
+        let record = Terminal::try_from(record).ok()?;
         self.phase = Phase::Finished(record);
         Some(record)
     }
@@ -192,11 +272,11 @@ mod tests {
             };
             let record = stream.finish_commit(result).unwrap();
             assert_eq!(
-                record,
+                record.0,
                 if success {
-                    Terminal::Completed { partial: false }
+                    Record::Completed { partial: false }
                 } else {
-                    Terminal::Failed {
+                    Record::Failed {
                         code: ErrorCode::IoFailed,
                         partial: true,
                     }
@@ -211,12 +291,40 @@ mod tests {
         let mut stream = Stream::default();
         let record = stream.fail(ErrorCode::Offline).unwrap();
         assert_eq!(
-            record,
-            Terminal::Failed {
+            record.0,
+            Record::Failed {
                 code: ErrorCode::Offline,
                 partial: false
             }
         );
         check_final(stream, record);
+    }
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+    #[test]
+    fn shared_rejections_are_atomic() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/contracts.json")).unwrap();
+        let first: Envelope = serde_json::from_value(vectors["first"].clone()).unwrap();
+        let mut cursor = Cursor::new(&first).unwrap();
+        assert!(cursor.accept(&first));
+        for value in vectors["rejected"].as_array().unwrap() {
+            if let Ok(frame) = serde_json::from_value::<Envelope>(value.clone()) {
+                assert!(!cursor.accept(&frame));
+            }
+        }
+        assert!(cursor.accept(&Envelope { seq: 1, ..first }));
+        for value in vectors["invalidTerminals"].as_array().unwrap() {
+            assert!(serde_json::from_value::<Terminal>(value.clone()).is_err());
+        }
+        let mut stream = Stream::default();
+        assert_eq!(stream.fail(ErrorCode::Cancelled), None);
+        assert!(stream.begin_commit());
+        assert_eq!(stream.finish_commit(Err(ErrorCode::Cancelled)), None);
+        assert_eq!(stream.state(), State::Committing);
+        assert!(stream.finish_commit(Ok(())).is_some());
     }
 }

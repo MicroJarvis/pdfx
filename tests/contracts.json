@@ -19,5 +19,29 @@
     {"pageIndex":0,"geometryVersion":"visual-normalized-v1","bbox":[0,0,1,1.01]}
   ],
   "error": {"code":"RATE_LIMITED","phase":"start_agent","retryable":true,"retryAfterMs":1500},
-  "cancelled": {"state":"cancelled","code":"CANCELLED","partial":true}
+  "cancelled": {"state":"cancelled","code":"CANCELLED","partial":true},
+  "first": {"v":1,"requestId":"r1","streamId":"s1","epoch":3,"seq":0},
+  "rejected": [
+    {"v":1,"requestId":"r1","streamId":"s1","epoch":3,"seq":0},
+    {"v":1,"requestId":"r1","streamId":"s1","epoch":3,"seq":2},
+    {"v":1,"requestId":"r1","streamId":"s1","epoch":2,"seq":1},
+    {"v":1,"requestId":"r1","streamId":"s1","epoch":4,"seq":1},
+    {"v":1,"requestId":"r1","streamId":"s2","epoch":3,"seq":1},
+    {"v":1,"requestId":"r2","streamId":"s1","epoch":3,"seq":1},
+    {"v":2,"requestId":"r1","streamId":"s1","epoch":3,"seq":1},
+    {"v":1,"requestId":"r1","streamId":"s1","epoch":3,"seq":-1},
+    {"v":1,"requestId":"r1","streamId":"s1","epoch":3,"seq":1.2},
+    {"v":1,"requestId":"r1","streamId":"s1","epoch":3,"seq":"1"},
+    {"v":1,"requestId":"r1","streamId":"s1","epoch":4294967296,"seq":1},
+    {"v":1,"requestId":"","streamId":"s1","epoch":3,"seq":1},
+    {"v":1,"requestId":"r1","streamId":"s1","epoch":3,"seq":1,"extra":0}
+  ],
+  "invalidTerminals": [
+    {"state":"completed","partial":true},
+    {"state":"completed","partial":false,"code":"IO_FAILED"},
+    {"state":"cancelled","partial":true,"code":"TIMEOUT"},
+    {"state":"failed","partial":false,"code":"CANCELLED"},
+    {"state":"failed","partial":false,"code":"UNKNOWN"},
+    {"state":"failed","code":"TIMEOUT"}
+  ]
 }
