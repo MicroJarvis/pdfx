@@ -1,0 +1,21 @@
+{
+  "validRegions": [
+    {"pageIndex":0,"geometryVersion":"visual-normalized-v1","bbox":[0.0,0.0,1.0,1.0]},
+    {"pageIndex":2,"geometryVersion":"visual-normalized-v1","bbox":[0.55,0.2,0.75,0.4]}
+  ],
+  "invalidRegions": [
+    {"pageIndex":-1,"geometryVersion":"visual-normalized-v1","bbox":[0,0,1,1]},
+    {"pageIndex":3,"geometryVersion":"visual-normalized-v1","bbox":[0,0,1,1]},
+    {"pageIndex":0.5,"geometryVersion":"visual-normalized-v1","bbox":[0,0,1,1]},
+    {"pageIndex":0,"geometryVersion":"unknown","bbox":[0,0,1,1]},
+    {"pageIndex":0,"geometryVersion":"visual-normalized-v1","bbox":[0,0,1,1],"zoom":2},
+    {"pageIndex":0,"geometryVersion":"visual-normalized-v1","bbox":[0,0,1,1],"dpr":2},
+    {"pageIndex":0,"geometryVersion":"visual-normalized-v1","bbox":[0,0,1]},
+    {"pageIndex":0,"geometryVersion":"visual-normalized-v1","bbox":[0,0,0,1]},
+    {"pageIndex":0,"geometryVersion":"visual-normalized-v1","bbox":[0,0.7,1,0.6]},
+    {"pageIndex":0,"geometryVersion":"visual-normalized-v1","bbox":[-0.1,0,1,1]},
+    {"pageIndex":0,"geometryVersion":"visual-normalized-v1","bbox":[0,0,1,1.01]}
+  ],
+  "error": {"code":"RATE_LIMITED","phase":"start_agent","retryable":true,"retryAfterMs":1500},
+  "cancelled": {"state":"cancelled","code":"CANCELLED","partial":true}
+}

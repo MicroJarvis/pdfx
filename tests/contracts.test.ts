@@ -1,0 +1,38 @@
+import { describe, expect, it } from "vitest";
+import type { IpcError, Terminal } from "../contracts/bindings";
+import { geometryVersion, pageIndex, parseRegion } from "../src/ipc/region";
+import vectors from "./contracts.json";
+
+describe("physical pages", () => {
+  it("accepts the first and last representable pages", () => {
+    expect(pageIndex(0, 1)).toBe(0);
+    expect(pageIndex(0xffff_fffe, 0xffff_ffff)).toBe(0xffff_fffe);
+  });
+
+  it.each([[0, 0], [1, 1], [-1, 1], [0.5, 1], [0, 1.5], [0, 2 ** 32], [NaN, 2]])(
+    "rejects index %s for count %s",
+    (index, count) => expect(() => pageIndex(index, count)).toThrow(RangeError),
+  );
+});
+
+describe("shared wire vectors", () => {
+  it("round-trips valid regions including G1", () => {
+    for (const region of vectors.validRegions) expect(parseRegion(region, 3)).toEqual(region);
+  });
+
+  it("rejects invalid pages, versions, view fields and rectangles", () => {
+    for (const region of vectors.invalidRegions) expect(() => parseRegion(region, 3)).toThrow();
+    for (const v of [NaN, Infinity, -Infinity, "1"]) {
+      expect(() => parseRegion({ pageIndex: 0, geometryVersion, bbox: [0, 0, 1, v] }, 1)).toThrow();
+    }
+  });
+
+  it("matches Rust IPC errors and cancellation terminal data", () => {
+    const error: IpcError = {
+      code: "RATE_LIMITED", phase: "start_agent", retryable: true, retryAfterMs: 1500,
+    };
+    const terminal: Terminal = { state: "cancelled", code: "CANCELLED", partial: true };
+    expect(error).toEqual(vectors.error);
+    expect(terminal).toEqual(vectors.cancelled);
+  });
+});

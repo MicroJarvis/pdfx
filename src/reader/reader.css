@@ -1,0 +1,30 @@
+body {
+  margin: 0;
+  background: #f5f6f3;
+  color: #203832;
+  font: 14px/1.5 system-ui, sans-serif;
+}
+
+.reader {
+  display: grid;
+  min-height: 100vh;
+  grid-template-rows: auto 1fr auto;
+}
+
+header, footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 22px;
+  background: #fff;
+  color: #50655f;
+  font-size: 12px;
+}
+
+header { border-bottom: 1px solid #dde4df; }
+footer { border-top: 1px solid #dde4df; }
+strong { font-size: 18px; letter-spacing: .08em; color: #155949; }
+main { align-self: center; text-align: center; padding: 32px; }
+svg { color: #155949; }
+h1 { margin: 18px 0 6px; font-size: 22px; font-weight: 600; }
+p { margin: 0; color: #50655f; }
