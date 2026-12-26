@@ -8,7 +8,12 @@ publish.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+pdfx-pdf-worker = { path = "../crates/pdf-worker" }
+pdfx-contracts.workspace = true
+serde_json.workspace = true
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 tauri = { version = "2", features = [] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+reader-smoke = ["custom-protocol"]

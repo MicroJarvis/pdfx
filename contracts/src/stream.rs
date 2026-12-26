@@ -1,11 +1,14 @@
 //! One owner per stream. Only a returned Some(Terminal) may be published.
 //! The cancel acknowledgement is separate from the terminal event.
 use crate::ErrorCode;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{self, MapAccess, Visitor, value::MapAccessDeserializer},
+};
 
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Envelope {
     #[cfg_attr(test, ts(type = "1"))]
     pub v: u8,
@@ -13,6 +16,36 @@ pub struct Envelope {
     pub stream_id: String,
     pub epoch: u32,
     pub seq: u32,
+}
+
+// Deriving Deserialize directly also accepts positional arrays.
+impl<'de> Deserialize<'de> for Envelope {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(remote = "Envelope", rename_all = "camelCase", deny_unknown_fields)]
+        struct Fields {
+            v: u8,
+            request_id: String,
+            stream_id: String,
+            epoch: u32,
+            seq: u32,
+        }
+        struct Named;
+        impl<'de> Visitor<'de> for Named {
+            type Value = Envelope;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an envelope object")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Envelope, M::Error> {
+                let frame = Fields::deserialize(MapAccessDeserializer::new(map))?;
+                if !frame.valid() {
+                    return Err(de::Error::custom("invalid envelope"));
+                }
+                Ok(frame)
+            }
+        }
+        deserializer.deserialize_map(Named)
+    }
 }
 
 impl Envelope {
@@ -64,8 +97,8 @@ pub enum State {
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(rename = "Terminal"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "lowercase", deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
 enum Record {
     Completed {
         #[cfg_attr(test, ts(type = "false"))]
@@ -81,6 +114,40 @@ enum Record {
         code: ErrorCode,
         partial: bool,
     },
+}
+
+// Keep input-only serde checks separate from the generated output binding.
+impl<'de> Deserialize<'de> for Record {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(
+            remote = "Record",
+            tag = "state",
+            rename_all = "lowercase",
+            deny_unknown_fields
+        )]
+        enum Wire {
+            Completed {
+                partial: bool,
+            },
+            Cancelled {
+                #[serde(deserialize_with = "string_code")]
+                code: ErrorCode,
+                partial: bool,
+            },
+            Failed {
+                #[serde(deserialize_with = "string_code")]
+                code: ErrorCode,
+                partial: bool,
+            },
+        }
+        Wire::deserialize(input)
+    }
+}
+
+fn string_code<'de, D: Deserializer<'de>>(input: D) -> Result<ErrorCode, D::Error> {
+    let code = String::deserialize(input)?;
+    ErrorCode::deserialize(de::value::StringDeserializer::new(code))
 }
 
 /// Only validated wire records or Stream transitions can construct this type.

@@ -22,6 +22,7 @@
   "cancelled": {"state":"cancelled","code":"CANCELLED","partial":true},
   "first": {"v":1,"requestId":"r1","streamId":"s1","epoch":3,"seq":0},
   "rejected": [
+    [1,"r1","s1",3,1],
     {"v":1,"requestId":"r1","streamId":"s1","epoch":3,"seq":0},
     {"v":1,"requestId":"r1","streamId":"s1","epoch":3,"seq":2},
     {"v":1,"requestId":"r1","streamId":"s1","epoch":2,"seq":1},
@@ -37,6 +38,7 @@
     {"v":1,"requestId":"r1","streamId":"s1","epoch":3,"seq":1,"extra":0}
   ],
   "invalidTerminals": [
+    {"state":"failed","partial":false,"code":{"TIMEOUT":null}},
     {"state":"completed","partial":true},
     {"state":"completed","partial":false,"code":"IO_FAILED"},
     {"state":"cancelled","partial":true,"code":"TIMEOUT"},

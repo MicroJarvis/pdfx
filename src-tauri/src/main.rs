@@ -1,7 +1,174 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use pdfx_contracts::{
+    ErrorCode, IpcError,
+    stream::{Cursor, Envelope},
+};
+use pdfx_pdf_worker::{Action, Outcome, Output, Supervisor, wire::Render};
+use serde_json::{Value, json};
+use std::time::Duration;
+use tauri::{Manager, State, WebviewWindow, ipc::Response, webview::PageLoadEvent};
+
+fn authorize(window: &WebviewWindow) -> Result<(), ErrorCode> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err(ErrorCode::Denied)
+    }
+}
+
+#[tauri::command]
+fn document_epoch(window: WebviewWindow, host: State<'_, Supervisor>) -> Result<u32, ErrorCode> {
+    authorize(&window)?;
+    Ok(host.epoch())
+}
+
+#[tauri::command]
+async fn open_document(
+    window: WebviewWindow,
+    host: State<'_, Supervisor>,
+    key: Envelope,
+) -> Result<Response, ErrorCode> {
+    authorize(&window)?;
+    Cursor::new(&key)?;
+    if host.epoch().checked_add(1) != Some(key.epoch) {
+        return Err(ErrorCode::StaleHandle);
+    }
+    let path = if cfg!(all(debug_assertions, feature = "reader-smoke")) {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/rotations.pdf")
+    } else {
+        rfd::AsyncFileDialog::new()
+            .add_filter("PDF", &["pdf"])
+            .pick_file()
+            .await
+            .ok_or(ErrorCode::Cancelled)?
+            .path()
+            .to_owned()
+    };
+    let outcome = host
+        .execute(key, Action::Open(path), Duration::from_secs(30))
+        .await?;
+    packet(outcome, "open_document")
+}
+
+#[tauri::command]
+async fn render_page(
+    window: WebviewWindow,
+    host: State<'_, Supervisor>,
+    key: Envelope,
+    doc_handle: String,
+    args: Render,
+) -> Result<Response, ErrorCode> {
+    authorize(&window)?;
+    let outcome = host
+        .execute(
+            key,
+            Action::Render { doc_handle, args },
+            Duration::from_secs(10),
+        )
+        .await?;
+    packet(outcome, "render_page")
+}
+
+#[tauri::command]
+fn cancel_stream(
+    window: WebviewWindow,
+    host: State<'_, Supervisor>,
+    key: Envelope,
+) -> Result<bool, ErrorCode> {
+    authorize(&window)?;
+    Ok(host.cancel(&key))
+}
+
+// One binary response binds the terminal and the optional RGBA tile atomically.
+// No global events or separate, re-usable binary identifiers.
+fn packet(outcome: Outcome, phase: &str) -> Result<Response, ErrorCode> {
+    let (data, pixels, error) = match outcome.result {
+        Ok(Output::Opened(doc)) => (json!(doc), Vec::new(), None),
+        Ok(Output::Rendered(tile, rgba)) => (json!(tile), rgba, None),
+        Ok(Output::Ready(_)) => return Err(ErrorCode::ProtocolError),
+        Err(code) => (
+            Value::Null,
+            Vec::new(),
+            Some(IpcError {
+                code,
+                phase: phase.into(),
+                retryable: matches!(
+                    code,
+                    ErrorCode::StreamBroken | ErrorCode::Timeout | ErrorCode::IoFailed
+                ),
+                retry_after_ms: None,
+            }),
+        ),
+    };
+    let header = serde_json::to_vec(&json!({
+        "envelope": outcome.envelope,
+        "terminal": outcome.terminal,
+        "ok": error.is_none(),
+        "data": data,
+        "error": error
+    }))
+    .map_err(|_| ErrorCode::ProtocolError)?;
+    let mut bytes = Vec::with_capacity(4 + header.len() + pixels.len());
+    bytes.extend_from_slice(&(header.len() as u32).to_be_bytes());
+    bytes.extend(header);
+    bytes.extend(pixels);
+    Ok(Response::new(bytes))
+}
+
+#[cfg(all(debug_assertions, feature = "reader-smoke"))]
+#[tauri::command]
+fn smoke_exit(app: tauri::AppHandle, passed: Option<bool>, report: String) {
+    println!("WebView smoke: {report}");
+    if let Some(passed) = passed {
+        app.exit(if passed { 0 } else { 1 });
+    }
+}
+
 fn main() {
-    tauri::Builder::default()
-        .run(tauri::generate_context!())
-        .expect("failed to start PDFX");
+    let exe = std::env::current_exe()
+        .expect("PDFX executable")
+        .with_file_name("pdfx-pdf-worker");
+    let app = tauri::Builder::default()
+        .manage(Supervisor::new(exe))
+        .on_page_load(|webview, payload| {
+            if payload.event() == PageLoadEvent::Started && webview.label() == "main" {
+                webview.state::<Supervisor>().reset();
+            }
+            #[cfg(all(debug_assertions, feature = "reader-smoke"))]
+            if payload.event() == PageLoadEvent::Finished {
+                webview
+                    .eval(include_str!("../../tests/reader-smoke.js"))
+                    .unwrap();
+            }
+        });
+    #[cfg(all(debug_assertions, feature = "reader-smoke"))]
+    let app = app.invoke_handler(tauri::generate_handler![
+        document_epoch,
+        open_document,
+        render_page,
+        cancel_stream,
+        smoke_exit
+    ]);
+    #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
+    let app = app.invoke_handler(tauri::generate_handler![
+        document_epoch,
+        open_document,
+        render_page,
+        cancel_stream
+    ]);
+    let context = tauri::generate_context!();
+    #[cfg(all(debug_assertions, feature = "reader-smoke"))]
+    let context = {
+        let mut context = context;
+        context.config_mut().app.windows[0].background_throttling =
+            Some(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(60));
+            eprintln!("WebView smoke timed out");
+            std::process::exit(1);
+        });
+        context
+    };
+    app.run(context).expect("failed to start PDFX");
 }

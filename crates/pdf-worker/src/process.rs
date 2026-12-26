@@ -1,0 +1,130 @@
+use crate::wire::*;
+use pdfx_contracts::{
+    ErrorCode, PageIndex,
+    stream::{Cursor, Envelope},
+};
+use std::{path::Path, process::Stdio};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::{Child, ChildStdin, ChildStdout},
+};
+use uuid::Uuid;
+
+fn internal(epoch: u32) -> Envelope {
+    Envelope {
+        v: 1,
+        request_id: Uuid::new_v4().to_string(),
+        stream_id: Uuid::new_v4().to_string(),
+        epoch,
+        seq: 0,
+    }
+}
+
+fn broken(_: std::io::Error) -> ErrorCode {
+    ErrorCode::StreamBroken
+}
+
+pub(super) struct Process {
+    pub child: Child,
+    input: ChildStdin,
+    output: ChildStdout,
+    pub loaded: Option<u32>,
+}
+
+impl Process {
+    pub async fn start(exe: &Path, epoch: u32) -> Result<Self, ErrorCode> {
+        let mut child = tokio::process::Command::new(exe)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|_| ErrorCode::IoFailed)?;
+        let mut process = Self {
+            input: child.stdin.take().unwrap(),
+            output: child.stdout.take().unwrap(),
+            child,
+            loaded: None,
+        };
+        process.health(&internal(epoch)).await?;
+        Ok(process)
+    }
+
+    async fn call(&mut self, key: &Envelope, body: Command, bytes: &[u8]) -> Reply {
+        let mut cursor = Cursor::new(key)?;
+        cursor.accept(key);
+        let header = serde_json::to_vec(&Frame {
+            envelope: key.clone(),
+            body,
+        })
+        .map_err(|_| ErrorCode::BadInput)?;
+        self.input
+            .write_u32(header.len() as u32)
+            .await
+            .map_err(broken)?;
+        self.input.write_all(&header).await.map_err(broken)?;
+        self.input.write_all(bytes).await.map_err(broken)?;
+        self.input.flush().await.map_err(broken)?;
+        let size = self.output.read_u32().await.map_err(broken)? as usize;
+        if size > HEADER_LIMIT {
+            return Err(ErrorCode::ProtocolError);
+        }
+        let mut bytes = vec![0; size];
+        self.output.read_exact(&mut bytes).await.map_err(broken)?;
+        let frame: Frame<Reply> =
+            serde_json::from_slice(&bytes).map_err(|_| ErrorCode::ProtocolError)?;
+        if !cursor.accept(&frame.envelope) {
+            return Err(ErrorCode::ProtocolError);
+        }
+        match frame.body {
+            Err(ErrorCode::Cancelled) => Err(ErrorCode::ProtocolError),
+            reply => reply,
+        }
+    }
+
+    pub async fn health(&mut self, key: &Envelope) -> Result<(), ErrorCode> {
+        match self.call(key, Command::Health, &[]).await? {
+            Response::Ready => Ok(()),
+            _ => Err(ErrorCode::ProtocolError),
+        }
+    }
+
+    pub async fn open(&mut self, key: &Envelope, bytes: &[u8]) -> Result<Vec<Page>, ErrorCode> {
+        let Response::Opened(pages) = self
+            .call(key, Command::Open { size: bytes.len() }, bytes)
+            .await?
+        else {
+            return Err(ErrorCode::ProtocolError);
+        };
+        if pages.is_empty() || pages.len() > PAGE_LIMIT {
+            return Err(ErrorCode::ProtocolError);
+        }
+        for (i, page) in pages.iter().enumerate() {
+            page.validate(PageIndex::new(i as u32, pages.len() as u32)?)?;
+        }
+        self.loaded = Some(key.epoch);
+        Ok(pages)
+    }
+
+    pub async fn render(
+        &mut self,
+        key: &Envelope,
+        args: Render,
+        expected: Bitmap,
+        bytes: &[u8],
+        pages: &[Page],
+    ) -> Result<(Bitmap, Vec<u8>), ErrorCode> {
+        if self.loaded != Some(key.epoch) && self.open(&internal(key.epoch), bytes).await? != pages
+        {
+            return Err(ErrorCode::DocChanged);
+        }
+        match self.call(key, Command::Render(args), &[]).await? {
+            Response::Rendered(bitmap) if bitmap == expected => {
+                // Allocate from the independently checked local tile budget.
+                let mut pixels = vec![0; (4 * bitmap.width * bitmap.height) as usize];
+                self.output.read_exact(&mut pixels).await.map_err(broken)?;
+                Ok((bitmap, pixels))
+            }
+            _ => Err(ErrorCode::ProtocolError),
+        }
+    }
+}

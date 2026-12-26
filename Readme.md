@@ -2,23 +2,24 @@
 
 macOS 优先的原版 PDF 阅读器。设计以 [00 架构基线](docs/00-architecture-baseline.md) 为准。
 
-M1-S1 提供 Tauri v2 桌面空窗口、React / TypeScript 前端和 Rust 共享契约。此阶段不打开 PDF、不连接网关、不读写资料库。pdf-worker 是单独的二进制入口，接入 PDFium 前始终拒绝工作。
+M1-S2 接通独立 PDFium 子进程与虚拟阅读器。桌面版用系统选择器打开本地 PDF，支持翻页、连续滚动、缩放与适应页宽。保留原版位图和只读快照，不连接网关、不读写资料库。详见 [PDFium 安装、离线验证与许可边界](docs/05-pdfium-reader.md)。
 
 ## 本地开发
 
 在仓库根目录使用 Rust stable（edition 2024，含 rustfmt 和 Clippy）、Node.js 与 npm。macOS 需安装 Xcode 命令行工具。首次验证环境为 Apple Silicon、Rust 1.100.1、Node.js 25.8.1、npm 11.19.1。
 
 ```sh
-npm ci
+scripts/install-pdfium.sh
+npm ci --no-fund
 npm run tauri -- dev
 ```
 
-单独预览前端可运行 `npm run dev`，开发服务器固定监听 127.0.0.1:1420。
+首次运行需安装固定版本的 macOS arm64 动态库。同一用户下已缓存且校验通过时无需重复安装。单独预览前端可运行 `npm run dev`，开发服务器固定监听 127.0.0.1:1420。浏览器预览不具备本地文档权限。
 
 ## 质量检查
 
 ```sh
-npm ci
+npm ci --no-fund
 npm run typecheck
 npm test
 npm run build
@@ -29,17 +30,17 @@ cargo build --workspace --locked
 npm run tauri -- build --no-bundle
 ```
 
-最后一项重新构建前端并将静态资源嵌入 macOS 可执行文件 `target/release/pdfx`。此阶段不生成安装包，不做发布签名或公证。
+最后一项重新构建前端并将静态资源嵌入 macOS 可执行文件 `target/release/pdfx`。同目录的 `pdfx-pdf-worker` 也须保留。此阶段不生成安装包，不做发布签名或公证。
 
 ## 模块与契约
 
 | 路径 | 职责 |
 | --- | --- |
-| src-tauri | 桌面窗口和本地内容安全策略，尚未开放业务命令 |
-| src/reader、src/ipc | 阅读空态、WebView 输入校验 |
+| src-tauri | 桌面窗口、原生选文件、会话管理和受限二进制 IPC |
+| src/reader、src/ipc | 虚拟页面、瓦片调度和 WebView 输入校验 |
 | contracts | Rust 页序、几何、IPC 错误及流状态机，生成 TypeScript 类型 |
 | crates/geometry | 有效可见页到固有旋转后归一化坐标的转换 |
-| crates/pdf-worker、crates/paper | PDFium 子进程和学术解析的预留边界 |
+| crates/pdf-worker、crates/paper | PDFium 子进程及宿主管理器、学术解析预留边界 |
 | crates/assistant | 限定 Magpie 数字回环端点并核对实际对端，尚未实现 HTTP 握手 |
 | crates/library | 开放伴生 JSON 的一基页序读写转换 |
 | tests | Rust 和 TypeScript 共用的契约向量与前端单测 |

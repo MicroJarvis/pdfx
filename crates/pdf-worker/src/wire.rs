@@ -1,0 +1,113 @@
+//! Each pipe frame is a u32 BE JSON length, JSON, then exactly the declared raw bytes.
+use pdfx_contracts::{ErrorCode, PageIndex, stream::Envelope};
+use serde::{Deserialize, Serialize};
+
+pub const HEADER_LIMIT: usize = 4 * 1024 * 1024;
+pub const FILE_LIMIT: usize = 256 * 1024 * 1024;
+pub const PAGE_LIMIT: usize = 10_000;
+pub const TILE: u32 = 1024;
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Frame<T> {
+    pub envelope: Envelope,
+    pub body: T,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub enum Command {
+    Health,
+    Open { size: usize },
+    Render(Render),
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub enum Response {
+    Ready,
+    Opened(Vec<Page>),
+    Rendered(Bitmap),
+}
+
+pub type Reply = Result<Response, ErrorCode>;
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Page {
+    pub page_index: u32,
+    pub width: f64,
+    pub height: f64,
+    pub pdf_rotate: u16,
+    pub media_box: [f64; 4],
+    pub crop_box: [f64; 4],
+}
+
+impl Page {
+    pub fn validate(&self, expected: PageIndex) -> Result<(), ErrorCode> {
+        let valid =
+            |[l, b, r, t]: [f64; 4]| [l, b, r, t].iter().all(|v| v.is_finite()) && l < r && b < t;
+        let [ml, mb, mr, mt] = self.media_box;
+        let [cl, cb, cr, ct] = self.crop_box;
+        if self.page_index != expected.get()
+            || ml.max(cl) >= mr.min(cr)
+            || mb.max(cb) >= mt.min(ct)
+            || !matches!(self.pdf_rotate, 0 | 90 | 180 | 270)
+            || !valid(self.media_box)
+            || !valid(self.crop_box)
+            || !(0.0 < self.width
+                && self.width <= 100_000.
+                && 0.0 < self.height
+                && self.height <= 100_000.)
+        {
+            return Err(ErrorCode::GeometryUnsafe);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Render {
+    pub page_index: u32,
+    pub view_rev: u32,
+    pub zoom: f64,
+    pub dpr: f64,
+    pub tile_origin: [u32; 2],
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Bitmap {
+    pub page_index: u32,
+    pub view_rev: u32,
+    pub full_size: [u32; 2],
+    pub tile_origin: [u32; 2],
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Render {
+    pub fn bitmap(&self, pages: &[Page]) -> Result<Bitmap, ErrorCode> {
+        let index = PageIndex::new(self.page_index, pages.len() as u32)?;
+        let page = &pages[index.get() as usize];
+        page.validate(index)?;
+        if !(0.01..=8.).contains(&self.zoom) || !(0.5..=4.).contains(&self.dpr) {
+            return Err(ErrorCode::BadInput);
+        }
+        let scale = (96. / 72.) * self.zoom * self.dpr;
+        let full_size =
+            [page.width, page.height].map(|v| ((v * scale - 1e-7).ceil() as u32).max(1));
+        let [w, h] = full_size;
+        let [x, y] = self.tile_origin;
+        if x >= w || y >= h || !x.is_multiple_of(TILE) || !y.is_multiple_of(TILE) {
+            return Err(ErrorCode::BadInput);
+        }
+        Ok(Bitmap {
+            page_index: index.get(),
+            view_rev: self.view_rev,
+            full_size,
+            tile_origin: self.tile_origin,
+            width: (w - x).min(TILE),
+            height: (h - y).min(TILE),
+        })
+    }
+}
