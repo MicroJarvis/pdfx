@@ -9,6 +9,7 @@ pdfx-contracts.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 pdfium-render = { version = "=0.9.8", default-features = false, features = ["pdfium_8179", "thread_safe"] }
+hayro-syntax = { version = "=0.10.0", default-features = false }
 sha2 = "0.11"
 tokio = { version = "1", features = ["io-util", "process", "sync", "time", "rt", "macros"] }
 uuid = { version = "1", features = ["v4"] }

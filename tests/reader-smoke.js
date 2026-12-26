@@ -1,5 +1,5 @@
 // Injected only into the debug reader-smoke build. Use the normal IPC path,
-// with the native grant limited to the three repository fixture names.
+// with the native grant limited to fixed repository fixture names.
 (async () => {
   const finish = (passed, report) => window.__TAURI_INTERNALS__.invoke("smoke_exit", { passed, report });
   const log = report => finish(null, report);
@@ -191,8 +191,35 @@
     check(red==="255,0,0,255","U1 red " + red);
     await log("U1 DPR 1 CSS " + r.width + "x" + r.height + " bitmap " + tile.width + "x" + tile.height + " red " + red);
   }
+  async function sharedImage(count, started) {
+    check(find("nav span").textContent==="1 / "+count, "page count");
+    async function screen(n, expected) {
+      const clip = area(el);
+      const r = area(page(n));
+      const marker = [r.left+r.width*270/612, center()[1]];
+      await wait("visible tiles p"+n, () => {
+        const visible = [...page(n).querySelectorAll("canvas")].filter(canvas => {
+          const rect = area(canvas);
+          return rect.right>clip.left && rect.left<clip.right && rect.top<clip.bottom && rect.bottom>clip.top;
+        });
+        return visible.length===6 && visible.every(c => c.dataset.view===el.dataset.view);
+      });
+      check(sample(n)==="94,94,94,255", "gray image p"+n+" "+sample(n));
+      check(sample(n,marker)===expected, "page marker p"+n+" "+sample(n,marker));
+      const elapsed = performance.now()-started;
+      check(elapsed<30000, "open through p"+n+" "+elapsed+" ms");
+      await log("from open through p"+n+" "+elapsed.toFixed(1)+" ms, RGBA "+sample(n)+" / "+expected);
+    }
+    await screen(1,"255,0,0,255");
+    await turn(2,"下一页");
+    await screen(2,"0,255,0,255");
+    await bottom(count);
+    await screen(count,"0,0,255,255");
+    check(Math.abs(area(page(count)).bottom-area(el).bottom+20)<2,"last page edge");
+  }
   try {
     await wait("opening", () => find(".open"));
+    const started = performance.now();
     find(".open").click();
     await wait("viewport", () => find(".viewport"));
     el = find(".viewport");
@@ -202,9 +229,15 @@
     const digest = find("footer code");
     check(/^sha256:[0-9a-f]{64}$/.test(digest.title) && digest.textContent==="SHA-256　"+digest.title.slice(7,23)+"…", "identity");
     await log(name + " " + innerWidth + "x" + innerHeight + " DPR " + devicePixelRatio + " " + digest.textContent);
-    if (name==="reader-long.pdf") await long();
+    if (name==="reader-a1.pdf") await sharedImage(1000,started);
+    else if (name==="reader-a2.pdf") await sharedImage(10000,started);
+    else if (name==="reader-long.pdf") await long();
     else if (name==="units.pdf") await units();
     else await rotations();
+    // Finish pending prefetch before the smoke harness closes the pipe.
+    await wait("settled prefetch", () => [...el.querySelectorAll("canvas")].every(
+      canvas => canvas.dataset.view===el.dataset.view));
+    check(!find('[role="alert"]'), document.body.innerText);
     await finish(true, name + " passed");
   } catch (error) {
     await finish(false, String(error) + " " + error.stack);

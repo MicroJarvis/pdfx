@@ -5,6 +5,8 @@ use pdfx_contracts::{
 use pdfx_pdf_worker::{Action, Document, Output, Supervisor, sha256, wire::Render};
 use std::{path::PathBuf, process::Command, time::Duration};
 
+mod shared_image;
+
 const BUDGET: Duration = Duration::from_secs(10);
 const HASH: &str = "426377988a1ac61fb58b5e0b323b22216f5853e0ccee2c9d6988a891fe286a2a";
 
@@ -448,7 +450,17 @@ async fn unit_rotation_rounding_and_stitched_edges() {
 #[tokio::test]
 async fn malformed_geometry_fails_closed() {
     let source = std::fs::read_to_string(fixture().with_file_name("units.pdf")).unwrap();
-    for (old, new) in [("/UserUnit 2", "/UserUnit 0"), ("/Rotate 90", "/Rotate 89")] {
+    for (old, new) in [
+        ("/UserUnit 2", "/UserUnit 0"),
+        ("/UserUnit 7 0 R", "/UserUnit -1   "),
+        ("/UserUnit 7 0 R", "/UserUnit 75001"),
+        ("/UserUnit 7 0 R", "/UserUnit (2)  "),
+        ("/UserUnit 7 0 R", "/UserUnit null "),
+        ("/UserUnit 7 0 R", "/UserUnit 2 0 R"),
+        ("/UserUnit 7 0 R", "/UserUnit 8 0 R"),
+        ("/Rotate 90", "/Rotate 89"),
+    ] {
+        assert_eq!(old.len(), new.len());
         let path = std::env::temp_dir().join(format!("pdfx-{}.pdf", uuid::Uuid::new_v4()));
         std::fs::write(&path, source.replacen(old, new, 1)).unwrap();
         let done = host()
@@ -458,4 +470,43 @@ async fn malformed_geometry_fails_closed() {
         std::fs::remove_file(path).unwrap();
         assert_eq!(done.result.unwrap_err(), ErrorCode::GeometryUnsafe);
     }
+}
+
+#[tokio::test]
+async fn decimal_units_in_object_streams_and_incremental_revisions() {
+    let path = fixture().with_file_name("revisions.pdf");
+    let before = std::fs::read(&path).unwrap();
+    let host = host();
+    let done = host
+        .execute(key(1, 0), Action::Open(path.clone()), BUDGET)
+        .await
+        .unwrap();
+    let Output::Opened(doc) = done.result.unwrap() else {
+        panic!()
+    };
+    assert_eq!(doc.doc_id.as_str(), format!("sha256:{}", sha256(&before)));
+    assert_eq!(doc.page_count, 3);
+    for (index, unit) in [1.25, 1.5, 1.75].into_iter().enumerate() {
+        let page = &doc.pages[index];
+        assert_eq!(page.user_unit, unit);
+        assert_eq!(page.pdf_rotate, 90);
+        assert_eq!(page.crop_box, [10., 20., 310., 420.]);
+        assert_eq!([page.width, page.height], [400. * unit, 300. * unit]);
+        let done = host
+            .execute(
+                key(1, index as u32 + 1),
+                render(&doc, index as u32, 1),
+                BUDGET,
+            )
+            .await
+            .unwrap();
+        let Output::Rendered(info, rgba) = done.result.unwrap() else {
+            panic!()
+        };
+        assert_eq!(info.full_size, [(400. * unit) as u32, (300. * unit) as u32]);
+        let offset = 4 * ((90. * unit) as usize * info.width as usize + (260. * unit) as usize);
+        assert_eq!(&rgba[offset..offset + 4], &[255, 0, 0, 255]);
+        println!("decimal p{} U={unit} {:?} red", index + 1, info.full_size);
+    }
+    assert_eq!(std::fs::read(path).unwrap(), before);
 }

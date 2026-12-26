@@ -36,6 +36,8 @@ async fn open_document(
     }
     let path = if cfg!(all(debug_assertions, feature = "reader-smoke")) {
         let fixture = match std::env::var("PDFX_SMOKE_FIXTURE").as_deref() {
+            Ok("a1") => "../target/reader-a1.pdf",
+            Ok("a2") => "../target/reader-a2.pdf",
             Ok("long") => "../target/reader-long.pdf",
             Ok("units") => "../tests/units.pdf",
             _ => "../tests/rotations.pdf",

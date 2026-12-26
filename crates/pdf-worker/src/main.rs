@@ -1,12 +1,13 @@
 //! The entire native engine lifetime, including Drop, lives on this thread.
-mod page_units;
+mod geometry;
 use pdfium_render::prelude::*;
-use pdfx_contracts::{ErrorCode, PageIndex, stream::Cursor};
+use pdfx_contracts::{ErrorCode, stream::Cursor};
 use pdfx_pdf_worker::wire::*;
 use std::{
     collections::HashSet,
     io::{self, Read, Write},
     path::PathBuf,
+    rc::Rc,
 };
 
 fn load() -> Result<Pdfium, &'static str> {
@@ -29,13 +30,12 @@ struct Open<'a> {
     epoch: u32,
 }
 
-fn bounds(b: PdfPageBoundaryBox) -> [f64; 4] {
-    let r = b.bounds;
-    let [x, y, x2, y2] = [r.left(), r.bottom(), r.right(), r.top()].map(|p| f64::from(p.value));
-    [x.min(x2), y.min(y2), x.max(x2), y.max(y2)]
-}
-
 fn open(engine: &Pdfium, bytes: Vec<u8>, epoch: u32) -> Result<Open<'_>, ErrorCode> {
+    // Both readers use the exact same allocation. Keep the native error
+    // classification for corrupt or password-protected files.
+    let bytes = Rc::new(bytes);
+    let geometry = geometry::read(bytes.clone());
+    let bytes = Rc::try_unwrap(bytes).map_err(|_| ErrorCode::GeometryUnsafe)?;
     let document = engine
         .load_pdf_from_byte_vec(bytes, None)
         .map_err(|error| match error {
@@ -51,65 +51,29 @@ fn open(engine: &Pdfium, bytes: Vec<u8>, epoch: u32) -> Result<Open<'_>, ErrorCo
     if count as usize > PAGE_LIMIT {
         return Err(ErrorCode::Limit);
     }
-    let mut pages = Vec::with_capacity(count as usize);
-    for i in 0..count {
-        let index = PageIndex::new(i as u32, count as u32)?;
-        let p = document.pages().get(i).map_err(|_| ErrorCode::Corrupt)?;
-        let pdf_rotate = p
-            .rotation()
-            .map_err(|_| ErrorCode::GeometryUnsafe)?
-            .as_degrees() as u16;
-        // PDFium resolves inherited page entries on import. The scratch copy
-        // is discarded after reading geometry and is never used for display.
-        let mut scratch = engine
-            .create_new_pdf()
-            .map_err(|_| ErrorCode::GeometryUnsafe)?;
-        scratch
-            .pages_mut()
-            .copy_page_from_document(&document, i, 0)
-            .map_err(|_| ErrorCode::GeometryUnsafe)?;
-        let user_unit = page_units::unit(&scratch, pdf_rotate)?;
-        let resolved = scratch
+    let pages = geometry?;
+    if pages.len() != count as usize {
+        return Err(ErrorCode::GeometryUnsafe);
+    }
+    for page in &pages {
+        // FPDF_GetPageSizeByIndexF checks native geometry without loading
+        // page contents. Only a render request may call FPDF_LoadPage.
+        let size = document
             .pages()
-            .get(0)
+            .page_size(page.page_index as i32)
             .map_err(|_| ErrorCode::GeometryUnsafe)?;
-        let media_box = bounds(
-            resolved
-                .boundaries()
-                .media()
-                .map_err(|_| ErrorCode::GeometryUnsafe)?,
-        );
-        let crop_box = resolved
-            .boundaries()
-            .crop()
-            .map(bounds)
-            .unwrap_or(media_box);
-        let mut page = Page {
-            page_index: index.get(),
-            pdf_rotate,
-            user_unit,
-            media_box,
-            crop_box,
-            width: 0.,
-            height: 0.,
-        };
-        [page.width, page.height] = page.visual_points();
-        // Check the native extents against the effective boxes. Derive point
-        // sizes from the boxes so a future unit-aware backend can't double U.
         for (native, points) in [
-            (p.width().value, page.width),
-            (p.height().value, page.height),
+            (size.width().value, page.width),
+            (size.height().value, page.height),
         ] {
             let native = f64::from(native);
-            if ![points, points / user_unit]
+            if ![points, points / page.user_unit]
                 .iter()
                 .any(|v| (v - native).abs() <= 1e-5 * v.max(1.))
             {
                 return Err(ErrorCode::GeometryUnsafe);
             }
         }
-        page.validate(index)?;
-        pages.push(page);
     }
     Ok(Open {
         document,
@@ -125,6 +89,14 @@ fn render(doc: &Open<'_>, args: Render, pixels: &mut Vec<u8>) -> Reply {
         .pages()
         .get(info.page_index as i32)
         .map_err(|_| ErrorCode::Corrupt)?;
+    if page
+        .rotation()
+        .map_err(|_| ErrorCode::GeometryUnsafe)?
+        .as_degrees() as u16
+        != doc.pages[info.page_index as usize].pdf_rotate
+    {
+        return Err(ErrorCode::GeometryUnsafe);
+    }
     let [w, h] = info.full_size;
     let [x, y] = info.tile_origin;
     // PDFium already accounts for CropBox and intrinsic rotation.
