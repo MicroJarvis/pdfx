@@ -17,7 +17,17 @@ describe("physical pages", () => {
 
 describe("shared wire vectors", () => {
   it("round-trips valid regions including G1", () => {
-    for (const region of vectors.validRegions) expect(parseRegion(region, 3)).toEqual(region);
+    for (const region of vectors.validRegions) {
+      expect(parseRegion(region, region.pageIndex + 1)).toEqual(region);
+    }
+  });
+
+  it("rejects positional regions and object versions even on page zero", () => {
+    const malformed = vectors.invalidRegions.filter(
+      (region) => Array.isArray(region) || typeof region.geometryVersion !== "string",
+    );
+    expect(malformed).toHaveLength(2);
+    for (const region of malformed) expect(() => parseRegion(region, 1)).toThrow(TypeError);
   });
 
   it("rejects invalid pages, versions, view fields and rectangles", () => {
