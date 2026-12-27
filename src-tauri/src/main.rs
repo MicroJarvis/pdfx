@@ -490,6 +490,9 @@ async fn magpie_stream(
         .map(|event| {
             let kind = match event.kind {
                 pdfx_assistant::StreamEventKind::Text(text) => json!({"type":"text","text":text}),
+                pdfx_assistant::StreamEventKind::Thinking(text) => {
+                    json!({"type":"thinking","text":text})
+                }
                 pdfx_assistant::StreamEventKind::Image(bytes) => {
                     json!({"type":"image","bytes":bytes})
                 }
@@ -1762,7 +1765,7 @@ fn run_agent_loop(
             AgentToolDisclosure,
         ),
     >::new();
-    for step in 0..=max_tool_steps {
+    for step in 0..max_tool_steps {
         if control.is_cancelled() {
             push_agent_terminal(
                 &mut sink,
@@ -1777,28 +1780,16 @@ fn run_agent_loop(
             return Ok(sink.events);
         }
         let mut emit_model_event = |event: &pdfx_assistant::StreamEvent| match &event.kind {
-            pdfx_assistant::StreamEventKind::Text(text) => {
-                push_agent_event(
-                    &mut sink,
-                    request_id,
-                    stream_id,
-                    epoch,
-                    &mut seq,
-                    "delta",
-                    json!({"text":text}),
-                );
-                citation_stream.push(text);
-                let parsed = citation_stream.finish(&grounding_evidence, &session.doc_id, epoch);
-                push_agent_event(
-                    &mut sink,
-                    request_id,
-                    stream_id,
-                    epoch,
-                    &mut seq,
-                    "grounding",
-                    json!({"citations": parsed.citations}),
-                );
-            }
+            pdfx_assistant::StreamEventKind::Text(text) => citation_stream.push(text),
+            pdfx_assistant::StreamEventKind::Thinking(text) => push_agent_event(
+                &mut sink,
+                request_id,
+                stream_id,
+                epoch,
+                &mut seq,
+                "activity",
+                json!({"kind":"thinking","text":text}),
+            ),
             pdfx_assistant::StreamEventKind::Image(bytes) => push_agent_event(
                 &mut sink,
                 request_id,
@@ -1853,6 +1844,7 @@ fn run_agent_loop(
                 pdfx_assistant::StreamEventKind::Image(bytes) => {
                     let _ = bytes;
                 }
+                pdfx_assistant::StreamEventKind::Thinking(_) => {}
                 pdfx_assistant::StreamEventKind::Tool(call) => calls.push(call),
                 pdfx_assistant::StreamEventKind::Completed => completed = true,
                 pdfx_assistant::StreamEventKind::Cancelled => {
@@ -1886,6 +1878,17 @@ fn run_agent_loop(
         }
         if calls.is_empty() {
             if completed {
+                if !assistant_text.is_empty() {
+                    push_agent_event(
+                        &mut sink,
+                        request_id,
+                        stream_id,
+                        epoch,
+                        &mut seq,
+                        "delta",
+                        json!({"text":assistant_text}),
+                    );
+                }
                 let parsed = citation_stream.finish(&grounding_evidence, &session.doc_id, epoch);
                 push_agent_event(
                     &mut sink,
@@ -1936,23 +1939,23 @@ fn run_agent_loop(
                 return Ok(sink.events);
             }
         }
+        let intermediate_text = assistant_text;
         history.push(pdfx_assistant::ConversationMessage::Assistant {
-            text: assistant_text,
+            text: intermediate_text.clone(),
             tool_calls: calls.clone(),
         });
-        if step >= max_tool_steps {
-            push_agent_terminal(
+        if !intermediate_text.is_empty() {
+            push_agent_event(
                 &mut sink,
                 request_id,
                 stream_id,
                 epoch,
                 &mut seq,
-                "failed",
-                Some(ErrorCode::ToolLimit),
-                true,
+                "activity",
+                json!({"kind":"thinking","text":intermediate_text}),
             );
-            return Ok(sink.events);
         }
+        citation_stream = grounding::CitationStream::default();
         for call in calls {
             if control.is_cancelled() {
                 push_agent_terminal(
@@ -2082,6 +2085,174 @@ fn run_agent_loop(
                 output: result.0.output,
                 image_png: result.0.image_png,
             });
+        }
+
+        if step + 1 >= max_tool_steps {
+            push_agent_event(
+                &mut sink,
+                request_id,
+                stream_id,
+                epoch,
+                &mut seq,
+                "activity",
+                json!({"kind":"limit","text":"已达到本轮只读步数上限，正在基于已读取内容总结。"}),
+            );
+            let mut synthesis_material = material.clone();
+            synthesis_material.tools.clear();
+            synthesis_material.system = Some(format!(
+                "{}\n\n已达到本轮只读工具步数上限。请只基于当前文档卡片、用户材料和已经返回的工具证据，直接给出最终回答。不要调用工具，不要输出思考过程，不要输出 TOOL_LIMIT。",
+                material.system.as_deref().unwrap_or_default()
+            ));
+            let mut synthesis_text = String::new();
+            let mut synthesis_completed = false;
+            let mut emit_synthesis_event = |event: &pdfx_assistant::StreamEvent| match &event.kind {
+                pdfx_assistant::StreamEventKind::Text(text) => {
+                    synthesis_text.push_str(text);
+                    citation_stream.push(text);
+                    push_agent_event(
+                        &mut sink,
+                        request_id,
+                        stream_id,
+                        epoch,
+                        &mut seq,
+                        "delta",
+                        json!({"text":text}),
+                    );
+                }
+                pdfx_assistant::StreamEventKind::Thinking(text) => push_agent_event(
+                    &mut sink,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    "activity",
+                    json!({"kind":"thinking","text":text}),
+                ),
+                pdfx_assistant::StreamEventKind::Image(bytes) => push_agent_event(
+                    &mut sink,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    "image",
+                    json!({"bytes":bytes}),
+                ),
+                _ => {}
+            };
+            let synthesis_events = match pdfx_assistant::stream_protocol_with_history_streaming(
+                endpoint,
+                protocol,
+                model,
+                &synthesis_material,
+                &history,
+                request_id,
+                stream_id,
+                epoch,
+                control,
+                &mut emit_synthesis_event,
+            ) {
+                Ok(events) => events,
+                Err(error) => {
+                    let code = ErrorCode::from(error);
+                    push_agent_terminal(
+                        &mut sink,
+                        request_id,
+                        stream_id,
+                        epoch,
+                        &mut seq,
+                        if code == ErrorCode::Cancelled {
+                            "cancelled"
+                        } else {
+                            "failed"
+                        },
+                        Some(code),
+                        !synthesis_text.is_empty(),
+                    );
+                    return Ok(sink.events);
+                }
+            };
+            for event in synthesis_events {
+                match event.kind {
+                    pdfx_assistant::StreamEventKind::Completed => synthesis_completed = true,
+                    pdfx_assistant::StreamEventKind::Cancelled => {
+                        push_agent_terminal(
+                            &mut sink,
+                            request_id,
+                            stream_id,
+                            epoch,
+                            &mut seq,
+                            "cancelled",
+                            Some(ErrorCode::Cancelled),
+                            !synthesis_text.is_empty(),
+                        );
+                        return Ok(sink.events);
+                    }
+                    pdfx_assistant::StreamEventKind::Failed(error) => {
+                        let code = ErrorCode::from(error);
+                        push_agent_terminal(
+                            &mut sink,
+                            request_id,
+                            stream_id,
+                            epoch,
+                            &mut seq,
+                            "failed",
+                            Some(code),
+                            !synthesis_text.is_empty(),
+                        );
+                        return Ok(sink.events);
+                    }
+                    pdfx_assistant::StreamEventKind::Tool(_) => {
+                        push_agent_terminal(
+                            &mut sink,
+                            request_id,
+                            stream_id,
+                            epoch,
+                            &mut seq,
+                            "failed",
+                            Some(ErrorCode::ToolInvalid),
+                            !synthesis_text.is_empty(),
+                        );
+                        return Ok(sink.events);
+                    }
+                    pdfx_assistant::StreamEventKind::Text(_)
+                    | pdfx_assistant::StreamEventKind::Thinking(_)
+                    | pdfx_assistant::StreamEventKind::Image(_) => {}
+                }
+            }
+            if synthesis_completed {
+                let parsed = citation_stream.finish(&grounding_evidence, &session.doc_id, epoch);
+                push_agent_event(
+                    &mut sink,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    "grounding",
+                    json!({"citations": parsed.citations}),
+                );
+                push_agent_terminal(
+                    &mut sink,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    "completed",
+                    None,
+                    false,
+                );
+            } else {
+                push_agent_terminal(
+                    &mut sink,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    "failed",
+                    Some(ErrorCode::StreamBroken),
+                    !synthesis_text.is_empty(),
+                );
+            }
+            return Ok(sink.events);
         }
     }
     push_agent_terminal(
@@ -2685,6 +2856,108 @@ mod agent_tests {
             1
         );
         assert_eq!(terminal, Some(events.len() - 1));
+        assert_eq!(events.last().unwrap()["data"]["state"], "completed");
+    }
+
+    #[test]
+    fn tool_limit_uses_a_no_tools_synthesis_round_instead_of_a_failed_terminal() {
+        let first_body = b"event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call-limit\",\"name\":\"get_document_outline\",\"input\":{}}}\n\nevent: content_block_stop\ndata: {\"index\":0}\n\nevent: message_stop\ndata: {}\n\n";
+        let synthesis_body = b"event: content_block_delta\ndata: {\"delta\":{\"text\":\"synthesized answer\"}}\n\nevent: message_stop\ndata: {}\n\n";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (requests_tx, requests_rx) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            for round in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                assert!(read_request_headers(&mut stream).starts_with("GET /api/hello "));
+                write_response(
+                    &mut stream,
+                    "application/json",
+                    br#"{"name":"magpie","version":"mock"}"#,
+                );
+                let request = read_request_headers(&mut stream);
+                assert!(request.starts_with("POST /v1/messages "));
+                requests_tx.send(request).unwrap();
+                write_response(
+                    &mut stream,
+                    "text/event-stream",
+                    if round == 0 {
+                        first_body
+                    } else {
+                        synthesis_body
+                    },
+                );
+            }
+        });
+
+        let endpoint = pdfx_assistant::MagpieEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap();
+        let material = pdfx_assistant::PromptMaterial {
+            system: Some("system".into()),
+            text: "question".into(),
+            tools: agent_tool_definitions(),
+            ..Default::default()
+        };
+        let host = Supervisor::new(std::path::PathBuf::from("/bin/false"));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let events = run_agent_loop(
+            &endpoint,
+            Protocol::AnthropicMessages,
+            "mock-model",
+            &material,
+            "request-limit",
+            "stream-limit",
+            4,
+            1,
+            &StreamControl::new(),
+            &host,
+            runtime.handle(),
+            &session(),
+            "message-limit",
+            DocumentContextCard {
+                title: "Mock paper".into(),
+                doc_id_fingerprint: "sha256:mock".into(),
+                page_count: 3,
+                current_page_index: 1,
+                current_page_number: 2,
+                index_status: "ready".into(),
+                home_summary: "home".into(),
+                current_summary: "current".into(),
+                structure: vec!["P1".into()],
+                evidence_ids: vec!["context_mock_current".into()],
+            },
+            BTreeMap::new(),
+            None,
+            None,
+        )
+        .unwrap();
+        server.join().unwrap();
+        let requests = [requests_rx.recv().unwrap(), requests_rx.recv().unwrap()];
+        assert!(requests[0].contains("\"tools\""));
+        assert!(!requests[1].contains("\"tools\""));
+        assert!(requests[1].contains("已达到本轮只读工具步数上限"));
+        assert!(
+            events
+                .iter()
+                .any(|event| { event["type"] == "activity" && event["data"]["kind"] == "limit" })
+        );
+        assert!(events.iter().any(|event| {
+            event["type"] == "delta" && event["data"]["text"] == "synthesized answer"
+        }));
+        assert!(
+            !events.iter().any(|event| {
+                event["type"] == "terminal" && event["data"]["code"] == "TOOL_LIMIT"
+            })
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["type"] == "terminal")
+                .count(),
+            1
+        );
         assert_eq!(events.last().unwrap()["data"]["state"], "completed");
     }
 }

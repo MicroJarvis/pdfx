@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { contextPillInputs, loadAgentMessages, parseAgentEvents, saveAgentMessages, type AgentStoredMessage } from "../src/ipc/agent";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { activitySummary, contextPillInputs, formatPageRanges, loadAgentMessages, parseAgentEvents, saveAgentMessages, type AgentStoredMessage } from "../src/ipc/agent";
+import { ActivityLog } from "../src/reader/AgentSidebar";
 import type { EvidencePill } from "../src/ipc/selection";
 
 const expected = { requestId: "agent-1", streamId: "stream-1", epoch: 4 } as const;
@@ -32,6 +35,29 @@ describe("Agent event wire", () => {
       { v: 1, ...expected, seq: 1, type: "terminal", data: { state: "completed", partial: false } },
       { v: 1, ...expected, seq: 2, type: "delta", data: { text: "late" } },
     ], expected)).toThrow("PROTOCOL_ERROR");
+  });
+});
+
+describe("Agent activity presentation", () => {
+  it("compresses continuous page disclosures into ranges", () => {
+    expect(formatPageRanges([0, 1, 2, 7])).toBe("P1–P3, P8");
+    expect(formatPageRanges(Array.from({ length: 73 }, (_, page) => page))).toBe("P1–P73（共 73 页）");
+    expect(formatPageRanges([2, 2, 0, -1, 1])).toBe("P1–P3");
+  });
+
+  it("summarizes pending and completed process items without expanding them", () => {
+    expect(activitySummary([{ id: "tool-1", kind: "tool", text: "", status: "pending", toolName: "read_page_range", callId: "call-1" }])).toBe("正在思考并查阅当前文档…");
+    expect(activitySummary([{ id: "tool-1", kind: "tool", text: "done", status: "completed", toolName: "read_page_range", callId: "call-1" }])).toBe("已查阅当前文档（1 次只读工具 · 展开过程）");
+    expect(activitySummary([{ id: "thinking-1", kind: "thinking", text: "checking" }])).toBe("思考与查阅过程（1 步）");
+  });
+
+  it("renders the process disclosure closed by default", () => {
+    const markup = renderToStaticMarkup(createElement(ActivityLog, {
+      items: [{ id: "tool-1", kind: "tool", text: "done", status: "completed", toolName: "read_page_range", callId: "call-1" }],
+    }));
+    expect(markup).toContain("<details");
+    expect(markup).not.toMatch(/<details[^>]*\bopen(?:=|\s|>)/);
+    expect(markup).toContain("read_page_range");
   });
 });
 

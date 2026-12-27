@@ -8,6 +8,7 @@ import type { GroundedCitation } from "./grounding";
 export type AgentEvent =
   | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "accepted"; data: { turnId: string; sessionId: string; maxToolSteps: number; toolCapability: "supported" | "unsupported" | "unknown"; visionCapability: "supported" | "unsupported" | "unknown"; documentContext?: AgentDocumentContext } }
   | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "delta"; data: { text: string } }
+  | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "activity"; data: { kind: "thinking" | "limit"; text: string } }
   | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "image"; data: { bytes: number[] } }
   | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "tool_pending"; data: { callId: string; name: string; arguments: string; disclosure: AgentToolDisclosure } }
   | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "tool_result"; data: { callId: string; name: string; output: string; imageBytes: number[] | null; disclosure: AgentToolDisclosure } }
@@ -45,6 +46,17 @@ export interface AgentDocumentContext {
   evidenceIds: string[];
 }
 
+export interface AgentProcessItem {
+  id: string;
+  kind: "thinking" | "tool" | "note";
+  text: string;
+  toolName?: string;
+  callId?: string;
+  status?: "pending" | "completed" | "cancelled" | "failed";
+  disclosure?: AgentToolDisclosure;
+  imageBytes?: number[];
+}
+
 export interface AgentStoredMessage {
   id: string;
   role: "user" | "assistant" | "tool";
@@ -54,6 +66,7 @@ export interface AgentStoredMessage {
   createdAt: number;
   imageBytes?: number[];
   citations?: GroundedCitation[];
+  process?: AgentProcessItem[];
 }
 
 const protocol: (condition: unknown) => asserts condition = (condition: unknown) => {
@@ -106,6 +119,11 @@ function parseEvent(value: unknown): AgentEvent {
       const data = item.data as Record<string, unknown>;
       protocol(data && typeof data.text === "string");
       return { ...base, type: "delta", data: { text: data.text as string } };
+    }
+    case "activity": {
+      const data = item.data as Record<string, unknown>;
+      protocol(data && ["thinking", "limit"].includes(data.kind as string) && typeof data.text === "string" && data.text.length <= 64 * 1024);
+      return { ...base, type: "activity", data: { kind: data.kind as "thinking" | "limit", text: data.text as string } };
     }
     case "image": {
       const data = item.data as Record<string, unknown>;
@@ -204,6 +222,32 @@ export async function cancelAgent(streamId: string): Promise<boolean> {
   return cancelMagpieStream(streamId);
 }
 
+export function formatPageRanges(pageIndices: number[]): string {
+  const pages = [...new Set(pageIndices.filter(page => Number.isInteger(page) && page >= 0))].sort((a, b) => a - b);
+  if (!pages.length) return "";
+  const ranges: string[] = [];
+  let start = pages[0]!;
+  let end = start;
+  for (const page of pages.slice(1)) {
+    if (page === end + 1) {
+      end = page;
+      continue;
+    }
+    ranges.push(start === end ? `P${start + 1}` : `P${start + 1}–P${end + 1}`);
+    start = page;
+    end = page;
+  }
+  ranges.push(start === end ? `P${start + 1}` : `P${start + 1}–P${end + 1}`);
+  return `${ranges.join(", ")}${ranges.length === 1 && pages.length >= 4 ? `（共 ${pages.length} 页）` : ""}`;
+}
+
+export function activitySummary(process: AgentProcessItem[]): string {
+  if (process.some(item => item.kind === "tool" && item.status === "pending")) return "正在思考并查阅当前文档…";
+  const tools = process.filter(item => item.kind === "tool").length;
+  if (tools) return `已查阅当前文档（${tools} 次只读工具 · 展开过程）`;
+  return process.length ? `思考与查阅过程（${process.length} 步）` : "";
+}
+
 function legacyStorageKey(docId: DocId) {
   return `pdfx.agent.session.${docId}`;
 }
@@ -240,6 +284,19 @@ function validStoredMessage(value: unknown): value is AgentStoredMessage {
   if (item.disclosure !== undefined && !isDisclosure(item.disclosure)) return false;
   if (item.imageBytes !== undefined && (!Array.isArray(item.imageBytes) || item.imageBytes.length > 5 * 1024 * 1024 || !item.imageBytes.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255))) return false;
   if (item.citations !== undefined && (!Array.isArray(item.citations) || item.citations.length > 256 || !item.citations.every(validCitation))) return false;
+  if (item.process !== undefined && (!Array.isArray(item.process) || item.process.length > 128 || !item.process.every(validProcessItem))) return false;
+  return true;
+}
+
+function validProcessItem(value: unknown): value is AgentProcessItem {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  if (!isIdentifier(item.id) || !["thinking", "tool", "note"].includes(item.kind as string) || typeof item.text !== "string" || item.text.length > 64 * 1024) return false;
+  if (item.toolName !== undefined && (typeof item.toolName !== "string" || item.toolName.length === 0 || item.toolName.length > 128)) return false;
+  if (item.callId !== undefined && !isIdentifier(item.callId)) return false;
+  if (item.status !== undefined && !["pending", "completed", "cancelled", "failed"].includes(item.status as string)) return false;
+  if (item.disclosure !== undefined && !isDisclosure(item.disclosure)) return false;
+  if (item.imageBytes !== undefined && (!Array.isArray(item.imageBytes) || item.imageBytes.length > 5 * 1024 * 1024 || !item.imageBytes.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255))) return false;
   return true;
 }
 
@@ -262,7 +319,7 @@ function validCitation(value: unknown): value is GroundedCitation {
 }
 
 function validStoredMessages(value: unknown): value is AgentStoredMessage[] {
-  return Array.isArray(value) && value.length <= 256 && value.every(validStoredMessage) && value.reduce((total, message) => total + (message.imageBytes?.length ?? 0), 0) <= 8 * 1024 * 1024;
+  return Array.isArray(value) && value.length <= 256 && value.every(validStoredMessage) && value.reduce((total, message) => total + (message.imageBytes?.length ?? 0) + (message.process?.reduce((sum, item) => sum + (item.imageBytes?.length ?? 0), 0) ?? 0), 0) <= 8 * 1024 * 1024;
 }
 
 function parseEnvelope(value: unknown, docId: DocId): StoredSessionEnvelope | undefined {
@@ -309,6 +366,11 @@ export function saveAgentMessages(docId: DocId, messages: AgentStoredMessage[]):
     // L3 keeps recent text and tool metadata while unloading old image bytes.
     imageBytes: message.imageBytes && messages.indexOf(message) >= messages.length - 2 ? message.imageBytes : undefined,
     text: messages.indexOf(message) < messages.length - 8 ? message.text.slice(0, 280) : message.text,
+    process: message.process?.map(item => ({
+      ...item,
+      text: item.text.slice(0, 16 * 1024),
+      imageBytes: message.process && messages.indexOf(message) >= messages.length - 2 ? item.imageBytes : undefined,
+    })),
   }));
   if (!validStoredMessages(compact)) return;
   const latest = readEnvelopes(docId).reduce((generation, envelope) => Math.max(generation, envelope.generation), -1);

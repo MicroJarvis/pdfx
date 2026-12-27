@@ -252,6 +252,18 @@ aside {
 .agent-message.tool { background: #f5f7f5; border-style: dashed; }
 .agent-message-label { font-size: 11px; color: #50655f; font-weight: 600; }
 .agent-message p { white-space: pre-wrap; color: #203832; margin: 4px 0 0; font-size: 13px; }
+.agent-process { margin: 4px 0 7px; border: 1px solid #d9e2dd; border-radius: 6px; background: #f8fbf9; color: #50655f; font-size: 11px; }
+.agent-process summary { padding: 5px 7px; cursor: pointer; user-select: none; }
+.agent-process summary::marker { color: #81928c; }
+.agent-process-body { border-top: 1px solid #e7ece9; padding: 6px 7px; }
+.agent-process-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 7px; color: #50655f; }
+.agent-process-text.note { color: #916b16; }
+.agent-process-tool { margin: 0 0 7px; padding: 5px 6px; border: 1px dashed #cbd9d2; border-radius: 5px; background: white; }
+.agent-process-tool:last-child, .agent-process-text:last-child { margin-bottom: 0; }
+.agent-process-tool-heading { display: flex; justify-content: space-between; gap: 8px; color: #50655f; }
+.agent-process-tool-heading strong { color: #155949; font-size: 11px; letter-spacing: 0; }
+.agent-process-tool-heading span { white-space: nowrap; }
+.agent-process-tool pre { margin: 5px 0 0; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: #203832; font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .agent-markdown { color: #203832; margin-top: 4px; font-size: 13px; overflow-wrap: anywhere; }
 .agent-markdown p { white-space: normal; margin: 6px 0 10px; color: inherit; }
 .agent-markdown p:first-child { margin-top: 0; }

@@ -6,8 +6,11 @@ import remarkGfm from "remark-gfm";
 import {
   cancelAgent,
   contextPillInputs,
+  activitySummary,
+  formatPageRanges,
   loadAgentMessages,
   type AgentEvent,
+  type AgentProcessItem,
   saveAgentMessages,
   startAgent,
   type AgentStoredMessage,
@@ -70,6 +73,27 @@ function ImageMessage({ bytes }: { bytes: number[] }) {
   const url = useMemo(() => URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "image/png" })), [bytes]);
   useEffect(() => () => URL.revokeObjectURL(url), [url]);
   return <img className="agent-image" src={url} alt="工具返回的局部 PNG" />;
+}
+
+export function ActivityLog({ items }: { items: AgentProcessItem[] }) {
+  if (!items.length) return null;
+  return <details className="agent-process">
+    <summary>{activitySummary(items)}</summary>
+    <div className="agent-process-body">
+      {items.map(item => {
+        if (item.kind === "thinking" || item.kind === "note") {
+          return <div key={item.id} className={`agent-process-text ${item.kind}`}>{item.text}</div>;
+        }
+        const pageText = formatPageRanges(item.disclosure?.pageIndices ?? []);
+        const state = item.status === "pending" ? "正在读取" : item.status === "cancelled" ? "读取已取消" : item.status === "failed" ? "读取失败" : "已完成";
+        return <div key={item.id} className="agent-process-tool">
+          <div className="agent-process-tool-heading"><strong>{state} · {item.toolName ?? "本地工具"}</strong><span>{pageText || "当前文档"}</span></div>
+          {item.text && <pre>{item.text}</pre>}
+          {item.imageBytes && <ImageMessage bytes={item.imageBytes} />}
+        </div>;
+      })}
+    </div>
+  </details>;
 }
 
 export function MessageText({ message, onCitation }: { message: AgentStoredMessage; onCitation: AgentSidebarProps["onCitation"] }) {
@@ -285,6 +309,29 @@ export function AgentSidebar({
     setMessages(old => old.map(message => message.id === id ? update(message) : message));
   }
 
+  function appendProcess(answerId: string, item: AgentProcessItem) {
+    updateMessage(answerId, message => {
+      const process = [...(message.process ?? [])];
+      const previous = process.at(-1);
+      if (item.kind === "thinking" && previous?.kind === "thinking") {
+        process[process.length - 1] = { ...previous, text: previous.text + item.text };
+      } else {
+        process.push(item);
+      }
+      return { ...message, process };
+    });
+  }
+
+  function updateToolProcess(answerId: string, callId: string, update: (item: AgentProcessItem) => AgentProcessItem) {
+    updateMessage(answerId, message => {
+      const process = [...(message.process ?? [])];
+      const index = process.findIndex(item => item.kind === "tool" && item.callId === callId);
+      if (index < 0) return { ...message, process: [...process, update({ id: `tool-${callId}`, kind: "tool", callId, text: "", status: "pending" })] };
+      process[index] = update(process[index]!);
+      return { ...message, process };
+    });
+  }
+
   function flushPendingRender() {
     const pending = pendingRender.current;
     if (!pending) return;
@@ -335,33 +382,50 @@ export function AgentSidebar({
         : event.data.toolCapability === "supported" && autoTools ? "生成中 · 工具已启用" : "生成中 · 仅使用已披露上下文");
     } else if (event.type === "delta") {
       scheduleRender(answerId, event.data.text);
+    } else if (event.type === "activity") {
+      appendProcess(answerId, {
+        id: messageId(),
+        kind: event.data.kind === "limit" ? "note" : "thinking",
+        text: event.data.text,
+      });
     } else if (event.type === "tool_pending") {
-      setMessages(old => [...old, {
-        id: messageId(),
-        role: "tool",
-        text: `正在读取 ${event.data.name} · ${event.data.disclosure.pageIndices.map(page => `P${page + 1}`).join(", ") || "当前文档"}`,
+      updateToolProcess(answerId, event.data.callId, item => ({
+        ...item,
+        kind: "tool",
+        callId: event.data.callId,
         toolName: event.data.name,
+        text: "",
+        status: "pending",
         disclosure: event.data.disclosure,
-        createdAt: Date.now(),
-      }]);
+      }));
     } else if (event.type === "tool_result") {
-      setMessages(old => [...old, {
-        id: messageId(),
-        role: "tool",
-        text: `${event.data.name}\n${event.data.output}`,
+      updateToolProcess(answerId, event.data.callId, item => ({
+        ...item,
+        kind: "tool",
+        callId: event.data.callId,
         toolName: event.data.name,
+        text: event.data.output,
+        status: "completed",
         disclosure: event.data.disclosure,
-        createdAt: Date.now(),
         ...(event.data.imageBytes ? { imageBytes: event.data.imageBytes } : {}),
-      }]);
+      }));
     } else if (event.type === "grounding") {
       scheduleRender(answerId, "", event.data.citations);
     } else if (event.type === "terminal") {
       flushPendingRender();
       setStatus(event.data.state === "completed" ? "已完成" : errorText(event.data.code ?? event.data.state));
-      if (event.data.state === "failed" && event.data.code) {
-        updateMessage(answerId, message => ({ ...message, text: `${message.text}\n\n[${event.data.code}]` }));
-      }
+      const status = event.data.state === "cancelled" ? "cancelled" : event.data.state === "failed" ? "failed" : "completed";
+      updateMessage(answerId, message => ({
+        ...message,
+        ...(message.process
+          ? { process: message.process.map(item => item.kind === "tool" && item.status === "pending"
+            ? { ...item, status, text: item.text || (status === "cancelled" ? "读取已取消" : "读取未完成") }
+            : item) }
+          : {}),
+        ...(event.data.state === "failed" && event.data.code && event.data.code !== "TOOL_LIMIT"
+          ? { text: `${message.text}\n\n[${event.data.code}]` }
+          : {}),
+      }));
     }
   }
 
@@ -464,8 +528,18 @@ export function AgentSidebar({
     <div className="agent-messages" aria-live="polite">
       {messages.map(message => <article id={`agent-message-${message.id}`} key={message.id} className={`agent-message ${message.role}`}>
         <div className="agent-message-label">{message.role === "user" ? "你" : message.role === "tool" ? message.toolName ?? "本地工具" : "PDFX"}</div>
-        <MessageText message={message} onCitation={onCitation} />
-        {message.disclosure && <small>披露 · {message.disclosure.pageIndices.map(page => `PageIndex ${page} / P${page + 1}`).join("，") || "当前文档"}</small>}
+        {message.role === "tool"
+          ? <ActivityLog items={[{
+            id: message.id,
+            kind: "tool",
+            text: message.text,
+            status: "completed",
+            ...(message.toolName ? { toolName: message.toolName } : {}),
+            ...(message.disclosure ? { disclosure: message.disclosure } : {}),
+            ...(message.imageBytes ? { imageBytes: message.imageBytes } : {}),
+          }]} />
+          : <><ActivityLog items={message.process ?? []} /><MessageText message={message} onCitation={onCitation} /></>}
+        {message.disclosure && <small>披露 · {formatPageRanges(message.disclosure.pageIndices) || "当前文档"}</small>}
         {message.imageBytes && <ImageMessage bytes={message.imageBytes} />}
       </article>)}
       <div ref={endRef} />

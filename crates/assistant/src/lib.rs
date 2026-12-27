@@ -1346,6 +1346,7 @@ pub struct ToolCall {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamItem {
     Text(String),
+    Thinking(String),
     Image(Vec<u8>),
     Tool(ToolCall),
     Done,
@@ -1355,6 +1356,7 @@ pub enum StreamItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamEventKind {
     Text(String),
+    Thinking(String),
     Image(Vec<u8>),
     Tool(ToolCall),
     Completed,
@@ -1591,6 +1593,17 @@ fn stream_protocol_body(
                             ),
                             &mut on_event,
                         ),
+                        StreamItem::Thinking(text) => push_stream_event(
+                            &mut events,
+                            stream_event(
+                                request_id,
+                                stream_id,
+                                epoch,
+                                &mut seq,
+                                StreamEventKind::Thinking(text.clone()),
+                            ),
+                            &mut on_event,
+                        ),
                         StreamItem::Image(image) => push_stream_event(
                             &mut events,
                             stream_event(
@@ -1768,6 +1781,14 @@ pub fn parse_protocol_event(
                 if let Some(text) = value.pointer("/delta/text").and_then(Value::as_str) {
                     result.push(StreamItem::Text(text.into()));
                 }
+                if let Some(text) = value.pointer("/delta/thinking").and_then(Value::as_str) {
+                    result.push(StreamItem::Thinking(text.into()));
+                } else if value.pointer("/delta/type").and_then(Value::as_str)
+                    == Some("thinking_delta")
+                    && let Some(text) = value.pointer("/delta/text").and_then(Value::as_str)
+                {
+                    result.push(StreamItem::Thinking(text.into()));
+                }
             }
             "message_stop" => result.push(StreamItem::Done),
             "content_block_start" => {
@@ -1794,6 +1815,11 @@ pub fn parse_protocol_event(
             "response.output_text.delta" => {
                 if let Some(text) = value.get("delta").and_then(Value::as_str) {
                     result.push(StreamItem::Text(text.into()));
+                }
+            }
+            "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+                if let Some(text) = value.get("delta").and_then(Value::as_str) {
+                    result.push(StreamItem::Thinking(text.into()));
                 }
             }
             "response.completed" => result.push(StreamItem::Done),
@@ -2107,6 +2133,7 @@ mod tests {
     fn protocol_decoders_cover_stream_text_and_tool_calls() {
         let anthropic = vec![
             SseEvent { event: Some("content_block_delta".into()), data: r#"{"delta":{"text":"A"}}"#.into(), id: None },
+            SseEvent { event: Some("content_block_delta".into()), data: r#"{"delta":{"type":"thinking_delta","thinking":"T"}}"#.into(), id: None },
             SseEvent { event: Some("content_block_start".into()), data: r#"{"index":1,"content_block":{"type":"tool_use","id":"c1","name":"search","input":{}}}"#.into(), id: None },
             SseEvent { event: Some("content_block_delta".into()), data: r#"{"index":1,"delta":{"partial_json":"{\"q\":1}"}}"#.into(), id: None },
             SseEvent { event: Some("message_stop".into()), data: "{}".into(), id: None },
@@ -2117,11 +2144,21 @@ mod tests {
                 .iter()
                 .any(|item| matches!(item, StreamItem::Text(text) if text == "A"))
         );
+        assert!(
+            decoded
+                .iter()
+                .any(|item| matches!(item, StreamItem::Thinking(text) if text == "T"))
+        );
         assert!(decoded.iter().any(|item| matches!(item, StreamItem::Tool(call) if call.id == "c1" && call.name == "search")));
         let responses = vec![
             SseEvent {
                 event: Some("response.output_text.delta".into()),
                 data: r#"{"delta":"R"}"#.into(),
+                id: None,
+            },
+            SseEvent {
+                event: Some("response.reasoning_summary_text.delta".into()),
+                data: r#"{"delta":"reasoning"}"#.into(),
                 id: None,
             },
             SseEvent {
@@ -2145,7 +2182,13 @@ mod tests {
                 id: None,
             },
         ];
-        assert!(decode_sse(Protocol::OpenAiResponses, &responses).unwrap().iter().any(|item| matches!(item, StreamItem::Tool(call) if call.id == "c2" && call.arguments.contains("2"))));
+        let decoded_responses = decode_sse(Protocol::OpenAiResponses, &responses).unwrap();
+        assert!(
+            decoded_responses
+                .iter()
+                .any(|item| matches!(item, StreamItem::Thinking(text) if text == "reasoning"))
+        );
+        assert!(decoded_responses.iter().any(|item| matches!(item, StreamItem::Tool(call) if call.id == "c2" && call.arguments.contains("2"))));
         let chat = vec![
             SseEvent { event: None, data: r#"{"choices":[{"delta":{"content":"C"},"finish_reason":null}]}"#.into(), id: None },
             SseEvent { event: None, data: r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c3","function":{"name":"search","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#.into(), id: None },
@@ -3370,6 +3413,14 @@ pub fn decode_sse(
                     if let Some(text) = value.pointer("/delta/text").and_then(Value::as_str) {
                         result.push(StreamItem::Text(text.into()));
                     }
+                    if let Some(text) = value.pointer("/delta/thinking").and_then(Value::as_str) {
+                        result.push(StreamItem::Thinking(text.into()));
+                    } else if value.pointer("/delta/type").and_then(Value::as_str)
+                        == Some("thinking_delta")
+                        && let Some(text) = value.pointer("/delta/text").and_then(Value::as_str)
+                    {
+                        result.push(StreamItem::Thinking(text.into()));
+                    }
                     if let Some(part) = value.pointer("/delta/partial_json").and_then(Value::as_str)
                     {
                         let index = value
@@ -3478,6 +3529,11 @@ pub fn decode_sse(
                         result.push(StreamItem::Text(text.into()));
                     }
                 }
+                "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+                    if let Some(text) = value.get("delta").and_then(Value::as_str) {
+                        result.push(StreamItem::Thinking(text.into()));
+                    }
+                }
                 "response.function_call_arguments.delta" => {
                     let key = value
                         .get("item_id")
@@ -3533,6 +3589,13 @@ pub fn decode_sse(
                     .and_then(Value::as_str)
                 {
                     result.push(StreamItem::Text(text.into()));
+                }
+                if let Some(text) = value
+                    .pointer("/choices/0/delta/reasoning_content")
+                    .or_else(|| value.pointer("/choices/0/delta/reasoning"))
+                    .and_then(Value::as_str)
+                {
+                    result.push(StreamItem::Thinking(text.into()));
                 }
                 if let Some(call) = value.pointer("/choices/0/delta/tool_calls/0") {
                     let key = call
