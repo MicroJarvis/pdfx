@@ -1,10 +1,11 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { indexViewport, openDocument, renderTile, shortDigest, type Document, type Tile, type View } from "../ipc/pdf";
-import { cropRegion, selectText, type EvidencePill, type SelectionMode, type TextSelectionRequest } from "../ipc/selection";
+import { cropRegion, selectText, type EvidencePill, type TextSelectionRequest } from "../ipc/selection";
 import { geometryVersion } from "../ipc/region";
 import { AgentSidebar } from "./AgentSidebar";
 import { layout, pageAt, pointsToCss, project, readingPoint, visible, type Bounds, type Layout } from "./layout";
+import { browseReaderMode, escapeReaderMode, isReaderModePressed, toggleReaderMode, type ReaderMode, type SelectableReaderMode } from "./selectionMode";
 
 const errorCode = (error: unknown) => error instanceof Error ? error.message : String(error);
 const message = (error: unknown) => {
@@ -56,11 +57,10 @@ interface TileProps {
 }
 
 function SelectionOverlay({
-  doc, pageIndex, mode, pills, onPill, onError, interactive,
+  doc, pageIndex, pills, onPill, onError, interactive,
 }: {
   doc: Document;
   pageIndex: number;
-  mode: SelectionMode;
   pills: EvidencePill[];
   onPill: (pill: EvidencePill) => void;
   onError: (error: unknown) => void;
@@ -70,6 +70,12 @@ function SelectionOverlay({
   const start = useRef<[number, number] | undefined>(undefined);
   const [draft, setDraft] = useState<[number, number, number, number]>();
   const pagePills = pills.filter(pill => pill.pageIndex === pageIndex);
+  useEffect(() => {
+    if (!interactive) {
+      start.current = undefined;
+      setDraft(undefined);
+    }
+  }, [interactive]);
   const point = (event: React.PointerEvent) => {
     const box = ref.current!.getBoundingClientRect();
     return [Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)),
@@ -84,22 +90,9 @@ function SelectionOverlay({
     setDraft(undefined);
     if (bbox[2] - bbox[0] < 0.002 || bbox[3] - bbox[1] < 0.002) return;
     try {
-      if (mode === "text") {
-        const result = await selectText(doc, {
-          startPage: pageIndex,
-          startUv: [sx, sy],
-          endPage: pageIndex,
-          endUv: [ex, ey],
-        });
-        for (const evidence of result.evidence) {
-          onPill({ id: evidence.anchorId, pageIndex: evidence.pageIndex, geometryVersion,
-            bbox: evidence.bbox, text: evidence.text, quads: evidence.quads });
-        }
-      } else {
-        const image = await cropRegion(doc, pageIndex, bbox);
-        onPill({ id: image.binaryId, pageIndex: image.pageIndex, geometryVersion,
-          bbox: image.bbox, image, bytes: image.bytes });
-      }
+      const image = await cropRegion(doc, pageIndex, bbox);
+      onPill({ id: image.binaryId, pageIndex: image.pageIndex, geometryVersion,
+        bbox: image.bbox, image, bytes: image.bytes });
     } catch (error) { onError(error); }
   };
   return <div ref={ref} className="page-overlay" style={{ pointerEvents: interactive ? "auto" : "none" }}
@@ -255,7 +248,7 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
   const pinchStart = useRef(1);
   const [manual, setManual] = useState<number | null>(null);
   const [error, setError] = useState("");
-  const [mode, setMode] = useState<SelectionMode>("text");
+  const [mode, setMode] = useState<ReaderMode>("browse");
   const [pills, setPills] = useState<EvidencePill[]>([]);
   const [agentOpen, setAgentOpen] = useState(false);
   const fail = useCallback((reason: unknown) => {
@@ -286,6 +279,17 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
   const [view, setView] = useState<View>({ zoom, dpr, viewRev: 0 });
   const logicalTop = pages.logical(box.top);
   const current = pageAt(pages, logicalTop + box.height / 2);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && mode !== "browse") {
+        event.preventDefault();
+        setMode(escapeReaderMode(mode));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mode]);
 
   useLayoutEffect(() => {
     const el = ref.current!;
@@ -423,6 +427,8 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
 
   const rows = view.viewRev ? visible(pages, { ...box, top: logicalTop }, view) : [];
   const addPill = useCallback((pill: EvidencePill) => setPills(old => old.some(item => item.id === pill.id) ? old : [...old, pill]), []);
+  const changeMode = (requested: SelectableReaderMode) => setMode(old => toggleReaderMode(old, requested));
+  const browse = () => setMode(browseReaderMode());
   return <>
     <nav aria-label="阅读工具">
       <button disabled={!current} onClick={() => jump(current - 1)} aria-label="上一页">↑</button>
@@ -433,29 +439,37 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
       <button title="原始大小" onClick={() => changeZoom(1)}>{Math.round(zoom * 100)}%</button>
       <button aria-label="放大" onClick={() => changeZoom(clamp(zoom * 1.2))}>+</button>
       <button aria-pressed={manual === null} onClick={() => changeZoom(null)}>适应页宽</button>
-      <button aria-pressed={mode === "text"} onClick={() => setMode("text")}>划词</button>
-      <button aria-pressed={mode === "region"} onClick={() => setMode("region")}>框选</button>
-      <button aria-pressed={agentOpen} onClick={() => setAgentOpen(open => !open)}>Agent</button>
+      <button aria-pressed={isReaderModePressed(mode, "browse")} onClick={browse}>浏览</button>
+      <button aria-pressed={isReaderModePressed(mode, "text")} onClick={() => changeMode("text")}>划词</button>
+      <button aria-pressed={isReaderModePressed(mode, "region")} onClick={() => changeMode("region")}>框选</button>
+      <button aria-pressed={agentOpen} aria-expanded={agentOpen} onClick={() => setAgentOpen(open => !open)}>Agent</button>
     </nav>
-    <main ref={ref} className="viewport" data-view={view.viewRev} data-zoom={zoom} data-render-zoom={view.zoom} data-height={pages.height} tabIndex={0} aria-label="PDF 原版页面">
-      <div className="strip" style={{ width: pages.width, height: pages.track }}>
-        {rows.map(({ page, top, left, width, height, tiles }) =>
-          <section key={page.pageIndex} aria-label={`第 ${page.pageIndex + 1} 页`} style={{ top: top - logicalTop + box.top, left, width, height }}>
-            {tiles.map(tile => <PageTile key={tile.tileOrigin.join("-")} {...{ tile, doc, view, schedule, retry, fail }} />)}
-            <SelectionOverlay doc={doc} pageIndex={page.pageIndex} mode={mode} pills={pills} onPill={addPill} onError={fail}
-              interactive={mode === "region"} />
-          </section>)}
-        {mode === "text" && <TextSelectionOverlay doc={doc} pages={pages} logicalTop={logicalTop} box={box}
-          onPill={addPill} onError={fail} />}
+    <div className="viewer-workspace">
+      <div className="pdf-pane">
+        <main ref={ref} className="viewport" data-view={view.viewRev} data-zoom={zoom} data-render-zoom={view.zoom} data-height={pages.height} tabIndex={0} aria-label="PDF 原版页面">
+          <div className="strip" style={{ width: pages.width, height: pages.track }}>
+            {rows.map(({ page, top, left, width, height, tiles }) =>
+              <section key={page.pageIndex} aria-label={`第 ${page.pageIndex + 1} 页`} style={{ top: top - logicalTop + box.top, left, width, height }}>
+                {tiles.map(tile => <PageTile key={tile.tileOrigin.join("-")} {...{ tile, doc, view, schedule, retry, fail }} />)}
+                <SelectionOverlay doc={doc} pageIndex={page.pageIndex} pills={pills} onPill={addPill} onError={fail}
+                  interactive={mode === "region"} />
+              </section>)}
+            {mode === "text" && <TextSelectionOverlay doc={doc} pages={pages} logicalTop={logicalTop} box={box}
+              onPill={addPill} onError={fail} />}
+          </div>
+        </main>
+        {error && <aside role="alert">{error}<button onClick={() => { setError(""); setRetry(retry + 1); }}>重试</button></aside>}
+        {pills.length > 0 && <aside className="context-tray" aria-label="Context Pills">
+          <header><strong>Context Pills</strong><button onClick={() => setPills([])}>清空</button></header>
+          {pills.map(pill => <PillPreview key={pill.id} pill={pill} remove={() => setPills(old => old.filter(item => item.id !== pill.id))} />)}
+        </aside>}
       </div>
-    </main>
-    {error && <aside role="alert">{error}<button onClick={() => { setError(""); setRetry(retry + 1); }}>重试</button></aside>}
-    {pills.length > 0 && <aside className="context-tray" aria-label="Context Pills">
-      <header><strong>Context Pills</strong><button onClick={() => setPills([])}>清空</button></header>
-      {pills.map(pill => <PillPreview key={pill.id} pill={pill} remove={() => setPills(old => old.filter(item => item.id !== pill.id))} />)}
-    </aside>}
-    {agentOpen && <AgentSidebar doc={doc} currentPage={current} pills={pills}
-      removePill={id => setPills(old => old.filter(pill => pill.id !== id))} onError={fail} />}
+      {agentOpen && <div className="agent-dock">
+        <AgentSidebar doc={doc} currentPage={current} pills={pills}
+          removePill={id => setPills(old => old.filter(pill => pill.id !== id))} onError={fail}
+          onClose={() => setAgentOpen(false)} />
+      </div>}
+    </div>
     <footer><span>只读 · {dpr}×</span><span data-index={index}>{index}</span><code title={doc.docId}>SHA-256　{shortDigest(doc.docId)}…</code></footer>
   </>;
 }

@@ -4,6 +4,7 @@ import { geometryVersion, pageIndex } from "../src/ipc/region";
 import vectors from "./contracts.json";
 import { documentPacket, tilePixels, type Page, type Tile } from "../src/ipc/pdf";
 import { layout, pageAt, project, readingPoint, visible } from "../src/reader/layout";
+import { browseReaderMode, escapeReaderMode, isReaderModePressed, toggleReaderMode, type ReaderMode } from "../src/reader/selectionMode";
 
 const key: Envelope = { v: 1, requestId: "r", streamId: "s", epoch: 2, seq: 0 };
 const view = { zoom: 1.5, dpr: 2, viewRev: 8 };
@@ -115,4 +116,26 @@ it("projects the pre-shrink center onto a short last page", () => {
   expect(restored.index).toBe(3);
   expect(restored.x).toBeCloseTo(point.x);
   expect(restored.y).toBeCloseTo(point.y);
+});
+
+it("exits text and region selection from the active button, browse button, and Escape", () => {
+  let mode: ReaderMode = "browse";
+  expect(isReaderModePressed(mode, "browse")).toBe(true);
+
+  mode = toggleReaderMode(mode, "text");
+  expect(mode).toBe("text");
+  expect(isReaderModePressed(mode, "text")).toBe(true);
+  mode = toggleReaderMode(mode, "text");
+  expect(mode).toBe("browse");
+
+  mode = toggleReaderMode(mode, "region");
+  expect(mode).toBe("region");
+  expect(isReaderModePressed(mode, "region")).toBe(true);
+  mode = browseReaderMode();
+  expect(mode).toBe("browse");
+
+  mode = toggleReaderMode("text", "region");
+  expect(mode).toBe("region");
+  mode = escapeReaderMode(mode);
+  expect(mode).toBe("browse");
 });

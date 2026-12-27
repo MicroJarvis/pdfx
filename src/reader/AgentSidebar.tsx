@@ -30,6 +30,7 @@ interface AgentSidebarProps {
   pills: EvidencePill[];
   removePill: (id: string) => void;
   onError: (error: unknown) => void;
+  onClose: () => void;
 }
 
 function errorText(error: unknown) {
@@ -62,7 +63,7 @@ function ImageMessage({ bytes }: { bytes: number[] }) {
   return <img className="agent-image" src={url} alt="工具返回的局部 PNG" />;
 }
 
-export function AgentSidebar({ doc, currentPage, pills, removePill, onError }: AgentSidebarProps) {
+export function AgentSidebar({ doc, currentPage, pills, removePill, onError, onClose }: AgentSidebarProps) {
   const [messages, setMessages] = useState<AgentStoredMessage[]>(() => loadAgentMessages(doc.docId));
   const [question, setQuestion] = useState("");
   const [models, setModels] = useState<MagpieModel[]>([]);
@@ -233,9 +234,10 @@ export function AgentSidebar({ doc, currentPage, pills, removePill, onError }: A
     setStatus("正在停止…");
   }
 
-  return <aside className="agent-sidebar" aria-label="Agent 侧栏">
+  return <div className="agent-sidebar" aria-label="Agent 侧栏">
     <header className="agent-header">
       <div><strong>Agent</strong><small>{status}</small></div>
+      <button type="button" onClick={onClose}>收起</button>
       <button onClick={() => void refresh()} disabled={busy}>检测</button>
     </header>
     <div className="agent-controls">
@@ -290,5 +292,5 @@ export function AgentSidebar({ doc, currentPage, pills, removePill, onError }: A
       <textarea value={question} onChange={event => setQuestion(event.target.value)} disabled={busy} placeholder="只向当前文档提问…" rows={3} />
       <div><span>{pills.length} 个 Context Pills</span>{busy ? <button type="button" onClick={() => void stop()}>停止</button> : <button type="submit" disabled={!question.trim() || !modelId}>发送</button>}</div>
     </form>
-  </aside>;
+  </div>;
 }

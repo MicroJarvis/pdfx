@@ -19,7 +19,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const DEFAULT_PORT: u16 = 3425;
@@ -28,12 +28,37 @@ const MAX_MODELS: usize = 2 * 1024 * 1024;
 const MAX_SSE_EVENT: usize = 128 * 1024;
 const USER_AGENT: &str = "PDFX/0.1.0";
 const STREAM_READ_SLICE: Duration = Duration::from_millis(100);
+const STREAM_FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(45);
+const STREAM_CONTENT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn is_stalled_read(error: &std::io::Error) -> bool {
     matches!(
         error.kind(),
         std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
     )
+}
+
+fn read_until_deadline(
+    stream: &mut TcpStream,
+    bytes: &mut [u8],
+    control: &StreamControl,
+    deadline: Instant,
+) -> Result<usize, GatewayError> {
+    loop {
+        if control.is_cancelled() {
+            return Err(GatewayError::Cancelled);
+        }
+        match stream.read(bytes) {
+            Ok(count) => return Ok(count),
+            Err(error) if is_stalled_read(&error) => {
+                if Instant::now() >= deadline {
+                    return Err(GatewayError::Timeout);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(_) => return Err(GatewayError::StreamBroken),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -819,6 +844,7 @@ struct HttpStream {
     chunked: bool,
     finished: bool,
     eof: bool,
+    idle_deadline: Instant,
 }
 
 impl HttpStream {
@@ -897,28 +923,15 @@ impl HttpStream {
     }
 
     fn read_more(&mut self, control: &StreamControl) -> Result<(), GatewayError> {
-        if control.is_cancelled() {
-            return Err(GatewayError::Cancelled);
-        }
         let mut bytes = [0_u8; 8192];
-        match self.stream.read(&mut bytes) {
-            Ok(0) => {
-                self.eof = true;
-                Ok(())
-            }
-            Ok(count) => {
-                self.buffer.extend_from_slice(&bytes[..count]);
-                Ok(())
-            }
-            Err(error) if is_stalled_read(&error) => {
-                if control.is_cancelled() {
-                    Err(GatewayError::Cancelled)
-                } else {
-                    Err(GatewayError::Timeout)
-                }
-            }
-            Err(_) => Err(GatewayError::StreamBroken),
+        let count = read_until_deadline(&mut self.stream, &mut bytes, control, self.idle_deadline)?;
+        if count == 0 {
+            self.eof = true;
+        } else {
+            self.buffer.extend_from_slice(&bytes[..count]);
+            self.idle_deadline = Instant::now() + STREAM_CONTENT_IDLE_TIMEOUT;
         }
+        Ok(())
     }
 }
 
@@ -952,11 +965,9 @@ fn open_stream(
     )?;
     let mut head = Vec::new();
     let mut initial = [0_u8; 8192];
+    let header_deadline = Instant::now() + STREAM_FIRST_BYTE_TIMEOUT;
     loop {
-        if control.is_cancelled() {
-            return Err(GatewayError::Cancelled);
-        }
-        match stream.read(&mut initial) {
+        match read_until_deadline(&mut stream, &mut initial, control, header_deadline) {
             Ok(0) => {
                 return Err(GatewayError::StreamBroken);
             }
@@ -1019,21 +1030,14 @@ fn open_stream(
                             .is_some_and(|value| value.eq_ignore_ascii_case("chunked")),
                         finished: false,
                         eof: false,
+                        idle_deadline: Instant::now() + STREAM_CONTENT_IDLE_TIMEOUT,
                     });
                 }
                 if head.len() > MAX_SSE_EVENT {
                     return Err(GatewayError::Limit);
                 }
             }
-            Err(error) if is_stalled_read(&error) => {
-                if control.is_cancelled() {
-                    return Err(GatewayError::Cancelled);
-                }
-                return Err(GatewayError::Timeout);
-            }
-            Err(_) => {
-                return Err(GatewayError::StreamBroken);
-            }
+            Err(error) => return Err(error),
         }
     }
 }
@@ -2568,6 +2572,63 @@ mod tests {
     }
 
     #[test]
+    fn loopback_allows_slow_post_headers_after_hello() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let (request_text, _) = read_http_request(&mut stream);
+            assert!(request_text.starts_with("GET /api/hello "));
+            write_hello_response(&mut stream);
+            let (request_text, _) = read_http_request(&mut stream);
+            assert!(request_text.starts_with("POST /v1/responses "));
+            thread::sleep(Duration::from_millis(250));
+            let body = b"event: response.output_text.delta\ndata: {\"delta\":\"OK\"}\n\nevent: response.completed\ndata: {}\n\n";
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(body).unwrap();
+            stream.flush().unwrap();
+        });
+        let endpoint = MagpieEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap();
+        let events = stream_protocol(
+            &endpoint,
+            Protocol::OpenAiResponses,
+            "m",
+            &PromptMaterial {
+                text: "hello".into(),
+                ..PromptMaterial::default()
+            },
+            "req",
+            "stream",
+            3,
+            &StreamControl::new(),
+        )
+        .unwrap();
+        server.join().unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(&event.kind, StreamEventKind::Text(text) if text == "OK"))
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    &event.kind,
+                    StreamEventKind::Completed
+                        | StreamEventKind::Cancelled
+                        | StreamEventKind::Failed(_)
+                ))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn loopback_anthropic_partial_json_fragments_emit_complete_tool_once() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -2638,49 +2699,30 @@ event: content_block_stop\ndata: {stop}\n\n\
     }
 
     #[test]
-    fn loopback_stalled_read_maps_would_block_to_timeout() {
+    fn stalled_read_maps_to_timeout_at_short_test_deadline() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let accepted = std::sync::mpsc::channel();
+        let accepted_server = accepted.0;
         thread::spawn(move || {
-            let (mut hello, _) = listener.accept().unwrap();
-            read_request_headers(&mut hello);
-            write_hello_response(&mut hello);
-            let mut stream = hello;
-            read_request_headers(&mut stream);
-            stream
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: response.output_text.delta\ndata: {\"delta\":\"partial",
-                )
-                .unwrap();
-            thread::sleep(Duration::from_millis(250));
+            let (_stream, _) = listener.accept().unwrap();
+            accepted_server.send(()).unwrap();
+            thread::sleep(Duration::from_millis(100));
         });
-        let endpoint = MagpieEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap();
-        let events = stream_protocol(
-            &endpoint,
-            Protocol::OpenAiResponses,
-            "m",
-            &PromptMaterial::default(),
-            "req",
-            "stream",
-            1,
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(10)))
+            .unwrap();
+        accepted.1.recv().unwrap();
+        let mut bytes = [0_u8; 1];
+        let error = read_until_deadline(
+            &mut stream,
+            &mut bytes,
             &StreamControl::new(),
+            Instant::now() + Duration::from_millis(50),
         )
-        .unwrap();
-        assert!(events.iter().any(|event| {
-            matches!(&event.kind, StreamEventKind::Failed(GatewayError::Timeout))
-        }));
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| matches!(
-                    &event.kind,
-                    StreamEventKind::Completed
-                        | StreamEventKind::Cancelled
-                        | StreamEventKind::Failed(_)
-                ))
-                .count(),
-            1
-        );
+        .unwrap_err();
+        assert_eq!(error, GatewayError::Timeout);
     }
 
     #[test]
