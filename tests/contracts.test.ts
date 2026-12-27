@@ -80,3 +80,14 @@ it("forbids codes on completed records even through a variable", () => {
   const invalid: Terminal = extra;
   expect(isTerminal(invalid)).toBe(false);
 });
+
+import { validateSlotSelection, visualCapability } from "../src/ipc/magpie";
+
+it("keeps the two Magpie slots independent and preserves unknown vision", () => {
+  const catalogue = { data: [{ id: "primary", modalities: { input: ["text", "image"] } }, { id: "quick" }] };
+  const settings = { primary: { modelId: "primary", protocol: "open-ai-responses" as const }, translation: { modelId: "quick", protocol: null } };
+  validateSlotSelection(settings, catalogue);
+  expect(visualCapability(catalogue.data[0]!)).toBe("supported");
+  expect(visualCapability(catalogue.data[1]!)).toBe("unknown");
+  expect(() => validateSlotSelection({ ...settings, translation: { modelId: "missing", protocol: null } }, catalogue)).toThrow(TypeError);
+});

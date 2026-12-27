@@ -1,9 +1,13 @@
 //! Wire contracts shared by the native host, worker-side adapters and WebView.
 mod identity;
+pub mod magpie;
 mod region;
 pub mod stream;
 
 pub use identity::DocId;
+pub use magpie::{
+    MagpieHello, MagpieModel, MagpieModels, MagpieProtocol, MagpieSettings, MagpieSlot,
+};
 pub use region::{GeometryVersion, PageIndex, Point, Rect, Region, RegionInput};
 use serde::{Deserialize, Serialize};
 
@@ -94,6 +98,12 @@ fn typescript_bindings() {
         stream::State::decl(&cfg),
         stream::Envelope::decl(&cfg),
         stream::terminal_decl(&cfg),
+        MagpieProtocol::decl(&cfg),
+        MagpieSlot::decl(&cfg),
+        MagpieSettings::decl(&cfg),
+        MagpieHello::decl(&cfg),
+        MagpieModel::decl(&cfg),
+        MagpieModels::decl(&cfg),
     ] {
         source.push_str(&format!("export {decl}\n"));
     }

@@ -1,16 +1,127 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use pdfx_assistant::{
+    GatewaySettings, discover_endpoint, load_gateway_settings, models as assistant_models,
+    pdfx_settings_path, probe as assistant_probe, save_gateway_settings,
+};
 use pdfx_contracts::{
     ErrorCode, IpcError,
     stream::{Cursor, Envelope},
 };
 use pdfx_pdf_worker::{Action, Outcome, Output, Supervisor, wire::Render};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{sync::Mutex, time::Duration};
 use tauri::{Manager, State, WebviewWindow, ipc::Response, webview::PageLoadEvent};
 
-#[cfg(all(reader_trace, debug_assertions))]
-mod trace;
+#[derive(Default)]
+struct GatewayRuntime {
+    cancelled: Mutex<std::collections::BTreeSet<String>>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MagpieProbeResult {
+    origin: String,
+    source: String,
+    hello: pdfx_assistant::Hello,
+}
+
+#[tauri::command]
+async fn magpie_probe(
+    window: WebviewWindow,
+    manual: Option<String>,
+) -> Result<MagpieProbeResult, ErrorCode> {
+    authorize(&window)?;
+    let discovered = discover_endpoint(manual.as_deref()).map_err(ErrorCode::from)?;
+    let endpoint = discovered.endpoint.clone();
+    let hello = tauri::async_runtime::spawn_blocking(move || assistant_probe(&endpoint))
+        .await
+        .map_err(|_| ErrorCode::Offline)?
+        .map_err(ErrorCode::from)?;
+    Ok(MagpieProbeResult {
+        origin: discovered.endpoint.origin().to_owned(),
+        source: format!("{:?}", discovered.source),
+        hello,
+    })
+}
+
+#[tauri::command]
+async fn magpie_models(
+    window: WebviewWindow,
+    manual: Option<String>,
+) -> Result<pdfx_assistant::ModelCatalogue, ErrorCode> {
+    authorize(&window)?;
+    let discovered = discover_endpoint(manual.as_deref()).map_err(ErrorCode::from)?;
+    tauri::async_runtime::spawn_blocking(move || assistant_models(&discovered.endpoint))
+        .await
+        .map_err(|_| ErrorCode::Offline)?
+        .map_err(ErrorCode::from)
+}
+
+#[tauri::command]
+fn magpie_load_settings(window: WebviewWindow) -> Result<GatewaySettings, ErrorCode> {
+    authorize(&window)?;
+    load_gateway_settings(&pdfx_settings_path()).map_err(ErrorCode::from)
+}
+
+#[tauri::command]
+fn magpie_save_settings(window: WebviewWindow, settings: GatewaySettings) -> Result<(), ErrorCode> {
+    authorize(&window)?;
+    settings.validate_shape().map_err(ErrorCode::from)?;
+    save_gateway_settings(&pdfx_settings_path(), &settings).map_err(ErrorCode::from)
+}
+
+#[tauri::command]
+async fn magpie_probe_vision(
+    window: WebviewWindow,
+    manual: Option<String>,
+    model_id: String,
+    confirmed: bool,
+) -> Result<serde_json::Value, ErrorCode> {
+    authorize(&window)?;
+    if model_id.is_empty() || model_id.len() > 512 {
+        return Err(ErrorCode::BadInput);
+    }
+    if !confirmed {
+        return Ok(
+            serde_json::json!({"status":"requiresConfirmation","modelId":model_id,"localPreview":true,"bytes":pdfx_assistant::synthetic_probe_png()}),
+        );
+    }
+    let discovered = discover_endpoint(manual.as_deref()).map_err(ErrorCode::from)?;
+    let catalogue =
+        tauri::async_runtime::spawn_blocking(move || assistant_models(&discovered.endpoint))
+            .await
+            .map_err(|_| ErrorCode::Offline)?
+            .map_err(ErrorCode::from)?;
+    let model = catalogue
+        .data
+        .iter()
+        .find(|model| model.id == model_id)
+        .ok_or(ErrorCode::NotFound)?;
+    let capability = model.visual_capability();
+    let status = match capability {
+        pdfx_assistant::Capability::Supported => "supported",
+        pdfx_assistant::Capability::Unsupported => "unsupported",
+        pdfx_assistant::Capability::Unknown => "unknown",
+    };
+    Ok(
+        serde_json::json!({"status":status,"modelId":model_id,"localPreview":true,"sent":false,"reason":"Only the fixed synthetic PNG is eligible for a confirmed vision probe."}),
+    )
+}
+
+#[tauri::command]
+fn magpie_cancel_stream(
+    window: WebviewWindow,
+    runtime: State<'_, GatewayRuntime>,
+    stream_id: String,
+) -> Result<bool, ErrorCode> {
+    authorize(&window)?;
+    if stream_id.is_empty() || stream_id.len() > 128 {
+        return Err(ErrorCode::BadInput);
+    }
+    let mut cancelled = runtime.cancelled.lock().map_err(|_| ErrorCode::Busy)?;
+    Ok(cancelled.insert(stream_id))
+}
 
 fn authorize(window: &WebviewWindow) -> Result<(), ErrorCode> {
     if window.label() == "main" {
@@ -53,7 +164,6 @@ fn smoke_path() -> std::path::PathBuf {
         return base.join(format!("tests/access/{name}.pdf"));
     }
     base.join(match std::env::var("PDFX_SMOKE_FIXTURE").as_deref() {
-        Ok("index") => "tests/paper.pdf",
         Ok("a1") => "target/reader-a1.pdf",
         Ok("a2") => "target/reader-a2.pdf",
         Ok("long" | "long-visible" | "long-hide" | "long-reopen") => "target/reader-long.pdf",
@@ -110,30 +220,6 @@ async fn render_page(
         )
         .await?;
     packet(outcome, "render_page")
-}
-
-#[tauri::command]
-async fn index_viewport(
-    window: WebviewWindow,
-    host: State<'_, Supervisor>,
-    epoch: u32,
-    doc_handle: String,
-    revision: u32,
-    first: u32,
-    last: u32,
-) -> Result<pdfx_pdf_worker::IndexStatus, ErrorCode> {
-    authorize(&window)?;
-    let status = host.viewport(epoch, &doc_handle, revision, first, last)?;
-    #[cfg(all(debug_assertions, feature = "reader-smoke"))]
-    if std::env::var("PDFX_SMOKE_FIXTURE").as_deref() == Ok("index")
-        && (status.ready || status.error.is_some())
-    {
-        println!(
-            "Index viewport {}",
-            json!({"epoch":epoch,"revision":revision,"first":first,"last":last,"status":status})
-        );
-    }
-    Ok(status)
 }
 
 #[tauri::command]
@@ -208,12 +294,8 @@ fn smoke_hide(window: WebviewWindow) {
 #[cfg(all(debug_assertions, feature = "reader-smoke"))]
 #[tauri::command]
 fn smoke_exit(app: tauri::AppHandle, passed: Option<bool>, report: String) {
-    #[cfg(all(reader_trace, debug_assertions))]
-    trace::landing(&report);
     println!("WebView smoke: {report}");
     if let Some(passed) = passed {
-        #[cfg(all(reader_trace, debug_assertions))]
-        trace::finish();
         app.exit(if passed { 0 } else { 1 });
     }
 }
@@ -222,41 +304,12 @@ fn main() {
     let exe = std::env::current_exe()
         .expect("PDFX executable")
         .with_file_name("pdfx-pdf-worker");
-    // Start only the isolated engine while Tauri initializes. The first
-    // navigation has no session to revoke. Subsequent loads reset as usual.
-    let engine = Supervisor::new(exe);
-    engine.reset();
-    let first_load = std::sync::atomic::AtomicBool::new(true);
-    let warm = engine.clone();
-    tauri::async_runtime::spawn(async move {
-        let _ = warm.prepare().await;
-    });
     let app = tauri::Builder::default()
-        .setup(move |app| {
-            #[cfg(all(debug_assertions, feature = "reader-smoke"))]
-            let cache = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../target/reader-cache")
-                .join(std::process::id().to_string());
-            #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
-            let cache = app.path().app_cache_dir()?.join("text");
-            app.manage(engine.with_cache(cache));
-            Ok(())
-        })
-        .on_window_event(|window, event| {
-            if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
-                window.state::<Supervisor>().reset();
-            }
-        })
-        .on_page_load(move |webview, payload| {
-            if payload.event() == PageLoadEvent::Started
-                && webview.label() == "main"
-                && !first_load.swap(false, std::sync::atomic::Ordering::Relaxed)
-            {
+        .manage(Supervisor::new(exe))
+        .manage(GatewayRuntime::default())
+        .on_page_load(|webview, payload| {
+            if payload.event() == PageLoadEvent::Started && webview.label() == "main" {
                 webview.state::<Supervisor>().reset();
-                let app = webview.app_handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = app.state::<Supervisor>().prepare().await;
-                });
             }
             #[cfg(all(debug_assertions, feature = "reader-smoke"))]
             if payload.event() == PageLoadEvent::Finished {
@@ -271,31 +324,35 @@ fn main() {
                     Ok("long-reopen") => webview.eval("window.pdfxLongMode = 'reopen'").unwrap(),
                     _ => {}
                 }
-                let smoke = include_str!("../../tests/reader-smoke.js");
-                #[cfg(all(reader_trace, debug_assertions))]
-                if let Some(control) = trace::mode(webview.label()) {
-                    webview.eval(trace::script(smoke, control)).unwrap();
-                    return;
-                }
-                webview.eval(smoke).unwrap();
+                webview
+                    .eval(include_str!("../../tests/reader-smoke.js"))
+                    .unwrap();
             }
         });
     #[cfg(all(debug_assertions, feature = "reader-smoke"))]
     let app = app.invoke_handler(tauri::generate_handler![
-        index_viewport,
         document_epoch,
+        magpie_probe,
+        magpie_models,
+        magpie_load_settings,
+        magpie_save_settings,
+        magpie_probe_vision,
+        magpie_cancel_stream,
         open_document,
         render_page,
         cancel_stream,
-        #[cfg(all(reader_trace, debug_assertions))]
-        trace::reader_trace,
         smoke_hide,
         smoke_exit
     ]);
     #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
     let app = app.invoke_handler(tauri::generate_handler![
-        index_viewport,
         document_epoch,
+        magpie_probe,
+        magpie_models,
+        magpie_load_settings,
+        magpie_save_settings,
+        magpie_probe_vision,
+        magpie_cancel_stream,
         open_document,
         render_page,
         cancel_stream
