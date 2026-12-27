@@ -44,4 +44,6 @@ pub struct AgentToolDisclosure {
     pub tool_name: String,
     pub page_indices: Vec<u32>,
     pub regions: Vec<[f64; 4]>,
+    #[serde(default)]
+    pub evidence_ids: Vec<String>,
 }

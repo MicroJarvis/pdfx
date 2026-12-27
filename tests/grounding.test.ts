@@ -1,0 +1,117 @@
+import { describe, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createElement } from "react";
+import golden from "./golden-grounding.json";
+import { CitationStreamParser, groundingTextParts, parseGroundingCitations, type GroundingEvidence } from "../src/ipc/grounding";
+import { MessageText } from "../src/reader/AgentSidebar";
+import { geometryVersion, pageIndex } from "../src/ipc/region";
+
+const evidence: GroundingEvidence = {
+  evidenceId: "p4_b7",
+  anchorId: "anchor-1",
+  docId: "sha256:golden",
+  epoch: 3,
+  pageIndex: pageIndex(3, 10),
+  geometryVersion,
+  bbox: [0.1, 0.2, 0.8, 0.4],
+  text: "Decouple view-dependent appearance from geometry",
+  neighbors: ["decouple view dependent appearance from geometry"],
+};
+
+describe("M1 grounding golden samples", () => {
+  it("declares compact samples for every required page and rotation class", () => {
+    expect(golden.coordinateSpace).toBe("visual-normalized-v1");
+    expect(golden.samples).toHaveLength(4);
+    expect(golden.samples.some(sample => sample.name === "single-column")).toBe(true);
+    expect(golden.samples.some(sample => sample.name === "two-column")).toBe(true);
+    expect(golden.samples.some(sample => sample.name === "cross-page-selection")).toBe(true);
+    expect(golden.samples.some(sample => sample.name === "formula-and-figure-crop")).toBe(true);
+    expect(golden.samples.flatMap(sample => sample.rotations)).toEqual(expect.arrayContaining([0, 90, 180, 270]));
+    for (const sample of golden.samples) {
+      expect(sample.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(sample.targetPage).toBeGreaterThanOrEqual(0);
+      expect(sample.bbox).toHaveLength(4);
+      expect(sample.bbox.every(value => value >= 0 && value <= 1)).toBe(true);
+    }
+  });
+
+  it("parses a citation split at every SSE boundary and records UTF-8 byte spans", () => {
+    const parser = new CitationStreamParser();
+    const answer = "结果：中文 [[cite:p4_b7|\"Decouple view-dependent appearance from geometry\"]]。";
+    for (const chunk of [...answer]) parser.push(chunk);
+    const parsed = parser.finish(new Map([[evidence.evidenceId, evidence]]), evidence.docId, evidence.epoch);
+    expect(parsed.citations).toHaveLength(1);
+    expect(parsed.citations[0]?.state).toBe("valid");
+    expect(parsed.citations[0]?.startByte).toBe(new TextEncoder().encode("结果：中文 ").byteLength);
+    expect(parsed.citations[0]?.endByte).toBe(new TextEncoder().encode("结果：中文 [[cite:p4_b7|\"Decouple view-dependent appearance from geometry\"]]").byteLength);
+  });
+
+  it("rejects forged, undisclosed, stale and ambiguous references without a jump target", () => {
+    const records = new Map([[evidence.evidenceId, evidence]]);
+    const parsed = parseGroundingCitations("[[cite:forged]] [[cite:p4_b7|\"missing\"]]", records, evidence.docId, evidence.epoch);
+    expect(parsed.citations.map(citation => citation.state)).toEqual(["unverified", "unverified"]);
+    const stale = parseGroundingCitations("[[cite:p4_b7]]", records, "sha256:other", evidence.epoch);
+    expect(stale.citations[0]?.state).toBe("unverified");
+    const ambiguous = { ...evidence, text: "same same", neighbors: [] };
+    const result = parseGroundingCitations("[[cite:p4_b7|\"same\"]]", new Map([["p4_b7", ambiguous]]), evidence.docId, evidence.epoch);
+    expect(result.citations[0]?.state).toBe("ambiguous");
+  });
+
+  it("resolves each ID in a multi-ID marker independently", () => {
+    const parsed = parseGroundingCitations("[[cite:p4_b7,forged]]", new Map([[evidence.evidenceId, evidence]]), evidence.docId, evidence.epoch);
+    expect(parsed.citations.map(citation => citation.state)).toEqual(["valid", "unverified"]);
+  });
+
+  it("keeps fenced citations as ordinary text and renders unverified citations grey", () => {
+    const parsed = parseGroundingCitations("```md\n[[cite:p4_b7]]\n``` [[cite:forged]]", new Map([[evidence.evidenceId, evidence]]), evidence.docId, evidence.epoch);
+    expect(parsed.citations).toHaveLength(1);
+    expect(parsed.citations[0]?.state).toBe("unverified");
+    const parts = groundingTextParts(parsed.renderedText, parsed.citations);
+    expect(parts.some(part => part.kind === "citation" && part.citation.state === "unverified")).toBe(true);
+  });
+
+  it("skips single and multi-backtick inline code while preserving adjacent citations", () => {
+    const text = "`[[cite:p4_b7]]` [[cite:p4_b7]] ``nested ` [[cite:p4_b7]]`` and [[cite:p4_b7]]";
+    const parsed = parseGroundingCitations(text, new Map([[evidence.evidenceId, evidence]]), evidence.docId, evidence.epoch);
+    expect(parsed.citations).toHaveLength(2);
+    expect(parsed.citations.every(citation => citation.state === "valid")).toBe(true);
+  });
+
+  it("renders only valid citations as actionable buttons", () => {
+    const message = {
+      id: "answer-1",
+      role: "assistant" as const,
+      text: "[[cite:p4_b7]] [[cite:forged]]",
+      createdAt: 1,
+      citations: [
+        parseGroundingCitations("[[cite:p4_b7]] [[cite:forged]]", new Map([[evidence.evidenceId, evidence]]), evidence.docId, evidence.epoch).citations[0]!,
+        parseGroundingCitations("[[cite:p4_b7]] [[cite:forged]]", new Map([[evidence.evidenceId, evidence]]), evidence.docId, evidence.epoch).citations[1]!,
+      ],
+    };
+    const markup = renderToStaticMarkup(createElement(MessageText, { message, onCitation: () => {} }));
+    expect((markup.match(/<button/g) ?? []).length).toBe(1);
+    expect(markup).toContain("grounding-citation unverified");
+    expect(markup).toContain("未核实 forged");
+  });
+
+  it("parses and renders production text, crop, and entity evidence IDs", () => {
+    const textId = "text_123e4567-e89b-12d3-a456-426614174000_12";
+    const cropId = "crop_123e4567-e89b-12d3-a456-426614174000";
+    const records = new Map<string, GroundingEvidence>([
+      [textId, { ...evidence, evidenceId: textId, anchorId: textId }],
+      [cropId, { ...evidence, evidenceId: cropId, anchorId: cropId, text: "" }],
+      ["figure-1", { ...evidence, evidenceId: "figure-1", anchorId: "figure-1", text: "figure" }],
+    ]);
+    const text = "[[cite:" + textId + "]] [[cite:" + cropId + "]] [[cite:figure-1]]";
+    const parsed = parseGroundingCitations(text, records, evidence.docId, evidence.epoch);
+    expect(parsed.citations.map(citation => citation.state)).toEqual(["valid", "valid", "valid"]);
+    const markup = renderToStaticMarkup(createElement(MessageText, {
+      message: { id: "answer-production", role: "assistant", text, createdAt: 1, citations: parsed.citations },
+      onCitation: () => {},
+    }));
+    expect((markup.match(/<button/g) ?? []).length).toBe(3);
+    expect(markup).toContain(textId);
+    expect(markup).toContain(cropId);
+    expect(markup).toContain("figure-1");
+  });
+});

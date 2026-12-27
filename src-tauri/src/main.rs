@@ -21,7 +21,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -32,6 +32,9 @@ use tauri::{
     webview::PageLoadEvent,
 };
 
+mod grounding;
+use grounding::{GroundingEvidence, GroundingSnapshot, valid_evidence_id};
+
 #[cfg(all(reader_trace, debug_assertions))]
 mod trace;
 
@@ -40,8 +43,9 @@ struct GatewayRuntime {
     cancelled: Mutex<std::collections::BTreeSet<String>>,
     controls: Mutex<std::collections::BTreeMap<String, StreamControl>>,
     agent_sessions: Mutex<BTreeMap<String, AgentSession>>,
-    evidence_registry: Mutex<EvidenceRegistry>,
+    evidence_registry: Arc<Mutex<EvidenceRegistry>>,
     vision_probes: Mutex<BTreeMap<(String, String, String), AssistantCapability>>,
+    grounding_backlinks: Mutex<BTreeMap<(String, u32), BTreeSet<String>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +64,7 @@ struct EvidenceRecord {
     bbox: [f64; 4],
     kind: EvidenceKind,
     turn_id: Option<String>,
+    neighbors: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -74,8 +79,11 @@ impl EvidenceRegistry {
         doc_id: &str,
         epoch: u32,
         selection: &pdfx_contracts::TextSelection,
-    ) {
+    ) -> Result<(), ErrorCode> {
         for evidence in &selection.evidence {
+            if !valid_evidence_id(&evidence.anchor_id) {
+                return Err(ErrorCode::ProtocolError);
+            }
             self.records.insert(
                 evidence.anchor_id.clone(),
                 EvidenceRecord {
@@ -90,9 +98,11 @@ impl EvidenceRegistry {
                         text: evidence.text.clone(),
                     },
                     turn_id: None,
+                    neighbors: Vec::new(),
                 },
             );
         }
+        Ok(())
     }
 
     fn register_crop(
@@ -103,9 +113,13 @@ impl EvidenceRegistry {
         request_id: &str,
         crop: &pdfx_pdf_worker::wire::Crop,
         png: &[u8],
-    ) {
+    ) -> Result<(), ErrorCode> {
+        let evidence_id = format!("crop_{request_id}");
+        if !valid_evidence_id(&evidence_id) {
+            return Err(ErrorCode::ProtocolError);
+        }
         self.records.insert(
-            format!("crop_{request_id}"),
+            evidence_id,
             EvidenceRecord {
                 doc_handle: doc_handle.to_owned(),
                 doc_id: doc_id.to_owned(),
@@ -117,8 +131,43 @@ impl EvidenceRegistry {
                     digest: pdfx_pdf_worker::sha256(png),
                 },
                 turn_id: None,
+                neighbors: Vec::new(),
             },
         );
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_tool(
+        &mut self,
+        evidence_id: &str,
+        doc_handle: &str,
+        doc_id: &str,
+        epoch: u32,
+        page_index: u32,
+        bbox: [f64; 4],
+        kind: EvidenceKind,
+        turn_id: &str,
+        neighbors: Vec<String>,
+    ) -> Result<(), ErrorCode> {
+        if !valid_evidence_id(evidence_id) {
+            return Err(ErrorCode::ToolInvalid);
+        }
+        self.records.insert(
+            evidence_id.to_owned(),
+            EvidenceRecord {
+                doc_handle: doc_handle.to_owned(),
+                doc_id: doc_id.to_owned(),
+                epoch,
+                page_index,
+                geometry_version: GeometryVersion::VisualNormalizedV1,
+                bbox,
+                kind,
+                turn_id: Some(turn_id.to_owned()),
+                neighbors,
+            },
+        );
+        Ok(())
     }
 
     fn bind_pill(
@@ -167,6 +216,28 @@ impl EvidenceRegistry {
         }
         record.turn_id = Some(turn_id.to_owned());
         Ok(record.clone())
+    }
+
+    fn grounding_evidence(&self, evidence_id: &str) -> Option<GroundingEvidence> {
+        let record = self.records.get(evidence_id)?;
+        Some(GroundingEvidence {
+            evidence_id: evidence_id.to_owned(),
+            anchor_id: evidence_id.to_owned(),
+            doc_id: record.doc_id.clone(),
+            epoch: record.epoch,
+            page_index: record.page_index,
+            geometry_version: record.geometry_version,
+            bbox: record.bbox,
+            text: match &record.kind {
+                EvidenceKind::Text { text, .. } => text.clone(),
+                EvidenceKind::Image { .. } => String::new(),
+            },
+            kind: match record.kind {
+                EvidenceKind::Text { .. } => grounding::EvidenceKind::Text,
+                EvidenceKind::Image { .. } => grounding::EvidenceKind::Image,
+            },
+            neighbors: record.neighbors.clone(),
+        })
     }
 }
 
@@ -233,6 +304,7 @@ struct AgentStreamInput {
     request_id: String,
     stream_id: String,
     epoch: u32,
+    message_id: String,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -473,6 +545,7 @@ type AgentPromptParts = (
     Vec<Vec<u8>>,
     BTreeSet<u32>,
     BTreeMap<String, (u32, [f64; 4])>,
+    BTreeMap<String, GroundingEvidence>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -493,8 +566,9 @@ fn validate_agent_pills(
     let mut images = Vec::new();
     let mut pages = BTreeSet::from([current_page]);
     let mut regions = BTreeMap::new();
+    let mut grounding = BTreeMap::new();
     for pill in pills {
-        if !valid_agent_id(&pill.id) || pill.label.is_empty() || pill.label.len() > 256 {
+        if !valid_evidence_id(&pill.id) || pill.label.is_empty() || pill.label.len() > 256 {
             return Err(ErrorCode::Denied);
         }
         if pill.doc_id.as_str() != doc.doc_id.as_str() {
@@ -519,6 +593,13 @@ fn validate_agent_pills(
         }
         pages.insert(record.page_index);
         regions.insert(pill.id.clone(), (record.page_index, record.bbox));
+        if let Some(evidence) = registry
+            .lock()
+            .map_err(|_| ErrorCode::Busy)?
+            .grounding_evidence(&pill.id)
+        {
+            grounding.insert(pill.id.clone(), evidence);
+        }
         match record.kind {
             EvidenceKind::Text { text, .. } => {
                 if text.is_empty() || text.len() > 64 * 1024 {
@@ -556,7 +637,7 @@ fn validate_agent_pills(
             }
         }
     }
-    Ok((prompt, images, pages, regions))
+    Ok((prompt, images, pages, regions, grounding))
 }
 
 fn format_bbox(bbox: [f64; 4]) -> String {
@@ -612,6 +693,7 @@ async fn agent_stream(
     if !valid_agent_id(&input.request_id)
         || !valid_agent_id(&input.stream_id)
         || !valid_agent_id(&input.session_id)
+        || !valid_agent_id(&input.message_id)
         || input.question.len() > 32 * 1024
         || input.model_id.is_empty()
         || input.model_id.len() > 512
@@ -650,12 +732,12 @@ async fn agent_stream(
             .copied()
             .unwrap_or(AssistantCapability::Unknown),
     };
-    let turn_id = format!("turn-{}", input.request_id);
-    let (pill_text, images, _, regions) = validate_agent_pills(
+    let turn_id = input.message_id.clone();
+    let (pill_text, images, _, regions, grounding_evidence) = validate_agent_pills(
         &input.context_pills,
         &document,
         input.current_page,
-        &runtime.evidence_registry,
+        runtime.evidence_registry.as_ref(),
         &input.doc_handle,
         input.epoch,
         &turn_id,
@@ -726,12 +808,14 @@ async fn agent_stream(
         control.cancel();
     }
     let host = host.inner().clone();
+    let evidence_registry = Arc::clone(&runtime.evidence_registry);
     let request_id = input.request_id.clone();
     let stream_id = input.stream_id.clone();
     let epoch = input.epoch;
     let model_id = input.model_id.clone();
     let protocol = input.protocol;
     let max_tool_steps = input.max_tool_steps.unwrap_or(6);
+    let message_id = input.message_id.clone();
     let handle = tokio::runtime::Handle::current();
     let result = tauri::async_runtime::spawn_blocking(move || {
         run_agent_loop(
@@ -747,11 +831,48 @@ async fn agent_stream(
             &host,
             &handle,
             &session_state,
+            &message_id,
+            grounding_evidence,
+            Some(evidence_registry.as_ref()),
             Some(on_event),
         )
     })
     .await
     .map_err(|_| ErrorCode::Offline)?;
+    if let Ok(events) = &result {
+        let turn_id = events
+            .iter()
+            .find(|event| event["type"] == "accepted")
+            .and_then(|event| event.pointer("/data/turnId"))
+            .and_then(Value::as_str)
+            .unwrap_or(&input.message_id)
+            .to_owned();
+        let mut backlinks = runtime
+            .grounding_backlinks
+            .lock()
+            .map_err(|_| ErrorCode::Busy)?;
+        for event in events.iter().filter(|event| event["type"] == "grounding") {
+            let Some(citations) = event.pointer("/data/citations").and_then(Value::as_array) else {
+                continue;
+            };
+            for citation in citations {
+                if citation["state"] != "valid" {
+                    continue;
+                }
+                let Some(page) = citation
+                    .pointer("/snapshot/pageIndex")
+                    .and_then(Value::as_u64)
+                    .and_then(|page| u32::try_from(page).ok())
+                else {
+                    continue;
+                };
+                backlinks
+                    .entry((document.doc_id.as_str().to_owned(), page))
+                    .or_default()
+                    .insert(turn_id.clone());
+            }
+        }
+    }
     runtime
         .controls
         .lock()
@@ -866,12 +987,27 @@ fn disclosure(
     pages: Vec<u32>,
     regions: Vec<[f64; 4]>,
 ) -> AgentToolDisclosure {
+    let evidence_ids = page_evidence_ids(&pages);
+    disclosure_with_evidence(call, pages, regions, evidence_ids)
+}
+
+fn disclosure_with_evidence(
+    call: &pdfx_assistant::ToolCall,
+    pages: Vec<u32>,
+    regions: Vec<[f64; 4]>,
+    evidence_ids: Vec<String>,
+) -> AgentToolDisclosure {
     AgentToolDisclosure {
         call_id: call.id.clone(),
         tool_name: call.name.clone(),
         page_indices: pages,
         regions,
+        evidence_ids,
     }
+}
+
+fn page_evidence_ids(pages: &[u32]) -> Vec<String> {
+    pages.iter().map(|page| format!("p{page}_b0")).collect()
 }
 
 fn all_session_pages(session: &AgentSession) -> Vec<u32> {
@@ -955,7 +1091,12 @@ fn plan_agent_tool(
             authorized_page(session, region.page)?;
             authorized_region(session, entity_id, region.page, region.rect)?;
             pdfx_contracts::Rect::try_from(region.rect).map_err(|_| ErrorCode::GeometryUnsafe)?;
-            Ok(disclosure(call, vec![region.page], vec![region.rect]))
+            Ok(disclosure_with_evidence(
+                call,
+                vec![region.page],
+                vec![region.rect],
+                vec![entity_id.to_owned()],
+            ))
         }
         "resolve_citation" => {
             let args: CitationToolArgs = parse_tool_args(call)?;
@@ -1183,7 +1324,12 @@ fn execute_agent_tool(
                     output: output.to_string(),
                     image_png: Some(png),
                 },
-                disclosure(call, vec![region.page], vec![region.rect]),
+                disclosure_with_evidence(
+                    call,
+                    vec![region.page],
+                    vec![region.rect],
+                    vec![entity_id.to_owned()],
+                ),
             ))
         }
         "resolve_citation" => {
@@ -1225,6 +1371,143 @@ fn execute_agent_tool(
     }
 }
 
+fn register_tool_grounding(
+    evidence: &mut BTreeMap<String, GroundingEvidence>,
+    disclosure: &AgentToolDisclosure,
+    result: &pdfx_assistant::ToolResult,
+    session: &AgentSession,
+    registry: Option<&Mutex<EvidenceRegistry>>,
+    turn_id: &str,
+) -> Result<(), ErrorCode> {
+    let parsed = serde_json::from_str::<Value>(&result.output).ok();
+    for (index, evidence_id) in disclosure.evidence_ids.iter().enumerate() {
+        let page = disclosure
+            .page_indices
+            .get(index)
+            .copied()
+            .or_else(|| disclosure.page_indices.first().copied())
+            .unwrap_or(session.current_page);
+        let (text, neighbors) = if result.image_png.is_some() {
+            (String::new(), Vec::new())
+        } else {
+            tool_text_and_neighbors(parsed.as_ref(), page, &result.output)
+        };
+        let bbox = disclosure
+            .regions
+            .get(index)
+            .copied()
+            .or_else(|| disclosure.regions.first().copied())
+            .unwrap_or([0., 0., 1., 1.]);
+        let (kind, anchor_id) = if let Some(image) = result.image_png.as_ref() {
+            (
+                EvidenceKind::Image {
+                    digest: pdfx_pdf_worker::sha256(image),
+                },
+                evidence_id.clone(),
+            )
+        } else {
+            (
+                EvidenceKind::Text {
+                    digest: pdfx_pdf_worker::sha256(text.as_bytes()),
+                    text: text.clone(),
+                },
+                evidence_id.clone(),
+            )
+        };
+        if let Some(registry) = registry {
+            registry
+                .lock()
+                .map_err(|_| ErrorCode::Busy)?
+                .register_tool(
+                    evidence_id,
+                    &session.doc_handle,
+                    &session.doc_id,
+                    session.epoch,
+                    page,
+                    bbox,
+                    kind.clone(),
+                    turn_id,
+                    neighbors.clone(),
+                )?;
+        }
+        let grounding_kind = match kind {
+            EvidenceKind::Image { .. } => grounding::EvidenceKind::Image,
+            _ if disclosure.regions.is_empty() => grounding::EvidenceKind::Block,
+            _ => grounding::EvidenceKind::Region,
+        };
+        evidence.insert(
+            evidence_id.clone(),
+            GroundingEvidence {
+                evidence_id: evidence_id.clone(),
+                anchor_id,
+                doc_id: session.doc_id.clone(),
+                epoch: session.epoch,
+                page_index: page,
+                geometry_version: GeometryVersion::VisualNormalizedV1,
+                bbox,
+                text,
+                kind: grounding_kind,
+                neighbors,
+            },
+        );
+    }
+    Ok(())
+}
+
+fn tool_text_and_neighbors(
+    parsed: Option<&Value>,
+    page: u32,
+    fallback: &str,
+) -> (String, Vec<String>) {
+    let mut texts = Vec::new();
+    if let Some(value) = parsed {
+        if let Some(pages) = value.get("pages").and_then(Value::as_array)
+            && let Some(page_value) = pages
+                .iter()
+                .find(|item| item.get("pageIndex").and_then(Value::as_u64) == Some(u64::from(page)))
+        {
+            append_block_texts(&mut texts, Some(page_value));
+        }
+        if texts.is_empty()
+            && value.get("pageIndex").and_then(Value::as_u64) == Some(u64::from(page))
+        {
+            append_block_texts(&mut texts, Some(value));
+            if let Some(content) = value.get("content") {
+                append_block_texts(&mut texts, Some(content));
+            }
+        }
+        if texts.is_empty()
+            && let Some(hits) = value.get("hits").and_then(Value::as_array)
+        {
+            for hit in hits.iter().filter(|item| {
+                item.get("pageIndex").and_then(Value::as_u64) == Some(u64::from(page))
+            }) {
+                if let Some(snippet) = hit.get("snippet").and_then(Value::as_str) {
+                    texts.push(snippet.to_owned());
+                }
+            }
+        }
+    }
+    if texts.is_empty() {
+        texts.push(bounded_text(fallback, 8 * 1024));
+    }
+    let text = texts.first().cloned().unwrap_or_default();
+    (text, texts.into_iter().skip(1).collect())
+}
+
+fn append_block_texts(target: &mut Vec<String>, value: Option<&Value>) {
+    if let Some(blocks) = value
+        .and_then(|value| value.get("blocks"))
+        .and_then(Value::as_array)
+    {
+        for block in blocks {
+            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                target.push(text.to_owned());
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_agent_loop(
     endpoint: &pdfx_assistant::MagpieEndpoint,
@@ -1239,11 +1522,13 @@ fn run_agent_loop(
     host: &Supervisor,
     handle: &tokio::runtime::Handle,
     session: &AgentSession,
+    turn_id: &str,
+    mut grounding_evidence: BTreeMap<String, GroundingEvidence>,
+    evidence_registry: Option<&Mutex<EvidenceRegistry>>,
     channel: Option<Channel<Value>>,
 ) -> Result<Vec<Value>, ErrorCode> {
     let mut sink = AgentEventSink::new(channel);
     let mut seq = 0;
-    let turn_id = format!("turn-{request_id}");
     push_agent_event(
         &mut sink,
         request_id,
@@ -1260,6 +1545,7 @@ fn run_agent_loop(
         }),
     );
     let mut history = Vec::<pdfx_assistant::ConversationMessage>::new();
+    let mut citation_stream = grounding::CitationStream::default();
     let mut executed = BTreeMap::<
         String,
         (
@@ -1284,15 +1570,28 @@ fn run_agent_loop(
             return Ok(sink.events);
         }
         let mut emit_model_event = |event: &pdfx_assistant::StreamEvent| match &event.kind {
-            pdfx_assistant::StreamEventKind::Text(text) => push_agent_event(
-                &mut sink,
-                request_id,
-                stream_id,
-                epoch,
-                &mut seq,
-                "delta",
-                json!({"text":text}),
-            ),
+            pdfx_assistant::StreamEventKind::Text(text) => {
+                push_agent_event(
+                    &mut sink,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    "delta",
+                    json!({"text":text}),
+                );
+                citation_stream.push(text);
+                let parsed = citation_stream.finish(&grounding_evidence, &session.doc_id, epoch);
+                push_agent_event(
+                    &mut sink,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    "grounding",
+                    json!({"citations": parsed.citations}),
+                );
+            }
             pdfx_assistant::StreamEventKind::Image(bytes) => push_agent_event(
                 &mut sink,
                 request_id,
@@ -1380,6 +1679,16 @@ fn run_agent_loop(
         }
         if calls.is_empty() {
             if completed {
+                let parsed = citation_stream.finish(&grounding_evidence, &session.doc_id, epoch);
+                push_agent_event(
+                    &mut sink,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    "grounding",
+                    json!({"citations": parsed.citations}),
+                );
                 push_agent_terminal(
                     &mut sink,
                     request_id,
@@ -1530,6 +1839,28 @@ fn run_agent_loop(
                 );
                 (result, planned_disclosure.clone())
             };
+            if register_tool_grounding(
+                &mut grounding_evidence,
+                &result.1,
+                &result.0,
+                session,
+                evidence_registry,
+                turn_id,
+            )
+            .is_err()
+            {
+                push_agent_terminal(
+                    &mut sink,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    "failed",
+                    Some(ErrorCode::Busy),
+                    true,
+                );
+                return Ok(sink.events);
+            }
             push_agent_event(
                 &mut sink,
                 request_id,
@@ -1648,7 +1979,9 @@ mod agent_tests {
                 text: "trusted text".into(),
             }],
         };
-        registry.register_selection("doc-1", &doc_id, 4, &selection);
+        registry
+            .register_selection("doc-1", &doc_id, 4, &selection)
+            .unwrap();
         let pill = AgentContextPill {
             id: "anchor-1".into(),
             label: "selection".into(),
@@ -1697,6 +2030,179 @@ mod agent_tests {
             registry.bind_pill(&pill, "other-doc", &doc_id, 4, "turn-1"),
             Err(ErrorCode::ToolDenied)
         ));
+    }
+
+    #[test]
+    fn production_evidence_ids_round_trip_through_native_registry() {
+        let session = session();
+        let text_id = "text_123e4567-e89b-12d3-a456-426614174000_12";
+        let crop_id = "crop_123e4567-e89b-12d3-a456-426614174000";
+        let selection = pdfx_contracts::TextSelection {
+            group_id: "123e4567-e89b-12d3-a456-426614174000".into(),
+            evidence: vec![pdfx_contracts::TextEvidence {
+                ordinal: 12,
+                anchor_id: text_id.into(),
+                page_index: pdfx_contracts::PageIndex::new(0, 3).unwrap(),
+                geometry_version: GeometryVersion::VisualNormalizedV1,
+                bbox: pdfx_contracts::Rect::try_from([0.1, 0.2, 0.7, 0.8]).unwrap(),
+                quads: Vec::new(),
+                text: "trusted selected text".into(),
+            }],
+        };
+        let mut registry = EvidenceRegistry::default();
+        registry
+            .register_selection(
+                &session.doc_handle,
+                &session.doc_id,
+                session.epoch,
+                &selection,
+            )
+            .unwrap();
+
+        let crop = pdfx_pdf_worker::wire::Crop {
+            page_index: 1,
+            pixel_rect: [0, 0, 10, 10],
+            bbox: [0.2, 0.2, 0.6, 0.6],
+            width: 10,
+            height: 10,
+            byte_length: 3,
+        };
+        registry
+            .register_crop(
+                &session.doc_handle,
+                &session.doc_id,
+                session.epoch,
+                "123e4567-e89b-12d3-a456-426614174000",
+                &crop,
+                &[1, 2, 3],
+            )
+            .unwrap();
+        assert_eq!(
+            format!("crop_{}", "123e4567-e89b-12d3-a456-426614174000"),
+            crop_id
+        );
+
+        let disclosure = AgentToolDisclosure {
+            call_id: "call-1".into(),
+            tool_name: "render_region_image".into(),
+            page_indices: vec![2],
+            regions: vec![[0.3, 0.3, 0.7, 0.7]],
+            evidence_ids: vec!["figure-1".into()],
+        };
+        let result = pdfx_assistant::ToolResult {
+            call_id: "call-1".into(),
+            output: json!({"pageIndex":2,"bbox":[0.3,0.3,0.7,0.7]}).to_string(),
+            image_png: Some(vec![1, 2, 3]),
+        };
+        let native = Mutex::new(registry);
+        let mut local = BTreeMap::new();
+        register_tool_grounding(
+            &mut local,
+            &disclosure,
+            &result,
+            &session,
+            Some(&native),
+            "message-1",
+        )
+        .unwrap();
+
+        let stored = native.lock().unwrap();
+        for id in [text_id, crop_id, "figure-1"] {
+            let resolved = resolve_registered_anchor(
+                &stored,
+                &session.doc_handle,
+                &session.doc_id,
+                session.epoch,
+                id,
+            )
+            .unwrap();
+            assert_eq!(resolved["state"], "valid");
+            assert_eq!(resolved["snapshot"]["anchorId"], id);
+        }
+        assert!(matches!(
+            local["figure-1"].kind,
+            grounding::EvidenceKind::Image
+        ));
+    }
+
+    #[test]
+    fn tool_evidence_is_registered_with_neighbors_for_native_resolution() {
+        let session = session();
+        let disclosure = AgentToolDisclosure {
+            call_id: "call-1".into(),
+            tool_name: "read_section".into(),
+            page_indices: vec![1],
+            regions: Vec::new(),
+            evidence_ids: vec!["p1_b0".into()],
+        };
+        let result = pdfx_assistant::ToolResult {
+            call_id: "call-1".into(),
+            output: json!({
+                "pageIndex": 1,
+                "blocks": [
+                    {"text": "trusted block"},
+                    {"text": "adjacent block"}
+                ]
+            })
+            .to_string(),
+            image_png: None,
+        };
+        let mut local = BTreeMap::new();
+        let native = Mutex::new(EvidenceRegistry::default());
+        register_tool_grounding(
+            &mut local,
+            &disclosure,
+            &result,
+            &session,
+            Some(&native),
+            "message-1",
+        )
+        .unwrap();
+        let stored = native.lock().unwrap();
+        let evidence = stored.grounding_evidence("p1_b0").unwrap();
+        assert_eq!(evidence.doc_id, session.doc_id);
+        assert_eq!(evidence.epoch, session.epoch);
+        assert_eq!(evidence.page_index, 1);
+        assert_eq!(evidence.text, "trusted block");
+        assert_eq!(evidence.neighbors, vec!["adjacent block"]);
+        assert_eq!(local["p1_b0"].neighbors, vec!["adjacent block"]);
+        assert_eq!(
+            stored.records["p1_b0"].turn_id.as_deref(),
+            Some("message-1")
+        );
+        let resolved = resolve_registered_anchor(
+            &stored,
+            &session.doc_handle,
+            &session.doc_id,
+            session.epoch,
+            "p1_b0",
+        )
+        .unwrap();
+        assert_eq!(resolved["state"], "valid");
+        assert_eq!(resolved["snapshot"]["pageIndex"], 1);
+        assert_eq!(resolved["snapshot"]["anchorId"], "p1_b0");
+        assert_eq!(
+            resolve_registered_anchor(
+                &stored,
+                "other-handle",
+                &session.doc_id,
+                session.epoch,
+                "p1_b0",
+            )
+            .unwrap()["state"],
+            "stale"
+        );
+        assert_eq!(
+            resolve_registered_anchor(
+                &stored,
+                &session.doc_handle,
+                &session.doc_id,
+                session.epoch + 1,
+                "p1_b0",
+            )
+            .unwrap()["state"],
+            "stale"
+        );
     }
 
     #[test]
@@ -1918,10 +2424,18 @@ mod agent_tests {
             &host,
             runtime.handle(),
             &session(),
+            "message-1",
+            BTreeMap::new(),
+            None,
             None,
         )
         .unwrap();
         server.join().unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|event| event["type"] == "accepted" && event["data"]["turnId"] == "message-1")
+        );
         assert!(events.iter().any(|event| {
             event["type"] == "tool_pending"
                 && event["data"]["disclosure"]["pageIndices"] == json!([0, 1, 2])
@@ -2413,6 +2927,88 @@ fn cancel_stream(
     Ok(host.cancel(&key))
 }
 
+#[tauri::command]
+fn resolve_anchor(
+    window: WebviewWindow,
+    host: State<'_, Supervisor>,
+    runtime: State<'_, GatewayRuntime>,
+    key: Envelope,
+    doc_handle: String,
+    anchor_id: String,
+) -> Result<Value, ErrorCode> {
+    authorize(&window)?;
+    if !valid_evidence_id(&anchor_id) {
+        return Err(ErrorCode::BadInput);
+    }
+    let document = host.current_document(key.epoch, &doc_handle)?;
+    let registry = runtime
+        .evidence_registry
+        .lock()
+        .map_err(|_| ErrorCode::Busy)?;
+    resolve_registered_anchor(
+        &registry,
+        &doc_handle,
+        document.doc_id.as_str(),
+        key.epoch,
+        &anchor_id,
+    )
+}
+
+fn resolve_registered_anchor(
+    registry: &EvidenceRegistry,
+    doc_handle: &str,
+    doc_id: &str,
+    epoch: u32,
+    anchor_id: &str,
+) -> Result<Value, ErrorCode> {
+    if !valid_evidence_id(anchor_id) {
+        return Err(ErrorCode::BadInput);
+    }
+    let stored = registry.records.get(anchor_id).ok_or(ErrorCode::NotFound)?;
+    if stored.doc_handle != doc_handle {
+        return Ok(json!({"state":"stale","reason":"anchor belongs to another document handle"}));
+    }
+    let record = registry
+        .grounding_evidence(anchor_id)
+        .ok_or(ErrorCode::NotFound)?;
+    if record.doc_id != doc_id || record.epoch != epoch {
+        return Ok(json!({"state":"stale","reason":"anchor belongs to another document or epoch"}));
+    }
+    let snapshot = GroundingSnapshot {
+        anchor_id: record.anchor_id,
+        doc_id: record.doc_id,
+        epoch: record.epoch,
+        page_index: record.page_index,
+        geometry_version: record.geometry_version,
+        bbox: record.bbox,
+        parser_version: "grounding-v1".into(),
+        text_fingerprint: pdfx_pdf_worker::sha256(record.text.as_bytes()),
+        quote: None,
+    };
+    Ok(json!({"state":"valid","snapshot":snapshot}))
+}
+
+#[tauri::command]
+fn list_backlinks(
+    window: WebviewWindow,
+    host: State<'_, Supervisor>,
+    runtime: State<'_, GatewayRuntime>,
+    key: Envelope,
+    doc_handle: String,
+    page_index: u32,
+) -> Result<Vec<String>, ErrorCode> {
+    authorize(&window)?;
+    let document = host.current_document(key.epoch, &doc_handle)?;
+    pdfx_contracts::PageIndex::new(page_index, document.page_count as u32)?;
+    Ok(runtime
+        .grounding_backlinks
+        .lock()
+        .map_err(|_| ErrorCode::Busy)?
+        .get(&(document.doc_id.as_str().to_owned(), page_index))
+        .map(|turns| turns.iter().cloned().collect())
+        .unwrap_or_default())
+}
+
 // One binary response binds the terminal and the optional RGBA tile atomically.
 // No global events or separate, re-usable binary identifiers.
 fn packet(outcome: Outcome, phase: &str, initial_page: Option<u32>) -> Result<Response, ErrorCode> {
@@ -2493,7 +3089,7 @@ fn register_evidence(
             document.doc_id.as_str(),
             outcome.envelope.epoch,
             selection,
-        ),
+        )?,
         Ok(Output::Cropped(crop, png)) => registry.register_crop(
             doc_handle,
             document.doc_id.as_str(),
@@ -2501,7 +3097,7 @@ fn register_evidence(
             &outcome.envelope.request_id,
             crop,
             png,
-        ),
+        )?,
         _ => {}
     }
     Ok(())
@@ -2620,6 +3216,8 @@ fn main() {
         crop_region,
         select_text,
         cancel_stream,
+        resolve_anchor,
+        list_backlinks,
         smoke_hide,
         smoke_exit
     ]);
@@ -2643,7 +3241,9 @@ fn main() {
         render_page,
         crop_region,
         select_text,
-        cancel_stream
+        cancel_stream,
+        resolve_anchor,
+        list_backlinks
     ]);
     let context = tauri::generate_context!();
     #[cfg(all(debug_assertions, feature = "reader-smoke"))]

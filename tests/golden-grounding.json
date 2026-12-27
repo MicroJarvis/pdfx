@@ -1,0 +1,10 @@
+{
+  "coordinateSpace": "visual-normalized-v1",
+  "parserVersion": "grounding-v1",
+  "samples": [
+    { "name": "single-column", "file": "tests/abstract.pdf", "sha256": "501648f6ee490dc303b2a616624df59d496b53a244d3f16a897f86336f43d4e9", "rotations": [0], "targetPage": 0, "bbox": [0.1, 0.1, 0.8, 0.4] },
+    { "name": "two-column", "file": "tests/annual.pdf", "sha256": "39ec7f657321c642e3e295f2f2fef1aba7f2c7bfd9c11e3f62291a6e6f300c4a", "rotations": [0, 90, 180, 270], "targetPage": 0, "bbox": [0.1, 0.1, 0.8, 0.4] },
+    { "name": "cross-page-selection", "file": "tests/compact.pdf", "sha256": "672d70ee8cadd57040f7b6c2ab11b6e66ae32d9c4e7aab56266aaaa736436b08", "rotations": [0, 90, 180, 270], "targetPage": 0, "bbox": [0.1, 0.1, 0.8, 0.4] },
+    { "name": "formula-and-figure-crop", "file": "tests/rotations.pdf", "sha256": "426377988a1ac61fb58b5e0b323b22216f5853e0ccee2c9d6988a891fe286a2a", "rotations": [0, 90, 180, 270], "targetPage": 0, "bbox": [0.1, 0.1, 0.8, 0.4] }
+  ]
+}
