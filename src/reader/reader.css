@@ -336,7 +336,7 @@ aside {
 .agent-compose > div { display: flex; align-items: center; justify-content: space-between; margin-top: 7px; color: #81928c; font-size: 11px; }
 .agent-compose button { background: #155949; color: white; padding: 6px 12px; }
 .agent-compose button:hover { background: #0d4136; color: white; }
-@media (max-width: 760px) {
+@media (max-width: 900px) {
   .paper-library { flex-basis: min(220px, 34vw); }
   .paper-library.collapsed { flex-basis: 44px; }
   .viewer-workspace { display: grid; grid-template-rows: minmax(0, 1fr) minmax(220px, 45vh); }
