@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { indexViewport, openDocument, renderTile, shortDigest, type Document, type Tile, type View } from "../ipc/pdf";
 import { cropRegion, selectText, type EvidencePill, type TextSelectionRequest } from "../ipc/selection";
 import { geometryVersion } from "../ipc/region";
+import type { GroundedCitation } from "../ipc/grounding";
 import { AgentSidebar } from "./AgentSidebar";
 import { layout, pageAt, pointsToCss, project, readingPoint, visible, type Bounds, type Layout } from "./layout";
 import { browseReaderMode, escapeReaderMode, isReaderModePressed, toggleReaderMode, type ReaderMode, type SelectableReaderMode } from "./selectionMode";
@@ -251,6 +252,10 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
   const [mode, setMode] = useState<ReaderMode>("browse");
   const [pills, setPills] = useState<EvidencePill[]>([]);
   const [agentOpen, setAgentOpen] = useState(false);
+  const [activeCitation, setActiveCitation] = useState<GroundedCitation>();
+  const [backlinks, setBacklinks] = useState<Record<number, string[]>>({});
+  const [focusMessageId, setFocusMessageId] = useState<string>();
+  const updateBacklinks = useCallback((next: Record<number, string[]>) => setBacklinks(next), []);
   const fail = useCallback((reason: unknown) => {
     const code = errorCode(reason);
     if (code === "PDF_LOCKED" || code === "DENIED") revoke(reason);
@@ -394,6 +399,24 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
       setBox(next);
     }
   };
+  const onCitation = (citation: GroundedCitation, messageId: string) => {
+    setAgentOpen(true);
+    setFocusMessageId(messageId);
+    if (citation.state !== "valid" || !citation.snapshot) {
+      setError(citation.reason ?? "引用未核实，已阻止跳转。");
+      return;
+    }
+    setError("");
+    jump(citation.snapshot.pageIndex);
+    setActiveCitation(citation);
+    window.setTimeout(() => setActiveCitation(current => current === citation ? undefined : current), 900);
+  };
+  const onBacklink = (pageIndex: number) => {
+    const messageId = backlinks[pageIndex]?.[0];
+    if (!messageId) return;
+    setAgentOpen(true);
+    setFocusMessageId(messageId);
+  };
   const first = pageAt(pages, logicalTop);
   const last = pageAt(pages, logicalTop + box.height);
   const revision = useRef(0);
@@ -453,6 +476,14 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
                 {tiles.map(tile => <PageTile key={tile.tileOrigin.join("-")} {...{ tile, doc, view, schedule, retry, fail }} />)}
                 <SelectionOverlay doc={doc} pageIndex={page.pageIndex} pills={pills} onPill={addPill} onError={fail}
                   interactive={mode === "region"} />
+                {activeCitation?.snapshot?.pageIndex === page.pageIndex && <div
+                  className="grounding-highlight"
+                  style={{ left: `${activeCitation.snapshot.bbox[0] * 100}%`, top: `${activeCitation.snapshot.bbox[1] * 100}%`, width: `${(activeCitation.snapshot.bbox[2] - activeCitation.snapshot.bbox[0]) * 100}%`, height: `${(activeCitation.snapshot.bbox[3] - activeCitation.snapshot.bbox[1]) * 100}%` }}
+                  aria-label="引用定位高亮"
+                />}
+                {backlinks[page.pageIndex]?.length && <button type="button" className="page-backlink" onClick={() => onBacklink(page.pageIndex)}>
+                  {backlinks[page.pageIndex]!.length} 条 Agent 反查
+                </button>}
               </section>)}
             {mode === "text" && <TextSelectionOverlay doc={doc} pages={pages} logicalTop={logicalTop} box={box}
               onPill={addPill} onError={fail} />}
@@ -467,7 +498,8 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
       {agentOpen && <div className="agent-dock">
         <AgentSidebar doc={doc} currentPage={current} pills={pills}
           removePill={id => setPills(old => old.filter(pill => pill.id !== id))} onError={fail}
-          onClose={() => setAgentOpen(false)} />
+          onClose={() => setAgentOpen(false)} onCitation={onCitation}
+          onBacklinks={updateBacklinks} focusMessageId={focusMessageId} />
       </div>}
     </div>
     <footer><span>只读 · {dpr}×</span><span data-index={index}>{index}</span><code title={doc.docId}>SHA-256　{shortDigest(doc.docId)}…</code></footer>

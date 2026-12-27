@@ -26,6 +26,9 @@ use tauri::{
     webview::PageLoadEvent,
 };
 
+mod grounding;
+use grounding::{GroundingEvidence, GroundingSnapshot};
+
 #[cfg(all(reader_trace, debug_assertions))]
 mod trace;
 
@@ -36,6 +39,7 @@ struct GatewayRuntime {
     agent_sessions: Mutex<BTreeMap<String, AgentSession>>,
     evidence_registry: Mutex<EvidenceRegistry>,
     vision_probes: Mutex<BTreeMap<(String, String, String), AssistantCapability>>,
+    grounding_backlinks: Mutex<BTreeMap<(String, u32), BTreeSet<String>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -161,6 +165,28 @@ impl EvidenceRegistry {
         }
         record.turn_id = Some(turn_id.to_owned());
         Ok(record.clone())
+    }
+
+    fn grounding_evidence(&self, evidence_id: &str) -> Option<GroundingEvidence> {
+        let record = self.records.get(evidence_id)?;
+        Some(GroundingEvidence {
+            evidence_id: evidence_id.to_owned(),
+            anchor_id: evidence_id.to_owned(),
+            doc_id: record.doc_id.clone(),
+            epoch: record.epoch,
+            page_index: record.page_index,
+            geometry_version: record.geometry_version,
+            bbox: record.bbox,
+            text: match &record.kind {
+                EvidenceKind::Text { text, .. } => text.clone(),
+                EvidenceKind::Image { .. } => String::new(),
+            },
+            kind: match record.kind {
+                EvidenceKind::Text { .. } => grounding::EvidenceKind::Text,
+                EvidenceKind::Image { .. } => grounding::EvidenceKind::Image,
+            },
+            neighbors: Vec::new(),
+        })
     }
 }
 
@@ -467,6 +493,7 @@ type AgentPromptParts = (
     Vec<Vec<u8>>,
     BTreeSet<u32>,
     BTreeMap<String, (u32, [f64; 4])>,
+    BTreeMap<String, GroundingEvidence>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -487,6 +514,7 @@ fn validate_agent_pills(
     let mut images = Vec::new();
     let mut pages = BTreeSet::from([current_page]);
     let mut regions = BTreeMap::new();
+    let mut grounding = BTreeMap::new();
     for pill in pills {
         if !valid_agent_id(&pill.id) || pill.label.is_empty() || pill.label.len() > 256 {
             return Err(ErrorCode::Denied);
@@ -513,6 +541,13 @@ fn validate_agent_pills(
         }
         pages.insert(record.page_index);
         regions.insert(pill.id.clone(), (record.page_index, record.bbox));
+        if let Some(evidence) = registry
+            .lock()
+            .map_err(|_| ErrorCode::Busy)?
+            .grounding_evidence(&pill.id)
+        {
+            grounding.insert(pill.id.clone(), evidence);
+        }
         match record.kind {
             EvidenceKind::Text { text, .. } => {
                 if text.is_empty() || text.len() > 64 * 1024 {
@@ -550,7 +585,7 @@ fn validate_agent_pills(
             }
         }
     }
-    Ok((prompt, images, pages, regions))
+    Ok((prompt, images, pages, regions, grounding))
 }
 
 fn format_bbox(bbox: [f64; 4]) -> String {
@@ -645,7 +680,7 @@ async fn agent_stream(
             .unwrap_or(AssistantCapability::Unknown),
     };
     let turn_id = format!("turn-{}", input.request_id);
-    let (pill_text, images, _, regions) = validate_agent_pills(
+    let (pill_text, images, _, regions, grounding_evidence) = validate_agent_pills(
         &input.context_pills,
         &document,
         input.current_page,
@@ -741,11 +776,46 @@ async fn agent_stream(
             &host,
             &handle,
             &session_state,
+            grounding_evidence,
             Some(on_event),
         )
     })
     .await
     .map_err(|_| ErrorCode::Offline)?;
+    if let Ok(events) = &result {
+        let turn_id = events
+            .iter()
+            .find(|event| event["type"] == "accepted")
+            .and_then(|event| event.pointer("/data/turnId"))
+            .and_then(Value::as_str)
+            .unwrap_or(&format!("turn-{}", input.request_id))
+            .to_owned();
+        let mut backlinks = runtime
+            .grounding_backlinks
+            .lock()
+            .map_err(|_| ErrorCode::Busy)?;
+        for event in events.iter().filter(|event| event["type"] == "grounding") {
+            let Some(citations) = event.pointer("/data/citations").and_then(Value::as_array) else {
+                continue;
+            };
+            for citation in citations {
+                if citation["state"] != "valid" {
+                    continue;
+                }
+                let Some(page) = citation
+                    .pointer("/snapshot/pageIndex")
+                    .and_then(Value::as_u64)
+                    .and_then(|page| u32::try_from(page).ok())
+                else {
+                    continue;
+                };
+                backlinks
+                    .entry((document.doc_id.as_str().to_owned(), page))
+                    .or_default()
+                    .insert(turn_id.clone());
+            }
+        }
+    }
     runtime
         .controls
         .lock()
@@ -860,12 +930,27 @@ fn disclosure(
     pages: Vec<u32>,
     regions: Vec<[f64; 4]>,
 ) -> AgentToolDisclosure {
+    let evidence_ids = page_evidence_ids(&pages);
+    disclosure_with_evidence(call, pages, regions, evidence_ids)
+}
+
+fn disclosure_with_evidence(
+    call: &pdfx_assistant::ToolCall,
+    pages: Vec<u32>,
+    regions: Vec<[f64; 4]>,
+    evidence_ids: Vec<String>,
+) -> AgentToolDisclosure {
     AgentToolDisclosure {
         call_id: call.id.clone(),
         tool_name: call.name.clone(),
         page_indices: pages,
         regions,
+        evidence_ids,
     }
+}
+
+fn page_evidence_ids(pages: &[u32]) -> Vec<String> {
+    pages.iter().map(|page| format!("p{page}_b0")).collect()
 }
 
 fn all_session_pages(session: &AgentSession) -> Vec<u32> {
@@ -949,7 +1034,12 @@ fn plan_agent_tool(
             authorized_page(session, region.page)?;
             authorized_region(session, entity_id, region.page, region.rect)?;
             pdfx_contracts::Rect::try_from(region.rect).map_err(|_| ErrorCode::GeometryUnsafe)?;
-            Ok(disclosure(call, vec![region.page], vec![region.rect]))
+            Ok(disclosure_with_evidence(
+                call,
+                vec![region.page],
+                vec![region.rect],
+                vec![entity_id.to_owned()],
+            ))
         }
         "resolve_citation" => {
             let args: CitationToolArgs = parse_tool_args(call)?;
@@ -1177,7 +1267,12 @@ fn execute_agent_tool(
                     output: output.to_string(),
                     image_png: Some(png),
                 },
-                disclosure(call, vec![region.page], vec![region.rect]),
+                disclosure_with_evidence(
+                    call,
+                    vec![region.page],
+                    vec![region.rect],
+                    vec![entity_id.to_owned()],
+                ),
             ))
         }
         "resolve_citation" => {
@@ -1219,6 +1314,64 @@ fn execute_agent_tool(
     }
 }
 
+fn register_tool_grounding(
+    evidence: &mut BTreeMap<String, GroundingEvidence>,
+    disclosure: &AgentToolDisclosure,
+    result: &pdfx_assistant::ToolResult,
+    session: &AgentSession,
+) {
+    let parsed = serde_json::from_str::<Value>(&result.output).ok();
+    for (index, evidence_id) in disclosure.evidence_ids.iter().enumerate() {
+        let page = disclosure
+            .page_indices
+            .get(index)
+            .copied()
+            .or_else(|| disclosure.page_indices.first().copied())
+            .unwrap_or(session.current_page);
+        let text = parsed
+            .as_ref()
+            .and_then(|value| value.get("pages"))
+            .and_then(Value::as_array)
+            .and_then(|pages| {
+                pages.iter().find(|item| {
+                    item.get("pageIndex").and_then(Value::as_u64) == Some(u64::from(page))
+                })
+            })
+            .and_then(|page| page.pointer("/blocks/0/text"))
+            .and_then(Value::as_str)
+            .unwrap_or(&result.output)
+            .to_owned();
+        let bbox = disclosure
+            .regions
+            .get(index)
+            .copied()
+            .or_else(|| disclosure.regions.first().copied())
+            .unwrap_or([0., 0., 1., 1.]);
+        let (kind, anchor_id) = if result.image_png.is_some() {
+            (grounding::EvidenceKind::Image, evidence_id.clone())
+        } else if disclosure.regions.is_empty() {
+            (grounding::EvidenceKind::Block, evidence_id.clone())
+        } else {
+            (grounding::EvidenceKind::Region, evidence_id.clone())
+        };
+        evidence.insert(
+            evidence_id.clone(),
+            GroundingEvidence {
+                evidence_id: evidence_id.clone(),
+                anchor_id,
+                doc_id: session.doc_id.clone(),
+                epoch: session.epoch,
+                page_index: page,
+                geometry_version: GeometryVersion::VisualNormalizedV1,
+                bbox,
+                text,
+                kind,
+                neighbors: Vec::new(),
+            },
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_agent_loop(
     endpoint: &pdfx_assistant::MagpieEndpoint,
@@ -1233,6 +1386,7 @@ fn run_agent_loop(
     host: &Supervisor,
     handle: &tokio::runtime::Handle,
     session: &AgentSession,
+    mut grounding_evidence: BTreeMap<String, GroundingEvidence>,
     channel: Option<Channel<Value>>,
 ) -> Result<Vec<Value>, ErrorCode> {
     let mut sink = AgentEventSink::new(channel);
@@ -1254,6 +1408,7 @@ fn run_agent_loop(
         }),
     );
     let mut history = Vec::<pdfx_assistant::ConversationMessage>::new();
+    let mut citation_stream = grounding::CitationStream::default();
     let mut executed = BTreeMap::<
         String,
         (
@@ -1278,15 +1433,28 @@ fn run_agent_loop(
             return Ok(sink.events);
         }
         let mut emit_model_event = |event: &pdfx_assistant::StreamEvent| match &event.kind {
-            pdfx_assistant::StreamEventKind::Text(text) => push_agent_event(
-                &mut sink,
-                request_id,
-                stream_id,
-                epoch,
-                &mut seq,
-                "delta",
-                json!({"text":text}),
-            ),
+            pdfx_assistant::StreamEventKind::Text(text) => {
+                push_agent_event(
+                    &mut sink,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    "delta",
+                    json!({"text":text}),
+                );
+                citation_stream.push(text);
+                let parsed = citation_stream.finish(&grounding_evidence, &session.doc_id, epoch);
+                push_agent_event(
+                    &mut sink,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    "grounding",
+                    json!({"citations": parsed.citations}),
+                );
+            }
             pdfx_assistant::StreamEventKind::Image(bytes) => push_agent_event(
                 &mut sink,
                 request_id,
@@ -1374,6 +1542,16 @@ fn run_agent_loop(
         }
         if calls.is_empty() {
             if completed {
+                let parsed = citation_stream.finish(&grounding_evidence, &session.doc_id, epoch);
+                push_agent_event(
+                    &mut sink,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    "grounding",
+                    json!({"citations": parsed.citations}),
+                );
                 push_agent_terminal(
                     &mut sink,
                     request_id,
@@ -1524,6 +1702,7 @@ fn run_agent_loop(
                 );
                 (result, planned_disclosure.clone())
             };
+            register_tool_grounding(&mut grounding_evidence, &result.1, &result.0, session);
             push_agent_event(
                 &mut sink,
                 request_id,
@@ -1892,6 +2071,7 @@ mod agent_tests {
             &host,
             runtime.handle(),
             &session(),
+            BTreeMap::new(),
             None,
         )
         .unwrap();
@@ -2266,6 +2446,61 @@ fn cancel_stream(
     Ok(host.cancel(&key))
 }
 
+#[tauri::command]
+fn resolve_anchor(
+    window: WebviewWindow,
+    host: State<'_, Supervisor>,
+    runtime: State<'_, GatewayRuntime>,
+    key: Envelope,
+    doc_handle: String,
+    anchor_id: String,
+) -> Result<Value, ErrorCode> {
+    authorize(&window)?;
+    let document = host.current_document(key.epoch, &doc_handle)?;
+    let record = runtime
+        .evidence_registry
+        .lock()
+        .map_err(|_| ErrorCode::Busy)?
+        .grounding_evidence(&anchor_id)
+        .ok_or(ErrorCode::NotFound)?;
+    if record.doc_id != document.doc_id.as_str() || record.epoch != key.epoch {
+        return Ok(json!({"state":"stale","reason":"anchor belongs to another document or epoch"}));
+    }
+    let snapshot = GroundingSnapshot {
+        anchor_id: record.anchor_id,
+        doc_id: record.doc_id,
+        epoch: record.epoch,
+        page_index: record.page_index,
+        geometry_version: record.geometry_version,
+        bbox: record.bbox,
+        parser_version: "grounding-v1".into(),
+        text_fingerprint: pdfx_pdf_worker::sha256(record.text.as_bytes()),
+        quote: None,
+    };
+    Ok(json!({"state":"valid","snapshot":snapshot}))
+}
+
+#[tauri::command]
+fn list_backlinks(
+    window: WebviewWindow,
+    host: State<'_, Supervisor>,
+    runtime: State<'_, GatewayRuntime>,
+    key: Envelope,
+    doc_handle: String,
+    page_index: u32,
+) -> Result<Vec<String>, ErrorCode> {
+    authorize(&window)?;
+    let document = host.current_document(key.epoch, &doc_handle)?;
+    pdfx_contracts::PageIndex::new(page_index, document.page_count as u32)?;
+    Ok(runtime
+        .grounding_backlinks
+        .lock()
+        .map_err(|_| ErrorCode::Busy)?
+        .get(&(document.doc_id.as_str().to_owned(), page_index))
+        .map(|turns| turns.iter().cloned().collect())
+        .unwrap_or_default())
+}
+
 // One binary response binds the terminal and the optional RGBA tile atomically.
 // No global events or separate, re-usable binary identifiers.
 fn packet(outcome: Outcome, phase: &str) -> Result<Response, ErrorCode> {
@@ -2462,6 +2697,8 @@ fn main() {
         crop_region,
         select_text,
         cancel_stream,
+        resolve_anchor,
+        list_backlinks,
         smoke_hide,
         smoke_exit
     ]);
@@ -2481,7 +2718,9 @@ fn main() {
         render_page,
         crop_region,
         select_text,
-        cancel_stream
+        cancel_stream,
+        resolve_anchor,
+        list_backlinks
     ]);
     let context = tauri::generate_context!();
     #[cfg(all(debug_assertions, feature = "reader-smoke"))]

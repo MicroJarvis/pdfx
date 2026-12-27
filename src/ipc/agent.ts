@@ -3,6 +3,7 @@ import type { AgentContextKind, AgentContextPill, AgentToolDisclosure, DocId, Ge
 import type { EvidencePill } from "./selection";
 import { geometryVersion } from "./region";
 import { cancelMagpieStream, type Capability, type Protocol } from "./magpie";
+import type { GroundedCitation } from "./grounding";
 
 export type AgentEvent =
   | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "accepted"; data: { turnId: string; sessionId: string; maxToolSteps: number; toolCapability: "supported" | "unsupported" | "unknown"; visionCapability: "supported" | "unsupported" | "unknown" } }
@@ -10,6 +11,7 @@ export type AgentEvent =
   | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "image"; data: { bytes: number[] } }
   | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "tool_pending"; data: { callId: string; name: string; arguments: string; disclosure: AgentToolDisclosure } }
   | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "tool_result"; data: { callId: string; name: string; output: string; imageBytes: number[] | null; disclosure: AgentToolDisclosure } }
+  | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "grounding"; data: { citations: GroundedCitation[] } }
   | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "terminal"; data: { state: "completed" | "cancelled" | "failed"; code?: string; partial: boolean } };
 
 export interface AgentStreamInput {
@@ -37,6 +39,7 @@ export interface AgentStoredMessage {
   disclosure?: AgentToolDisclosure;
   createdAt: number;
   imageBytes?: number[];
+  citations?: GroundedCitation[];
 }
 
 const protocol: (condition: unknown) => asserts condition = (condition: unknown) => {
@@ -52,7 +55,14 @@ function isDisclosure(value: unknown): value is AgentToolDisclosure {
   const item = value as Record<string, unknown>;
   return isIdentifier(item.callId) && typeof item.toolName === "string" && item.toolName.length > 0 &&
     Array.isArray(item.pageIndices) && item.pageIndices.every(page => Number.isInteger(page) && page >= 0) &&
-    Array.isArray(item.regions) && item.regions.every(region => Array.isArray(region) && region.length === 4 && region.every(value => typeof value === "number" && Number.isFinite(value)));
+    Array.isArray(item.regions) && item.regions.every(region => Array.isArray(region) && region.length === 4 && region.every(value => typeof value === "number" && Number.isFinite(value))) &&
+    (item.evidenceIds === undefined || (Array.isArray(item.evidenceIds) && item.evidenceIds.every(id => isIdentifier(id))));
+}
+
+function parseDisclosure(value: unknown): AgentToolDisclosure {
+  protocol(isDisclosure(value));
+  const item = value as AgentToolDisclosure;
+  return { ...item, evidenceIds: Array.isArray(item.evidenceIds) ? item.evidenceIds : [] };
 }
 
 function parseEvent(value: unknown): AgentEvent {
@@ -79,12 +89,17 @@ function parseEvent(value: unknown): AgentEvent {
     case "tool_pending": {
       const data = item.data as Record<string, unknown>;
       protocol(data && isIdentifier(data.callId) && typeof data.name === "string" && typeof data.arguments === "string" && isDisclosure(data.disclosure));
-      return { ...base, type: "tool_pending", data: { callId: data.callId as string, name: data.name as string, arguments: data.arguments as string, disclosure: data.disclosure as AgentToolDisclosure } };
+      return { ...base, type: "tool_pending", data: { callId: data.callId as string, name: data.name as string, arguments: data.arguments as string, disclosure: parseDisclosure(data.disclosure) } };
     }
     case "tool_result": {
       const data = item.data as Record<string, unknown>;
       protocol(data && isIdentifier(data.callId) && typeof data.name === "string" && typeof data.output === "string" && (data.imageBytes === null || (Array.isArray(data.imageBytes) && data.imageBytes.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255))) && isDisclosure(data.disclosure));
-      return { ...base, type: "tool_result", data: { callId: data.callId as string, name: data.name as string, output: data.output as string, imageBytes: data.imageBytes as number[] | null, disclosure: data.disclosure as AgentToolDisclosure } };
+      return { ...base, type: "tool_result", data: { callId: data.callId as string, name: data.name as string, output: data.output as string, imageBytes: data.imageBytes as number[] | null, disclosure: parseDisclosure(data.disclosure) } };
+    }
+    case "grounding": {
+      const data = item.data as Record<string, unknown>;
+      protocol(data && Array.isArray(data.citations));
+      return { ...base, type: "grounding", data: { citations: data.citations as GroundedCitation[] } };
     }
     case "terminal": {
       const data = item.data as Record<string, unknown>;
@@ -198,6 +213,25 @@ function validStoredMessage(value: unknown): value is AgentStoredMessage {
   if (item.toolName !== undefined && (typeof item.toolName !== "string" || item.toolName.length === 0 || item.toolName.length > 128)) return false;
   if (item.disclosure !== undefined && !isDisclosure(item.disclosure)) return false;
   if (item.imageBytes !== undefined && (!Array.isArray(item.imageBytes) || item.imageBytes.length > 5 * 1024 * 1024 || !item.imageBytes.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255))) return false;
+  if (item.citations !== undefined && (!Array.isArray(item.citations) || item.citations.length > 256 || !item.citations.every(validCitation))) return false;
+  return true;
+}
+
+function validCitation(value: unknown): value is GroundedCitation {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  if (!isIdentifier(item.evidenceId) || !["valid", "unverified", "ambiguous", "missing", "stale"].includes(item.state as string) ||
+      !Number.isInteger(item.startByte) || !Number.isInteger(item.endByte) || (item.endByte as number) < (item.startByte as number)) return false;
+  if (item.quote !== undefined && typeof item.quote !== "string") return false;
+  if (item.reason !== undefined && typeof item.reason !== "string") return false;
+  if (item.tier !== undefined && (!Number.isInteger(item.tier) || (item.tier as number) < 1 || (item.tier as number) > 4)) return false;
+  if (item.snapshot !== undefined) {
+    const snapshot = item.snapshot as Record<string, unknown>;
+    if (!snapshot || typeof snapshot !== "object" || !isIdentifier(snapshot.anchorId) || typeof snapshot.docId !== "string" ||
+        !Number.isInteger(snapshot.epoch) || !Number.isInteger(snapshot.pageIndex) || snapshot.geometryVersion !== geometryVersion ||
+        !Array.isArray(snapshot.bbox) || snapshot.bbox.length !== 4 || !snapshot.bbox.every(value => typeof value === "number" && Number.isFinite(value)) ||
+        typeof snapshot.parserVersion !== "string" || typeof snapshot.textFingerprint !== "string") return false;
+  }
   return true;
 }
 
