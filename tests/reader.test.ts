@@ -6,6 +6,7 @@ import { documentPacket, tilePixels, type Page, type Tile } from "../src/ipc/pdf
 import { filterPapers, paperProgress, type PaperRecord } from "../src/ipc/library";
 import { layout, pageAt, project, readingPoint, visible } from "../src/reader/layout";
 import { browseReaderMode, escapeReaderMode, isReaderModePressed, toggleReaderMode, type ReaderMode } from "../src/reader/selectionMode";
+import { clampAgentPaneWidth, loadAgentPaneWidth, maxAgentPaneWidth, MIN_AGENT_PANE_WIDTH, MIN_PDF_PANE_WIDTH, resetAgentPaneWidth, saveAgentPaneWidth } from "../src/reader/agentPane";
 
 const key: Envelope = { v: 1, requestId: "r", streamId: "s", epoch: 2, seq: 0 };
 const view = { zoom: 1.5, dpr: 2, viewRev: 8 };
@@ -153,4 +154,29 @@ it("exits text and region selection from the active button, browse button, and E
   expect(mode).toBe("region");
   mode = escapeReaderMode(mode);
   expect(mode).toBe("browse");
+});
+
+it("clamps the Agent pane while preserving the minimum readable PDF width", () => {
+  expect(maxAgentPaneWidth(1000)).toBe(650);
+  expect(clampAgentPaneWidth(100, 1000)).toBe(MIN_AGENT_PANE_WIDTH);
+  expect(clampAgentPaneWidth(1000, 1000)).toBe(650);
+  expect(clampAgentPaneWidth(1000, 700)).toBe(371);
+  expect(clampAgentPaneWidth(Number.NaN, 1000)).toBe(390);
+  expect(resetAgentPaneWidth(700)).toBe(371);
+  expect(clampAgentPaneWidth(371, 700) + MIN_PDF_PANE_WIDTH + 9).toBe(700);
+});
+
+it("recovers an invalid persisted Agent width without poisoning layout storage", () => {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
+  } as Storage;
+  expect(loadAgentPaneWidth(storage)).toBe(390);
+  saveAgentPaneWidth(517.6, storage);
+  expect(loadAgentPaneWidth(storage)).toBe(518);
+  values.set("pdfx.agent-pane.width.v1", JSON.stringify({ version: 1, width: "wide" }));
+  expect(loadAgentPaneWidth(storage)).toBe(390);
+  values.set("pdfx.agent-pane.width.v1", "broken");
+  expect(loadAgentPaneWidth(storage)).toBe(390);
 });

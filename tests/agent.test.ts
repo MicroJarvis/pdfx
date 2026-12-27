@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { activitySummary, contextPillInputs, formatPageRanges, loadAgentMessages, parseAgentEvents, saveAgentMessages, type AgentStoredMessage } from "../src/ipc/agent";
-import { ActivityLog } from "../src/reader/AgentSidebar";
+import { ActivityLog, AgentSidebar, toggleAgentView } from "../src/reader/AgentSidebar";
+import type { Document } from "../src/ipc/pdf";
 import type { EvidencePill } from "../src/ipc/selection";
 
 const expected = { requestId: "agent-1", streamId: "stream-1", epoch: 4 } as const;
@@ -59,6 +60,37 @@ describe("Agent activity presentation", () => {
     expect(markup).not.toMatch(/<details[^>]*\bopen(?:=|\s|>)/);
     expect(markup).toContain("read_page_range");
   });
+});
+
+it("opens in the conversation view without exposing model configuration controls", () => {
+  const doc = {
+    epoch: 1,
+    docHandle: "handle-1",
+    docId: "sha256:agent-test" as Document["docId"],
+    name: "paper.pdf",
+    pageCount: 1,
+    pages: [],
+    lastPageIndex: 0,
+  } as Document;
+  const markup = renderToStaticMarkup(createElement(AgentSidebar, {
+    doc,
+    documentTitle: "Paper title",
+    currentPage: 0,
+    pills: [],
+    removePill: () => {},
+    onError: () => {},
+    onClose: () => {},
+    onCitation: () => {},
+    onBacklinks: () => {},
+    focusMessageId: undefined,
+  }));
+  expect(markup).toContain("配置");
+  expect(markup).toContain("打开配置");
+  expect(markup).not.toContain("主力模型");
+  expect(markup).not.toContain("允许 Agent 读取当前文档");
+  expect(markup).not.toContain("<select");
+  expect(toggleAgentView("conversation")).toBe("settings");
+  expect(toggleAgentView("settings")).toBe("conversation");
 });
 
 it("keeps user image pills local until vision is supported", () => {

@@ -76,8 +76,28 @@ h1 { margin: 18px 0 6px; font-size: 22px; font-weight: 600; }
 p { margin: 8px 0 22px; color: #50655f; }
 .viewport { overflow: auto; overscroll-behavior: contain; overflow-anchor: none; }
 .viewer-workspace { flex: 1 1 auto; min-height: 0; display: flex; overflow: hidden; }
+.viewer-workspace.resizing-agent { cursor: col-resize; }
 .pdf-pane { position: relative; display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; flex-direction: column; }
 .pdf-pane > .viewport { flex: 1 1 auto; min-height: 0; }
+.pane-resizer {
+  flex: 0 0 9px;
+  position: relative;
+  z-index: 3;
+  cursor: col-resize;
+  touch-action: none;
+  background: #edf0ed;
+  border-left: 1px solid #cbd9d2;
+  border-right: 1px solid #cbd9d2;
+}
+.pane-resizer::after {
+  content: "";
+  position: absolute;
+  inset: 0 3px;
+  background: #cbd9d2;
+  opacity: .72;
+}
+.pane-resizer:hover, .viewer-workspace.resizing-agent .pane-resizer { background: #d9e9df; }
+.pane-resizer:hover::after, .viewer-workspace.resizing-agent .pane-resizer::after { background: #155949; opacity: 1; }
 .strip { position: relative; overflow: hidden; }
 section {
   position: absolute;
@@ -209,8 +229,8 @@ aside {
 .paper-library-empty { padding: 12px; margin: 0; font-size: 12px; }
 
 .agent-dock {
-  flex: 0 0 min(390px, 36vw);
-  min-width: 300px;
+  flex: 0 0 auto;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
   border-left: 1px solid #cbd9d2;
@@ -229,12 +249,30 @@ aside {
   position: static;
   transform: none;
   justify-content: space-between;
+  gap: 6px;
   padding: 10px 12px;
   border-bottom: 1px solid #d9e2dd;
 }
 .agent-header > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .agent-header strong { font-size: 16px; letter-spacing: .02em; }
 .agent-header small { color: #50655f; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-header button { margin-left: 0; padding: 5px 8px; font-size: 12px; }
+.agent-status-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid #e7ece9;
+  background: #fff8ed;
+  color: #916b16;
+  font-size: 11px;
+}
+.agent-status-notice button { padding: 3px 6px; color: #155949; background: #e7f1eb; font-size: 11px; }
+.agent-settings-panel { flex: 1; min-height: 0; overflow: auto; }
+.agent-settings-heading { padding: 14px 12px 8px; border-bottom: 1px solid #e7ece9; }
+.agent-settings-heading strong { display: block; font-size: 15px; letter-spacing: .02em; }
+.agent-settings-heading small { display: block; margin-top: 3px; color: #6d827a; font-size: 11px; }
 .agent-controls { display: grid; gap: 7px; padding: 10px 12px; border-bottom: 1px solid #e7ece9; }
 .agent-controls label { display: grid; gap: 3px; color: #50655f; font-size: 12px; }
 .agent-permission-note { color: #50655f; font-size: 11px; }
@@ -243,6 +281,11 @@ aside {
 .agent-controls select, .agent-compose textarea { font: inherit; color: #203832; border: 1px solid #cbd9d2; border-radius: 6px; background: white; padding: 7px; }
 .agent-toggle { display: flex !important; grid-template-columns: none !important; align-items: center; gap: 7px !important; }
 .agent-toggle input { accent-color: #155949; }
+.agent-config-section { display: grid; gap: 6px; padding: 9px 0; border-top: 1px solid #e7ece9; }
+.agent-config-section button { justify-self: start; padding: 5px 8px; color: #155949; background: #e7f1eb; font-size: 11px; }
+.agent-config-section small { color: #6d827a; font-size: 11px; }
+.agent-setting-row { display: flex; justify-content: space-between; gap: 8px; color: #50655f; font-size: 12px; }
+.agent-setting-row strong { color: #155949; font-size: 12px; letter-spacing: 0; text-align: right; }
 .agent-pills { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 10px; border-bottom: 1px solid #e7ece9; min-height: 29px; align-content: center; }
 .agent-pills button { padding: 4px 7px; background: #e7f1eb; color: #155949; font-size: 11px; }
 .agent-pills span { color: #81928c; font-size: 12px; }
@@ -297,5 +340,6 @@ aside {
   .paper-library { flex-basis: min(220px, 34vw); }
   .paper-library.collapsed { flex-basis: 44px; }
   .viewer-workspace { display: grid; grid-template-rows: minmax(0, 1fr) minmax(220px, 45vh); }
-  .agent-dock { width: auto; min-width: 0; border-left: 0; border-top: 1px solid #cbd9d2; }
+  .pane-resizer { display: none; }
+  .agent-dock { width: auto !important; flex-basis: auto !important; min-width: 0; border-left: 0; border-top: 1px solid #cbd9d2; }
 }

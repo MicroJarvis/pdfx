@@ -63,6 +63,11 @@ function messageId() {
 }
 
 type SlotKey = "primary" | "translation";
+type AgentView = "conversation" | "settings";
+
+export function toggleAgentView(view: AgentView): AgentView {
+  return view === "conversation" ? "settings" : "conversation";
+}
 
 const emptySettings: MagpieSettings = {
   primary: { modelId: null, protocol: null },
@@ -208,9 +213,12 @@ export function AgentSidebar({
   const [protocol, setProtocol] = useState<Protocol>("anthropic-messages");
   const [status, setStatus] = useState("未检测");
   const [visionCapability, setVisionCapability] = useState<Capability>("unknown");
+  const [toolCapability, setToolCapability] = useState<Capability>();
+  const [magpieAvailable, setMagpieAvailable] = useState<boolean>();
   const [autoTools, setAutoTools] = useState(true);
   const [busy, setBusy] = useState(false);
   const [contextStatus, setContextStatus] = useState<"ready" | "building" | "unavailable">("ready");
+  const [view, setView] = useState<AgentView>("conversation");
   const streamId = useRef<string | undefined>(undefined);
   const pendingRender = useRef<{ answerId: string; text: string; citations?: GroundedCitation[]; timer?: number } | undefined>(undefined);
   const sessionId = useMemo(() => `session-${doc.docId}`, [doc.docId]);
@@ -221,6 +229,12 @@ export function AgentSidebar({
     setQuestion("");
     setStatus("未检测");
     setSettingsReady(false);
+    setModels([]);
+    setModelId("");
+    setVisionCapability("unknown");
+    setMagpieAvailable(undefined);
+    setToolCapability(undefined);
+    setView("conversation");
   }, [doc.docId]);
 
   useEffect(() => () => {
@@ -260,9 +274,11 @@ export function AgentSidebar({
   }, [focusMessageId]);
 
   async function refresh() {
+    setMagpieAvailable(undefined);
     setStatus("检测中…");
     try {
       const [hello, catalogue, settings] = await Promise.all([probeMagpie(), fetchMagpieModels(), loadMagpieSettings()]);
+      setMagpieAvailable(true);
       setModels(catalogue.data);
       setSettings(settings);
       setSettingsReady(true);
@@ -271,8 +287,10 @@ export function AgentSidebar({
       setProtocol(settings[slot].protocol ?? "anthropic-messages");
       const preferredModel = catalogue.data.find(model => model.id === preferred);
       setVisionCapability(preferredModel ? visualCapability(preferredModel) : "unknown");
+      setToolCapability(undefined);
       setStatus(`已连接 · ${hello.hello.version}`);
     } catch (error) {
+      setMagpieAvailable(false);
       setStatus(errorText(error));
       onError(error);
     }
@@ -375,6 +393,7 @@ export function AgentSidebar({
   function consumeEvent(answerId: string, event: AgentEvent) {
     if (event.type === "accepted") {
       setVisionCapability(event.data.visionCapability);
+      setToolCapability(event.data.toolCapability);
       const nextContextStatus = event.data.documentContext?.indexStatus ?? "ready";
       setContextStatus(nextContextStatus === "building" ? "building" : nextContextStatus === "unavailable" ? "unavailable" : "ready");
       setStatus(nextContextStatus === "building"
@@ -475,12 +494,25 @@ export function AgentSidebar({
     setStatus("正在停止…");
   }
 
-  return <div className="agent-sidebar" aria-label="Agent 侧栏">
-    <header className="agent-header">
-      <div><strong>Agent</strong><small>{documentTitle} · {status}</small></div>
-      <button type="button" onClick={onClose}>收起</button>
-      <button onClick={() => void refresh()} disabled={busy}>检测</button>
-    </header>
+  const selectedModel = models.find(model => model.id === modelId);
+  const modelSummary = selectedModel ? modelLabel(selectedModel) : modelId || "未配置模型";
+  const permissionSummary = autoTools ? "仅当前文档" : "工具读取关闭";
+  const configurationNotice = !settingsReady || magpieAvailable === false || !modelId || !autoTools || toolCapability === "unknown" || toolCapability === "unsupported";
+  const noticeText = !settingsReady || magpieAvailable === false
+    ? "请在配置中检测 Magpie 并选择模型。"
+    : !modelId
+      ? "尚未选择模型，无法发送问题。"
+      : !autoTools
+        ? "当前已关闭文档读取，仅使用文档卡片与已附材料。"
+        : toolCapability === "unsupported"
+          ? "当前模型未启用文档工具，回答仅使用已披露上下文。"
+          : toolCapability === "unknown"
+            ? "当前模型的工具能力尚未确认，可在配置中重新检测。"
+            : "";
+  const capabilityText = (capability: Capability) => capability === "supported" ? "已支持" : capability === "unsupported" ? "不支持" : "未知";
+
+  const settingsView = <div className="agent-settings-panel">
+    <div className="agent-settings-heading"><strong>Agent 配置</strong><small>配置只影响当前 Agent 会话，不改变 PDF 文件。</small></div>
     <div className="agent-controls">
       <label>槽位
         <select value={slot} onChange={event => switchSlot(event.target.value as SlotKey)} disabled={busy || !settingsReady}>
@@ -511,42 +543,62 @@ export function AgentSidebar({
           <option value="open-ai-chat-completions">OpenAI Chat</option>
         </select>
       </label>
-      <label className="agent-toggle"><input type="checkbox" checked={autoTools} onChange={event => setAutoTools(event.target.checked)} disabled={busy} />允许 Agent 读取当前文档（仅限当前文档）</label>
-      <small className={`agent-permission-note ${contextStatus}`}>
-        {autoTools
-          ? `已授权「${documentTitle}」的只读工具`
-          : "已关闭工具读取，仅依据文档卡片与用户已附材料"}
-      </small>
-      <div className="agent-vision">
-        <span>视觉能力 · {visionCapability === "supported" ? "已支持" : visionCapability === "unsupported" ? "不支持" : "未知"}</span>
+      <section className="agent-config-section">
+        <label className="agent-toggle"><input type="checkbox" checked={autoTools} onChange={event => setAutoTools(event.target.checked)} disabled={busy} />允许 Agent 读取当前文档（仅限当前文档）</label>
+        <small className={`agent-permission-note ${contextStatus}`}>
+          {autoTools
+            ? `已授权「${documentTitle}」的只读工具，禁止读取其他文档。`
+            : "已关闭工具读取，仅依据文档卡片与用户已附材料。"}
+        </small>
+      </section>
+      <section className="agent-config-section">
+        <div className="agent-setting-row"><span>Magpie 连接</span><strong>{status}</strong></div>
+        <button type="button" onClick={() => void refresh()} disabled={busy}>检测 Magpie 连接与模型</button>
+      </section>
+      <section className="agent-config-section">
+        <div className="agent-setting-row"><span>视觉能力</span><strong>{capabilityText(visionCapability)}</strong></div>
         {visionCapability === "unknown" && pills.some(pill => Boolean(pill.image)) && <button type="button" onClick={() => void probeVision()} disabled={busy}>仅探测合成 PNG</button>}
+        <small>未知能力只会使用固定内置合成 PNG 探测，不会发送用户截图。</small>
+      </section>
+    </div>
+  </div>;
+
+  return <div className="agent-sidebar" aria-label="Agent 侧栏">
+    <header className="agent-header">
+      <div><strong>Agent</strong><small>{documentTitle} · {modelSummary} · {permissionSummary}</small></div>
+      {view === "conversation"
+        ? <button type="button" onClick={() => setView(toggleAgentView(view))}>配置</button>
+        : <button type="button" onClick={() => setView(toggleAgentView(view))}>返回对话</button>}
+      <button type="button" onClick={onClose}>收起</button>
+    </header>
+    {view === "settings" ? settingsView : <>
+      {configurationNotice && <div className="agent-status-notice" role="status"><span>{noticeText}</span><button type="button" onClick={() => setView(toggleAgentView(view))}>打开配置</button></div>}
+      <div className="agent-pills" aria-label="已附材料">
+        {pills.length ? pills.map(pill => <button key={pill.id} onClick={() => removePill(pill.id)} title="移除材料">{pill.image ? "截图" : "选区"} · P{pill.pageIndex + 1} ×</button>) : <span>未附原文或截图</span>}
       </div>
-    </div>
-    <div className="agent-pills" aria-label="已附材料">
-      {pills.length ? pills.map(pill => <button key={pill.id} onClick={() => removePill(pill.id)} title="移除材料">{pill.image ? "截图" : "选区"} · P{pill.pageIndex + 1} ×</button>) : <span>未附原文或截图</span>}
-    </div>
-    <div className="agent-messages" aria-live="polite">
-      {messages.map(message => <article id={`agent-message-${message.id}`} key={message.id} className={`agent-message ${message.role}`}>
-        <div className="agent-message-label">{message.role === "user" ? "你" : message.role === "tool" ? message.toolName ?? "本地工具" : "PDFX"}</div>
-        {message.role === "tool"
-          ? <ActivityLog items={[{
-            id: message.id,
-            kind: "tool",
-            text: message.text,
-            status: "completed",
-            ...(message.toolName ? { toolName: message.toolName } : {}),
-            ...(message.disclosure ? { disclosure: message.disclosure } : {}),
-            ...(message.imageBytes ? { imageBytes: message.imageBytes } : {}),
-          }]} />
-          : <><ActivityLog items={message.process ?? []} /><MessageText message={message} onCitation={onCitation} /></>}
-        {message.disclosure && <small>披露 · {formatPageRanges(message.disclosure.pageIndices) || "当前文档"}</small>}
-        {message.imageBytes && <ImageMessage bytes={message.imageBytes} />}
-      </article>)}
-      <div ref={endRef} />
-    </div>
-    <form className="agent-compose" onSubmit={event => { event.preventDefault(); void send(); }}>
-      <textarea value={question} onChange={event => setQuestion(event.target.value)} disabled={busy} placeholder="只向当前文档提问…" rows={3} />
-      <div><span>{pills.length} 个 Context Pills</span>{busy ? <button type="button" onClick={() => void stop()}>停止</button> : <button type="submit" disabled={!question.trim() || !modelId}>发送</button>}</div>
-    </form>
+      <div className="agent-messages" aria-live="polite">
+        {messages.map(message => <article id={`agent-message-${message.id}`} key={message.id} className={`agent-message ${message.role}`}>
+          <div className="agent-message-label">{message.role === "user" ? "你" : message.role === "tool" ? message.toolName ?? "本地工具" : "PDFX"}</div>
+          {message.role === "tool"
+            ? <ActivityLog items={[{
+              id: message.id,
+              kind: "tool",
+              text: message.text,
+              status: "completed",
+              ...(message.toolName ? { toolName: message.toolName } : {}),
+              ...(message.disclosure ? { disclosure: message.disclosure } : {}),
+              ...(message.imageBytes ? { imageBytes: message.imageBytes } : {}),
+            }]} />
+            : <><ActivityLog items={message.process ?? []} /><MessageText message={message} onCitation={onCitation} /></>}
+          {message.disclosure && <small>披露 · {formatPageRanges(message.disclosure.pageIndices) || "当前文档"}</small>}
+          {message.imageBytes && <ImageMessage bytes={message.imageBytes} />}
+        </article>)}
+        <div ref={endRef} />
+      </div>
+      <form className="agent-compose" onSubmit={event => { event.preventDefault(); void send(); }}>
+        <textarea value={question} onChange={event => setQuestion(event.target.value)} disabled={busy} placeholder="只向当前文档提问…" rows={3} />
+        <div><span>{pills.length} 个 Context Pills</span>{busy ? <button type="button" onClick={() => void stop()}>停止</button> : <button type="submit" disabled={!question.trim() || !modelId}>发送</button>}</div>
+      </form>
+    </>}
   </div>;
 }

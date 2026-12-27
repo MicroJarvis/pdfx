@@ -6,6 +6,7 @@ import { cropRegion, selectText, type EvidencePill, type TextSelectionRequest } 
 import { geometryVersion } from "../ipc/region";
 import { resolveAnchor, type GroundedCitation } from "../ipc/grounding";
 import { AgentSidebar } from "./AgentSidebar";
+import { clampAgentPaneWidth, loadAgentPaneWidth, maxAgentPaneWidth, MIN_AGENT_PANE_WIDTH, MIN_PDF_PANE_WIDTH, resetAgentPaneWidth, saveAgentPaneWidth } from "./agentPane";
 import { layout, pageAt, pointsToCss, project, readingPoint, visible, type Bounds, type Layout } from "./layout";
 import { PaperLibraryList } from "./PaperLibraryList";
 import { browseReaderMode, escapeReaderMode, isReaderModePressed, toggleReaderMode, type ReaderMode, type SelectableReaderMode } from "./selectionMode";
@@ -264,6 +265,15 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError }: {
   const [activeCitation, setActiveCitation] = useState<GroundedCitation>();
   const [backlinks, setBacklinks] = useState<Record<number, string[]>>({});
   const [focusMessageId, setFocusMessageId] = useState<string>();
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const [agentWidth, setAgentWidth] = useState(() => {
+    const estimatedWorkspaceWidth = typeof window === "undefined" ? 1000 : Math.max(600, window.innerWidth - 280);
+    return clampAgentPaneWidth(loadAgentPaneWidth(), estimatedWorkspaceWidth);
+  });
+  const [workspaceWidth, setWorkspaceWidth] = useState(0);
+  const agentWidthRef = useRef(agentWidth);
+  const [resizingAgent, setResizingAgent] = useState(false);
+  const previousUserSelect = useRef<string | undefined>(undefined);
   const updateBacklinks = useCallback((next: Record<number, string[]>) => setBacklinks(next), []);
   const fail = useCallback((reason: unknown) => {
     const code = errorCode(reason);
@@ -408,6 +418,53 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError }: {
       setBox(next);
     }
   };
+  const resizeAgent = (requested: number, persist = true) => {
+    const availableWorkspaceWidth = workspaceRef.current?.clientWidth ?? MIN_AGENT_PANE_WIDTH + MIN_PDF_PANE_WIDTH;
+    setWorkspaceWidth(availableWorkspaceWidth);
+    const next = clampAgentPaneWidth(requested, availableWorkspaceWidth);
+    agentWidthRef.current = next;
+    setAgentWidth(next);
+    if (persist) saveAgentPaneWidth(next);
+  };
+  const beginAgentResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    previousUserSelect.current = document.body.style.userSelect;
+    document.body.style.userSelect = "none";
+    setResizingAgent(true);
+  };
+  const moveAgentResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!resizingAgent || !workspaceRef.current) return;
+    const bounds = workspaceRef.current.getBoundingClientRect();
+    resizeAgent(bounds.right - event.clientX, false);
+  };
+  const endAgentResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!resizingAgent) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    document.body.style.userSelect = previousUserSelect.current ?? "";
+    previousUserSelect.current = undefined;
+    setResizingAgent(false);
+    saveAgentPaneWidth(agentWidthRef.current);
+  };
+  const adjustAgentResize = (delta: number) => resizeAgent(agentWidth + delta);
+  useLayoutEffect(() => {
+    if (!agentOpen || !workspaceRef.current) return;
+    const workspace = workspaceRef.current;
+    const fit = () => {
+      setWorkspaceWidth(workspace.clientWidth);
+      agentWidthRef.current = clampAgentPaneWidth(agentWidthRef.current, workspace.clientWidth);
+      setAgentWidth(agentWidthRef.current);
+      saveAgentPaneWidth(agentWidthRef.current);
+    };
+    const observer = new ResizeObserver(fit);
+    observer.observe(workspace);
+    fit();
+    return () => observer.disconnect();
+  }, [agentOpen]);
+  useEffect(() => () => {
+    if (previousUserSelect.current !== undefined) document.body.style.userSelect = previousUserSelect.current;
+  }, []);
   useLayoutEffect(() => {
     if (!box.width || initialPageApplied.current) return;
     initialPageApplied.current = true;
@@ -500,7 +557,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError }: {
       <button aria-pressed={isReaderModePressed(mode, "region")} onClick={() => changeMode("region")}>框选</button>
       <button aria-pressed={agentOpen} aria-expanded={agentOpen} onClick={() => setAgentOpen(open => !open)}>Agent</button>
     </nav>
-    <div className="viewer-workspace">
+    <div ref={workspaceRef} className={`viewer-workspace${resizingAgent ? " resizing-agent" : ""}`}>
       <div className="pdf-pane">
         <main ref={ref} className="viewport" data-view={view.viewRev} data-zoom={zoom} data-render-zoom={view.zoom} data-height={pages.height} tabIndex={0} aria-label="PDF 原版页面">
           <div className="strip" style={{ width: pages.width, height: pages.track }}>
@@ -528,12 +585,23 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError }: {
           {pills.map(pill => <PillPreview key={pill.id} pill={pill} remove={() => setPills(old => old.filter(item => item.id !== pill.id))} />)}
         </aside>}
       </div>
-      {agentOpen && <div className="agent-dock">
-        <AgentSidebar doc={doc} documentTitle={documentTitle} currentPage={current} pills={pills}
-          removePill={id => setPills(old => old.filter(pill => pill.id !== id))} onError={fail}
-          onClose={() => setAgentOpen(false)} onCitation={onCitation}
-          onBacklinks={updateBacklinks} focusMessageId={focusMessageId} />
-      </div>}
+      {agentOpen && <>
+        <div className="pane-resizer" role="separator" aria-label="调整 PDF 与 Agent 分栏宽度"
+          aria-orientation="vertical" aria-valuemin={Math.min(MIN_AGENT_PANE_WIDTH, maxAgentPaneWidth(workspaceWidth || workspaceRef.current?.clientWidth || 0))}
+          aria-valuemax={maxAgentPaneWidth(workspaceWidth || workspaceRef.current?.clientWidth || 0)} aria-valuenow={Math.round(agentWidth)} tabIndex={0}
+          onPointerDown={beginAgentResize} onPointerMove={moveAgentResize} onPointerUp={endAgentResize} onPointerCancel={endAgentResize}
+          onDoubleClick={() => resizeAgent(resetAgentPaneWidth(workspaceRef.current?.clientWidth ?? 0))}
+          onKeyDown={event => {
+            if (event.key === "ArrowLeft") { event.preventDefault(); adjustAgentResize(-16); }
+            if (event.key === "ArrowRight") { event.preventDefault(); adjustAgentResize(16); }
+          }} />
+        <div className="agent-dock" style={{ width: agentWidth, flexBasis: agentWidth }}>
+          <AgentSidebar doc={doc} documentTitle={documentTitle} currentPage={current} pills={pills}
+            removePill={id => setPills(old => old.filter(pill => pill.id !== id))} onError={fail}
+            onClose={() => setAgentOpen(false)} onCitation={onCitation}
+            onBacklinks={updateBacklinks} focusMessageId={focusMessageId} />
+        </div>
+      </>}
     </div>
     <footer><span>只读 · {dpr}×</span><span data-index={index}>{index}</span><code title={doc.docId}>SHA-256　{shortDigest(doc.docId)}…</code></footer>
   </>;
