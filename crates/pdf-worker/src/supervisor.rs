@@ -3,7 +3,8 @@ mod index;
 use crate::{process::Process, sha256, wire::*};
 pub use index::IndexStatus;
 use pdfx_contracts::{
-    DocId, ErrorCode,
+    CropInput, DocId, ErrorCode, GeometryVersion, PageIndex, Quad, Rect, TextEvidence,
+    TextSelection,
     stream::{Cursor, Envelope, Stream, Terminal},
 };
 use serde::Serialize;
@@ -48,7 +49,14 @@ struct Snapshot {
 pub enum Action {
     Health,
     Open(PathBuf),
-    Render { doc_handle: String, args: Render },
+    Render {
+        doc_handle: String,
+        args: Render,
+    },
+    Crop {
+        doc_handle: String,
+        input: CropInput,
+    },
 }
 
 #[derive(Debug)]
@@ -56,6 +64,7 @@ pub enum Output {
     Ready(u32),
     Opened(Document),
     Rendered(Bitmap, Vec<u8>),
+    Cropped(Crop, Vec<u8>),
 }
 
 #[derive(Debug)]
@@ -143,6 +152,13 @@ impl Session {
                 }
                 self.view_rev = args.view_rev;
             }
+        }
+        if let Action::Crop { doc_handle, input } = action {
+            let snap = self.snapshot.as_ref().ok_or(ErrorCode::StaleHandle)?;
+            if *doc_handle != snap.data.doc_handle {
+                return Err(ErrorCode::StaleHandle);
+            }
+            input.validate(snap.data.page_count as u32)?;
         }
         let (stop, rx) = oneshot::channel();
         self.requests.insert(key.request_id.clone());
@@ -368,8 +384,141 @@ impl Supervisor {
                     .await?;
                 (Output::Rendered(info, pixels), None)
             }
+            Action::Crop { input, .. } => {
+                let snap = self
+                    .session
+                    .lock()
+                    .unwrap()
+                    .snapshot
+                    .clone()
+                    .ok_or(ErrorCode::StaleHandle)?;
+                snap.data.check_access()?;
+                let (page_index, bbox) = input.validate(snap.data.page_count as u32)?;
+                let args = CropRequest {
+                    page_index: page_index.get(),
+                    bbox: bbox.bounds(),
+                    dpi: input.dpi,
+                };
+                let expected = args.bitmap(&snap.data.pages)?;
+                let (info, png) = active
+                    .crop(key, args, expected, &snap.bytes, &snap.data.pages)
+                    .await?;
+                (Output::Cropped(info, png), None)
+            }
         };
         *slot = Some(active);
         Ok(result)
+    }
+}
+
+impl Supervisor {
+    pub fn select_text(
+        &self,
+        epoch: u32,
+        handle: &str,
+        page_index: u32,
+        bbox: [f64; 4],
+    ) -> Result<TextSelection, ErrorCode> {
+        let count = self.session.lock().unwrap().authorize(epoch, handle)?;
+        let page = PageIndex::new(page_index, count)?;
+        let rect = Rect::try_from(bbox).map_err(|_| ErrorCode::GeometryUnsafe)?;
+        let text = self.text_page(epoch, handle, page.get())?;
+        let mut selected = vec![false; text.glyphs.len()];
+        let [u0, v0, u1, v1] = rect.bounds();
+        for (i, glyph) in text.glyphs.iter().enumerate() {
+            let [l, t, r, b] = glyph.bbox;
+            let cx = (l + r) * 0.5;
+            let cy = (t + b) * 0.5;
+            selected[i] = cx >= u0 && cx <= u1 && cy >= v0 && cy <= v1;
+        }
+        let mut quads = Vec::new();
+        let mut spans = Vec::new();
+        for line in &text.lines {
+            if line.role != pdfx_paper::Role::Body {
+                continue;
+            }
+            let mut run: Vec<usize> = Vec::new();
+            let mut flush = |run: &mut Vec<usize>| {
+                if run.is_empty() {
+                    return;
+                }
+                let mut left: f64 = 1.;
+                let mut top: f64 = 1.;
+                let mut right: f64 = 0.;
+                let mut bottom: f64 = 0.;
+                for &i in run.iter() {
+                    let [l, t, r, b] = text.glyphs[i].bbox;
+                    left = left.min(l);
+                    top = top.min(t);
+                    right = right.max(r);
+                    bottom = bottom.max(b);
+                }
+                if let Ok(r) = Rect::try_from([left, top, right, bottom]) {
+                    quads.extend(run.iter().map(|&i| Quad(text.glyphs[i].quad())));
+                    spans.push((r, run.clone()));
+                }
+                run.clear();
+            };
+            for i in line.glyphs.clone() {
+                let i = i as usize;
+                if selected[i] {
+                    run.push(i);
+                } else {
+                    flush(&mut run);
+                }
+            }
+            flush(&mut run);
+        }
+        if spans.is_empty() {
+            return Ok(TextSelection {
+                group_id: Uuid::new_v4().to_string(),
+                evidence: vec![],
+            });
+        }
+        let mut left: f64 = 1.;
+        let mut top: f64 = 1.;
+        let mut right: f64 = 0.;
+        let mut bottom: f64 = 0.;
+        let mut excerpt = String::new();
+        for (n, (span, glyphs)) in spans.iter().enumerate() {
+            let [l, t, r, b] = span.bounds();
+            left = left.min(l);
+            top = top.min(t);
+            right = right.max(r);
+            bottom = bottom.max(b);
+            let picked: std::collections::HashSet<_> = glyphs.iter().copied().collect();
+            let offsets: Vec<_> = text
+                .source
+                .iter()
+                .enumerate()
+                .filter_map(|(offset, source)| {
+                    source.and_then(|i| picked.contains(&(i as usize)).then_some(offset))
+                })
+                .collect();
+            let mut part = String::new();
+            if let (Some(first), Some(last)) = (offsets.first(), offsets.last()) {
+                part.extend(text.text.chars().skip(*first).take(*last - *first + 1));
+            }
+            let part = part.trim();
+            if !part.is_empty() {
+                if n > 0 {
+                    excerpt.push('\n');
+                }
+                excerpt.push_str(part);
+            }
+        }
+        let bbox =
+            Rect::try_from([left, top, right, bottom]).map_err(|_| ErrorCode::GeometryUnsafe)?;
+        Ok(TextSelection {
+            group_id: Uuid::new_v4().to_string(),
+            evidence: vec![TextEvidence {
+                anchor_id: format!("text_{}", Uuid::new_v4()),
+                page_index: page,
+                geometry_version: GeometryVersion::VisualNormalizedV1,
+                bbox,
+                quads,
+                text: excerpt,
+            }],
+        })
     }
 }

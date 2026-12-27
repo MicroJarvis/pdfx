@@ -94,7 +94,7 @@ impl Supervisor {
 }
 
 impl Session {
-    fn authorize(&self, epoch: u32, handle: &str) -> Result<u32, ErrorCode> {
+    pub(super) fn authorize(&self, epoch: u32, handle: &str) -> Result<u32, ErrorCode> {
         let snap = self.snapshot.as_ref().ok_or(ErrorCode::StaleHandle)?;
         if self.epoch != epoch || snap.data.doc_handle != handle {
             return Err(ErrorCode::StaleHandle);

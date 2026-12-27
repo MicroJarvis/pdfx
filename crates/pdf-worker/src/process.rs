@@ -176,4 +176,32 @@ impl Process {
             _ => Err(ErrorCode::ProtocolError),
         }
     }
+
+    pub async fn crop(
+        &mut self,
+        key: &Envelope,
+        args: CropRequest,
+        expected: Crop,
+        bytes: &[u8],
+        pages: &[Page],
+    ) -> Result<(Crop, Vec<u8>), ErrorCode> {
+        self.restore(key, bytes, pages).await?;
+        match self.call(key, Command::Crop(args), &[]).await? {
+            Response::Cropped(crop)
+                if crop.page_index == expected.page_index
+                    && crop.pixel_rect == expected.pixel_rect
+                    && crop.width == expected.width
+                    && crop.height == expected.height
+                    && crop.byte_length <= 5 * 1024 * 1024 =>
+            {
+                let mut encoded = vec![0; crop.byte_length];
+                self.output.read_exact(&mut encoded).await.map_err(broken)?;
+                if encoded.len() < 24 || &encoded[..8] != b"\x89PNG\r\n\x1a\n" {
+                    return Err(ErrorCode::ProtocolError);
+                }
+                Ok((crop, encoded))
+            }
+            _ => Err(ErrorCode::ProtocolError),
+        }
+    }
 }

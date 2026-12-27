@@ -66,6 +66,20 @@ section {
   overflow: hidden;
 }
 canvas { position: absolute; display: block; }
+.page-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  touch-action: none;
+  cursor: crosshair;
+}
+.selection-draft, .selection-mark {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 2px;
+}
+.selection-draft { background: #e4b44240; border: 1px solid #b17b00; }
+.selection-mark { background: #e4b44245; outline: 1px solid #b17b00; }
 aside {
   position: absolute;
   left: 50%;
@@ -76,4 +90,29 @@ aside {
   box-shadow: 0 2px 10px #20383230;
   border-radius: 8px;
 }
+.context-tray {
+  left: auto;
+  right: 18px;
+  bottom: 56px;
+  transform: none;
+  width: min(320px, calc(100vw - 36px));
+  max-height: min(65vh, 560px);
+  overflow: auto;
+  padding: 0;
+}
+.context-tray > header {
+  position: sticky;
+  top: 0;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-bottom: 1px solid #d9e2dd;
+  z-index: 1;
+}
+.context-tray > header strong { font-size: 13px; letter-spacing: 0; }
+.context-pill { padding: 8px 10px; border-bottom: 1px solid #e7ece9; }
+.pill-heading { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: #50655f; }
+.pill-heading button { padding: 0 4px; font-size: 18px; }
+.context-pill p { margin: 5px 0 0; white-space: pre-wrap; color: #203832; }
+.context-pill img { display: block; width: 100%; height: auto; margin-top: 5px; background: #f5f7f5; }
+.context-pill small { display: block; margin-top: 4px; color: #50655f; }
 [role="alert"] { color: #913921; }
