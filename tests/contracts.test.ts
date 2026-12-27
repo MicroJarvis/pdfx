@@ -89,5 +89,6 @@ it("keeps the two Magpie slots independent and preserves unknown vision", () => 
   validateSlotSelection(settings, catalogue);
   expect(visualCapability(catalogue.data[0]!)).toBe("supported");
   expect(visualCapability(catalogue.data[1]!)).toBe("unknown");
+  expect(visualCapability({ id: "null-modalities", modalities: null })).toBe("unknown");
   expect(() => validateSlotSelection({ ...settings, translation: { modelId: "missing", protocol: null } }, catalogue)).toThrow(TypeError);
 });

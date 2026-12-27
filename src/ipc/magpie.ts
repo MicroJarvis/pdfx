@@ -106,8 +106,8 @@ export async function saveMagpieSettings(settings: MagpieSettings): Promise<void
 }
 
 /** Unknown vision is tested only with the fixed built-in synthetic PNG. */
-export async function probeSyntheticVision(modelId: string, confirmed: boolean, manual?: string): Promise<VisionProbeResult> {
-  return invoke("magpie_probe_vision", { manual: manual ?? null, modelId, confirmed });
+export async function probeSyntheticVision(modelId: string, confirmed: boolean, manual?: string, protocol?: Protocol): Promise<VisionProbeResult> {
+  return invoke("magpie_probe_vision", { manual: manual ?? null, modelId, confirmed, protocol: protocol ?? null });
 }
 
 export async function cancelMagpieStream(streamId: string): Promise<boolean> {
@@ -119,7 +119,7 @@ export async function streamMagpie(input: MagpieStreamInput): Promise<MagpieStre
 }
 
 export function visualCapability(model: MagpieModel): Capability {
-  if (model.modalities === undefined) return "unknown";
+  if (model.modalities === undefined || model.modalities === null) return "unknown";
   const serialized = JSON.stringify(model.modalities).toLowerCase();
   return serialized.includes("image") ? "supported" : "unsupported";
 }

@@ -1,11 +1,11 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import type { AgentContextKind, AgentContextPill, AgentToolDisclosure, DocId, GeometryVersion } from "../../contracts/bindings";
 import type { EvidencePill } from "./selection";
 import { geometryVersion } from "./region";
-import { cancelMagpieStream, type Protocol } from "./magpie";
+import { cancelMagpieStream, type Capability, type Protocol } from "./magpie";
 
 export type AgentEvent =
-  | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "accepted"; data: { turnId: string; sessionId: string; maxToolSteps: number } }
+  | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "accepted"; data: { turnId: string; sessionId: string; maxToolSteps: number; toolCapability: "supported" | "unsupported" | "unknown"; visionCapability: "supported" | "unsupported" | "unknown" } }
   | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "delta"; data: { text: string } }
   | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "image"; data: { bytes: number[] } }
   | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "tool_pending"; data: { callId: string; name: string; arguments: string; disclosure: AgentToolDisclosure } }
@@ -63,8 +63,8 @@ function parseEvent(value: unknown): AgentEvent {
   switch (item.type) {
     case "accepted": {
       const data = item.data as Record<string, unknown>;
-      protocol(data && isIdentifier(data.turnId) && isIdentifier(data.sessionId) && Number.isInteger(data.maxToolSteps));
-      return { ...base, type: "accepted", data: { turnId: data.turnId as string, sessionId: data.sessionId as string, maxToolSteps: data.maxToolSteps as number } };
+      protocol(data && isIdentifier(data.turnId) && isIdentifier(data.sessionId) && Number.isInteger(data.maxToolSteps) && ["supported", "unsupported", "unknown"].includes(data.toolCapability as string) && ["supported", "unsupported", "unknown"].includes(data.visionCapability as string));
+      return { ...base, type: "accepted", data: { turnId: data.turnId as string, sessionId: data.sessionId as string, maxToolSteps: data.maxToolSteps as number, toolCapability: data.toolCapability as "supported" | "unsupported" | "unknown", visionCapability: data.visionCapability as "supported" | "unsupported" | "unknown" } };
     }
     case "delta": {
       const data = item.data as Record<string, unknown>;
@@ -97,6 +97,12 @@ function parseEvent(value: unknown): AgentEvent {
     default:
       throw new Error("PROTOCOL_ERROR");
   }
+}
+
+export function parseAgentEvent(value: unknown, expected: Pick<AgentStreamInput, "requestId" | "streamId" | "epoch">, seq: number): AgentEvent {
+  const event = parseEvent(value);
+  protocol(event.requestId === expected.requestId && event.streamId === expected.streamId && event.epoch === expected.epoch && event.seq === seq);
+  return event;
 }
 
 export function parseAgentEvents(value: unknown, expected: Pick<AgentStreamInput, "requestId" | "streamId" | "epoch">): AgentEvent[] {
@@ -132,24 +138,105 @@ export function contextPillInput(pill: EvidencePill, docId: DocId): AgentContext
   };
 }
 
-export async function startAgent(input: AgentStreamInput): Promise<AgentEvent[]> {
-  const raw = await invoke<unknown>("agent_stream", { input });
-  return parseAgentEvents(raw, input);
+export function contextPillInputs(pills: EvidencePill[], docId: DocId, capability: Capability): AgentContextPill[] {
+  return pills
+    .filter(pill => !pill.image || capability === "supported")
+    .map(pill => contextPillInput(pill, docId));
+}
+
+export async function startAgent(input: AgentStreamInput, onEvent?: (event: AgentEvent) => void): Promise<AgentEvent[]> {
+  const events: AgentEvent[] = [];
+  let terminal = false;
+  const channel = new Channel<unknown>((raw) => {
+    const event = parseAgentEvent(raw, input, events.length);
+    protocol(!terminal);
+    if (event.type === "terminal") terminal = true;
+    events.push(event);
+    onEvent?.(event);
+  });
+  await invoke("agent_stream", { input, onEvent: channel });
+  protocol(events.length > 0 && terminal);
+  return events;
 }
 
 export async function cancelAgent(streamId: string): Promise<boolean> {
   return cancelMagpieStream(streamId);
 }
 
-function storageKey(docId: DocId) {
+function legacyStorageKey(docId: DocId) {
   return `pdfx.agent.session.${docId}`;
+}
+
+function slotStorageKey(docId: DocId, slot: 0 | 1) {
+  return `pdfx.agent.session.${docId}.slot.${slot}`;
+}
+
+interface StoredSessionEnvelope {
+  version: 1;
+  docId: DocId;
+  generation: number;
+  messages: AgentStoredMessage[];
+  checksum: string;
+}
+
+function checksum(value: unknown): string {
+  const serialized = JSON.stringify(value);
+  let first = 2166136261;
+  let second = 0x9e3779b9;
+  for (let index = 0; index < serialized.length; index++) {
+    const code = serialized.charCodeAt(index);
+    first = Math.imul(first ^ code, 16777619) >>> 0;
+    second = Math.imul(second ^ (code + index), 2246822519) >>> 0;
+  }
+  return `${first.toString(16).padStart(8, "0")}${second.toString(16).padStart(8, "0")}`;
+}
+
+function validStoredMessage(value: unknown): value is AgentStoredMessage {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  if (!isIdentifier(item.id) || !["user", "assistant", "tool"].includes(item.role as string) || typeof item.text !== "string" || item.text.length > 64 * 1024 || !Number.isInteger(item.createdAt)) return false;
+  if (item.toolName !== undefined && (typeof item.toolName !== "string" || item.toolName.length === 0 || item.toolName.length > 128)) return false;
+  if (item.disclosure !== undefined && !isDisclosure(item.disclosure)) return false;
+  if (item.imageBytes !== undefined && (!Array.isArray(item.imageBytes) || item.imageBytes.length > 5 * 1024 * 1024 || !item.imageBytes.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255))) return false;
+  return true;
+}
+
+function validStoredMessages(value: unknown): value is AgentStoredMessage[] {
+  return Array.isArray(value) && value.length <= 256 && value.every(validStoredMessage) && value.reduce((total, message) => total + (message.imageBytes?.length ?? 0), 0) <= 8 * 1024 * 1024;
+}
+
+function parseEnvelope(value: unknown, docId: DocId): StoredSessionEnvelope | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const item = value as Record<string, unknown>;
+  if (item.version !== 1 || item.docId !== docId || !Number.isInteger(item.generation) || (item.generation as number) < 0 || !validStoredMessages(item.messages) || typeof item.checksum !== "string") return undefined;
+  const payload = { version: 1 as const, docId, generation: item.generation as number, messages: item.messages as AgentStoredMessage[] };
+  return checksum(payload) === item.checksum ? { ...payload, checksum: item.checksum } : undefined;
+}
+
+function readEnvelopes(docId: DocId): StoredSessionEnvelope[] {
+  if (typeof localStorage === "undefined") return [];
+  const values: StoredSessionEnvelope[] = [];
+  for (const slot of [0, 1] as const) {
+    try {
+      const raw = localStorage.getItem(slotStorageKey(docId, slot));
+      if (raw) {
+        const parsed = parseEnvelope(JSON.parse(raw), docId);
+        if (parsed) values.push(parsed);
+      }
+    } catch {
+      // A damaged slot is ignored while the other slot remains recoverable.
+    }
+  }
+  return values;
 }
 
 export function loadAgentMessages(docId: DocId): AgentStoredMessage[] {
   if (typeof localStorage === "undefined") return [];
+  const envelopes = readEnvelopes(docId);
+  if (envelopes.length) return envelopes.sort((a, b) => b.generation - a.generation)[0]!.messages;
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(storageKey(docId)) ?? "[]");
-    return Array.isArray(value) ? value.filter(item => item && typeof item === "object") as AgentStoredMessage[] : [];
+    const legacy = JSON.parse(localStorage.getItem(legacyStorageKey(docId)) ?? "null");
+    return validStoredMessages(legacy) ? legacy : [];
   } catch {
     return [];
   }
@@ -163,5 +250,17 @@ export function saveAgentMessages(docId: DocId, messages: AgentStoredMessage[]):
     imageBytes: message.imageBytes && messages.indexOf(message) >= messages.length - 2 ? message.imageBytes : undefined,
     text: messages.indexOf(message) < messages.length - 8 ? message.text.slice(0, 280) : message.text,
   }));
-  localStorage.setItem(storageKey(docId), JSON.stringify(compact));
+  if (!validStoredMessages(compact)) return;
+  const latest = readEnvelopes(docId).reduce((generation, envelope) => Math.max(generation, envelope.generation), -1);
+  const generation = latest + 1;
+  const payload = { version: 1 as const, docId, generation, messages: compact };
+  const envelope: StoredSessionEnvelope = { ...payload, checksum: checksum(payload) };
+  const slot = (generation % 2) as 0 | 1;
+  try {
+    // Double-slot commit keeps the previous valid snapshot until the new slot
+    // has been completely written and validated on the next load.
+    localStorage.setItem(slotStorageKey(docId, slot), JSON.stringify(envelope));
+  } catch {
+    // Keep the last valid slot when storage is full or unavailable.
+  }
 }

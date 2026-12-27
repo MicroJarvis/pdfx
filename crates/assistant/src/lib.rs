@@ -332,7 +332,7 @@ impl ModelInfo {
         if endpoints.to_string().to_ascii_lowercase().contains(needle) {
             Capability::Supported
         } else {
-            Capability::Unknown
+            Capability::Unsupported
         }
     }
 }
@@ -352,7 +352,7 @@ pub enum Capability {
     Unknown,
 }
 fn visual_capability(value: Option<&Value>) -> Capability {
-    let Some(value) = value else {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
         return Capability::Unknown;
     };
     let hay = value.to_string().to_ascii_lowercase();
@@ -1364,6 +1364,7 @@ fn emit_terminal(
     epoch: u32,
     seq: &mut u32,
     terminal: StreamEventKind,
+    on_event: &mut Option<&mut dyn FnMut(&StreamEvent)>,
 ) {
     if !events.iter().any(|event| {
         matches!(
@@ -1371,8 +1372,23 @@ fn emit_terminal(
             StreamEventKind::Completed | StreamEventKind::Cancelled | StreamEventKind::Failed(_)
         )
     }) {
-        events.push(stream_event(request_id, stream_id, epoch, seq, terminal));
+        push_stream_event(
+            events,
+            stream_event(request_id, stream_id, epoch, seq, terminal),
+            on_event,
+        );
     }
+}
+
+fn push_stream_event(
+    events: &mut Vec<StreamEvent>,
+    event: StreamEvent,
+    on_event: &mut Option<&mut dyn FnMut(&StreamEvent)>,
+) {
+    if let Some(on_event) = on_event.as_deref_mut() {
+        on_event(&event);
+    }
+    events.push(event);
 }
 
 /// Execute one POST over a verified loopback peer and consume its SSE body
@@ -1419,7 +1435,36 @@ pub fn stream_protocol_with_history(
 ) -> Result<Vec<StreamEvent>, GatewayError> {
     let body = build_protocol_request_with_history(protocol, model, material, history)?;
     stream_protocol_body(
-        endpoint, protocol, &body, request_id, stream_id, epoch, control,
+        endpoint, protocol, &body, request_id, stream_id, epoch, control, None,
+    )
+}
+
+/// Execute one streaming model step and invoke the callback as each decoded
+/// SSE item is available. The returned vector remains available for callers
+/// that need to inspect the complete step after the callback has run.
+#[allow(clippy::too_many_arguments)]
+pub fn stream_protocol_with_history_streaming<F: FnMut(&StreamEvent)>(
+    endpoint: &MagpieEndpoint,
+    protocol: Protocol,
+    model: &str,
+    material: &PromptMaterial,
+    history: &[ConversationMessage],
+    request_id: &str,
+    stream_id: &str,
+    epoch: u32,
+    control: &StreamControl,
+    mut on_event: F,
+) -> Result<Vec<StreamEvent>, GatewayError> {
+    let body = build_protocol_request_with_history(protocol, model, material, history)?;
+    stream_protocol_body(
+        endpoint,
+        protocol,
+        &body,
+        request_id,
+        stream_id,
+        epoch,
+        control,
+        Some(&mut on_event),
     )
 }
 
@@ -1432,6 +1477,7 @@ fn stream_protocol_body(
     stream_id: &str,
     epoch: u32,
     control: &StreamControl,
+    mut on_event: Option<&mut dyn FnMut(&StreamEvent)>,
 ) -> Result<Vec<StreamEvent>, GatewayError> {
     if request_id.is_empty()
         || stream_id.is_empty()
@@ -1457,6 +1503,7 @@ fn stream_protocol_body(
                 epoch,
                 &mut seq,
                 terminal,
+                &mut on_event,
             );
             return Ok(events);
         }
@@ -1478,6 +1525,7 @@ fn stream_protocol_body(
                             epoch,
                             &mut seq,
                             StreamEventKind::Failed(error),
+                            &mut on_event,
                         );
                         return Ok(events);
                     }
@@ -1493,33 +1541,46 @@ fn stream_protocol_body(
                             epoch,
                             &mut seq,
                             StreamEventKind::Failed(error),
+                            &mut on_event,
                         );
                         return Ok(events);
                     }
                 };
                 for item in decoded.iter().skip(emitted_items) {
                     match item {
-                        StreamItem::Text(text) => events.push(stream_event(
-                            request_id,
-                            stream_id,
-                            epoch,
-                            &mut seq,
-                            StreamEventKind::Text(text.clone()),
-                        )),
-                        StreamItem::Image(image) => events.push(stream_event(
-                            request_id,
-                            stream_id,
-                            epoch,
-                            &mut seq,
-                            StreamEventKind::Image(image.clone()),
-                        )),
-                        StreamItem::Tool(tool) => events.push(stream_event(
-                            request_id,
-                            stream_id,
-                            epoch,
-                            &mut seq,
-                            StreamEventKind::Tool(tool.clone()),
-                        )),
+                        StreamItem::Text(text) => push_stream_event(
+                            &mut events,
+                            stream_event(
+                                request_id,
+                                stream_id,
+                                epoch,
+                                &mut seq,
+                                StreamEventKind::Text(text.clone()),
+                            ),
+                            &mut on_event,
+                        ),
+                        StreamItem::Image(image) => push_stream_event(
+                            &mut events,
+                            stream_event(
+                                request_id,
+                                stream_id,
+                                epoch,
+                                &mut seq,
+                                StreamEventKind::Image(image.clone()),
+                            ),
+                            &mut on_event,
+                        ),
+                        StreamItem::Tool(tool) => push_stream_event(
+                            &mut events,
+                            stream_event(
+                                request_id,
+                                stream_id,
+                                epoch,
+                                &mut seq,
+                                StreamEventKind::Tool(tool.clone()),
+                            ),
+                            &mut on_event,
+                        ),
                         StreamItem::Done => {
                             saw_done = true;
                             emit_terminal(
@@ -1529,6 +1590,7 @@ fn stream_protocol_body(
                                 epoch,
                                 &mut seq,
                                 StreamEventKind::Completed,
+                                &mut on_event,
                             );
                         }
                         StreamItem::Failed(error) => emit_terminal(
@@ -1538,6 +1600,7 @@ fn stream_protocol_body(
                             epoch,
                             &mut seq,
                             StreamEventKind::Failed(error.clone()),
+                            &mut on_event,
                         ),
                     }
                 }
@@ -1555,6 +1618,7 @@ fn stream_protocol_body(
                         epoch,
                         &mut seq,
                         StreamEventKind::Cancelled,
+                        &mut on_event,
                     );
                 } else if let Ok(frames) = parser.finish() {
                     all_events.extend(frames);
@@ -1566,6 +1630,7 @@ fn stream_protocol_body(
                             epoch,
                             &mut seq,
                             StreamEventKind::Failed(GatewayError::StreamBroken),
+                            &mut on_event,
                         );
                     }
                 } else {
@@ -1576,6 +1641,7 @@ fn stream_protocol_body(
                         epoch,
                         &mut seq,
                         StreamEventKind::Failed(GatewayError::StreamBroken),
+                        &mut on_event,
                     );
                 }
                 return Ok(events);
@@ -1593,6 +1659,7 @@ fn stream_protocol_body(
                     epoch,
                     &mut seq,
                     terminal,
+                    &mut on_event,
                 );
                 return Ok(events);
             }
@@ -1802,6 +1869,33 @@ mod tests {
             request.extend_from_slice(&part[..count]);
             if request.windows(4).any(|window| window == b"\r\n\r\n") {
                 return;
+            }
+        }
+    }
+
+    fn read_http_request(stream: &mut std::net::TcpStream) -> (String, Vec<u8>) {
+        let mut request = Vec::new();
+        let mut part = [0_u8; 4096];
+        loop {
+            let count = stream.read(&mut part).unwrap();
+            request.extend_from_slice(&part[..count]);
+            let Some(marker) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
+                continue;
+            };
+            let headers = String::from_utf8_lossy(&request[..marker]);
+            let content_length = headers
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("Content-Length:")
+                        .or_else(|| line.strip_prefix("content-length:"))
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                })
+                .unwrap_or(0);
+            if request.len() >= marker + 4 + content_length {
+                return (
+                    headers.into_owned(),
+                    request[marker + 4..marker + 4 + content_length].to_vec(),
+                );
             }
         }
     }
@@ -2038,7 +2132,243 @@ mod tests {
         assert_eq!(anthropic["content"][0]["type"], "tool_result");
         let chat = build_tool_result(Protocol::OpenAiChatCompletions, &result).unwrap();
         assert_eq!(chat["role"], "tool");
-        assert_eq!(chat["image_follow_up"]["role"], "user");
+        assert!(chat.get("image_follow_up").is_none());
+        assert!(chat["content"].as_str().unwrap().contains("tool-image:c"));
+    }
+
+    #[test]
+    fn continuation_keeps_initial_user_material_for_all_protocols() {
+        let material = PromptMaterial {
+            system: Some("guard".into()),
+            text: "original question".into(),
+            images: vec![vec![1, 2, 3]],
+            tools: vec![ToolDefinition {
+                name: "lookup".into(),
+                description: "look up text".into(),
+                parameters: json!({"type":"object"}),
+            }],
+            ..Default::default()
+        };
+        let history = vec![
+            ConversationMessage::Assistant {
+                text: "checking".into(),
+                tool_calls: vec![ToolCall {
+                    id: "call-1".into(),
+                    name: "lookup".into(),
+                    arguments: "{}".into(),
+                }],
+            },
+            ConversationMessage::Tool {
+                call_id: "call-1".into(),
+                output: "local result".into(),
+                image_png: Some(vec![9, 8, 7]),
+            },
+        ];
+        for protocol in [
+            Protocol::AnthropicMessages,
+            Protocol::OpenAiResponses,
+            Protocol::OpenAiChatCompletions,
+        ] {
+            let body: Value = serde_json::from_slice(
+                &build_protocol_request_with_history(protocol, "model", &material, &history)
+                    .unwrap(),
+            )
+            .unwrap();
+            match protocol {
+                Protocol::AnthropicMessages => {
+                    let messages = body["messages"].as_array().unwrap();
+                    assert_eq!(messages[0]["content"][0]["text"], "original question");
+                    assert_eq!(messages[0]["content"][1]["type"], "image");
+                    assert_eq!(messages.len(), 3);
+                }
+                Protocol::OpenAiResponses => {
+                    let input = body["input"].as_array().unwrap();
+                    assert_eq!(input[0]["content"][0]["text"], "original question");
+                    assert_eq!(input[0]["content"][1]["type"], "input_image");
+                    assert_eq!(input.len(), 4);
+                }
+                Protocol::OpenAiChatCompletions => {
+                    let messages = body["messages"].as_array().unwrap();
+                    assert_eq!(messages[1]["role"], "user");
+                    assert_eq!(messages[1]["content"][0]["text"], "original question");
+                    assert_eq!(messages[1]["content"][1]["type"], "image_url");
+                    assert_eq!(messages.len(), 4);
+                    assert!(messages.iter().all(|message| {
+                        message["role"] != "user"
+                            || message["content"][0]["text"] == "original question"
+                            || message["content"].is_array()
+                                && message["content"][0]["type"] == "text"
+                    }));
+                    assert!(messages.iter().all(|message| {
+                        message["content"]
+                            .to_string()
+                            .contains("data:image/png;base64,")
+                            == (message["content"].to_string().contains("original question")
+                                && message["content"].to_string().contains("image_url"))
+                    }));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn loopback_continuations_keep_initial_material_for_each_protocol() {
+        let material = PromptMaterial {
+            system: Some("guard".into()),
+            text: "original question".into(),
+            images: vec![vec![1, 2, 3]],
+            tools: vec![ToolDefinition {
+                name: "lookup".into(),
+                description: "look up text".into(),
+                parameters: json!({"type":"object"}),
+            }],
+            ..Default::default()
+        };
+        let history = vec![
+            ConversationMessage::Assistant {
+                text: String::new(),
+                tool_calls: vec![ToolCall {
+                    id: "call-1".into(),
+                    name: "lookup".into(),
+                    arguments: "{}".into(),
+                }],
+            },
+            ConversationMessage::Tool {
+                call_id: "call-1".into(),
+                output: "local result".into(),
+                image_png: Some(vec![9, 8, 7]),
+            },
+        ];
+
+        for protocol in [
+            Protocol::AnthropicMessages,
+            Protocol::OpenAiResponses,
+            Protocol::OpenAiChatCompletions,
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = thread::spawn(move || -> Vec<Vec<u8>> {
+                let mut posts = Vec::new();
+                for round in 0..2 {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let (hello_headers, _) = read_http_request(&mut stream);
+                    assert!(hello_headers.starts_with("GET /api/hello "));
+                    write_hello_response(&mut stream);
+                    let (post_headers, post_body) = read_http_request(&mut stream);
+                    assert!(post_headers.starts_with(&format!("POST {} ", protocol.path())));
+                    posts.push(post_body);
+                    let body = match (protocol, round) {
+                        (Protocol::AnthropicMessages, 0) => {
+                            "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call-1\",\"name\":\"lookup\",\"input\":{}}}\n\nevent: content_block_stop\ndata: {\"index\":0}\n\nevent: message_stop\ndata: {}\n\n".as_bytes().to_vec()
+                        }
+                        (Protocol::AnthropicMessages, 1) => {
+                            "event: content_block_delta\ndata: {\"delta\":{\"text\":\"continued\"}}\n\nevent: message_stop\ndata: {}\n\n".as_bytes().to_vec()
+                        }
+                        (Protocol::OpenAiResponses, 0) => {
+                            "event: response.function_call_arguments.delta\ndata: {\"item_id\":\"item-1\",\"call_id\":\"call-1\",\"name\":\"lookup\",\"delta\":\"{}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"item_id\":\"item-1\",\"call_id\":\"call-1\",\"name\":\"lookup\",\"arguments\":\"{}\"}\n\nevent: response.completed\ndata: {}\n\n".as_bytes().to_vec()
+                        }
+                        (Protocol::OpenAiResponses, 1) => {
+                            "event: response.output_text.delta\ndata: {\"delta\":\"continued\"}\n\nevent: response.completed\ndata: {}\n\n".as_bytes().to_vec()
+                        }
+                        (Protocol::OpenAiChatCompletions, 0) => {
+                            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n".as_bytes().to_vec()
+                        }
+                        (Protocol::OpenAiChatCompletions, 1) => {
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"continued\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n".as_bytes().to_vec()
+                        }
+                        _ => unreachable!(),
+                    };
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .unwrap();
+                    stream.write_all(&body).unwrap();
+                }
+                posts
+            });
+
+            let endpoint = MagpieEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap();
+            let first = stream_protocol_with_history(
+                &endpoint,
+                protocol,
+                "model",
+                &material,
+                &[],
+                "request-1",
+                "stream-1",
+                1,
+                &StreamControl::new(),
+            )
+            .unwrap();
+            assert!(first.iter().any(|event| {
+                matches!(&event.kind, StreamEventKind::Tool(call) if call.id == "call-1")
+            }));
+            assert!(
+                first
+                    .iter()
+                    .any(|event| { matches!(&event.kind, StreamEventKind::Completed) })
+            );
+
+            let second = stream_protocol_with_history(
+                &endpoint,
+                protocol,
+                "model",
+                &material,
+                &history,
+                "request-2",
+                "stream-2",
+                1,
+                &StreamControl::new(),
+            )
+            .unwrap();
+            assert!(second.iter().any(|event| {
+                matches!(&event.kind, StreamEventKind::Text(text) if text == "continued")
+            }));
+            assert!(
+                second
+                    .iter()
+                    .any(|event| { matches!(&event.kind, StreamEventKind::Completed) })
+            );
+
+            let posts = server.join().unwrap();
+            assert_eq!(posts.len(), 2);
+            let second_body: Value = serde_json::from_slice(&posts[1]).unwrap();
+            match protocol {
+                Protocol::AnthropicMessages => {
+                    let messages = second_body["messages"].as_array().unwrap();
+                    assert_eq!(messages[0]["content"][0]["text"], "original question");
+                    assert_eq!(messages[0]["content"][1]["type"], "image");
+                    assert_eq!(messages[1]["role"], "assistant");
+                    assert_eq!(messages[2]["content"][0]["type"], "tool_result");
+                }
+                Protocol::OpenAiResponses => {
+                    let input = second_body["input"].as_array().unwrap();
+                    assert_eq!(input[0]["content"][0]["text"], "original question");
+                    assert_eq!(input[0]["content"][1]["type"], "input_image");
+                    assert_eq!(input[1]["type"], "function_call");
+                    assert_eq!(input[2]["type"], "function_call_output");
+                    assert!(input[2].to_string().contains("data:image/png;base64"));
+                }
+                Protocol::OpenAiChatCompletions => {
+                    let messages = second_body["messages"].as_array().unwrap();
+                    assert_eq!(
+                        messages
+                            .iter()
+                            .filter(|message| message["role"] == "user")
+                            .count(),
+                        1
+                    );
+                    assert_eq!(messages[1]["role"], "user");
+                    assert_eq!(messages[1]["content"][1]["type"], "image_url");
+                    assert_eq!(messages[2]["role"], "assistant");
+                    assert_eq!(messages[3]["role"], "tool");
+                    assert!(messages[3].to_string().contains("tool-image:call-1"));
+                    assert!(!messages[3].to_string().contains("image_url"));
+                }
+            }
+        }
     }
 
     #[test]
@@ -2721,13 +3051,16 @@ pub fn build_protocol_request_with_history(
     {
         return Err(GatewayError::Limit);
     }
-    let messages = if history.is_empty() {
-        vec![ConversationMessage::User {
+    let messages = if matches!(history.first(), Some(ConversationMessage::User { .. })) {
+        history.to_vec()
+    } else {
+        let mut messages = Vec::with_capacity(history.len() + 1);
+        messages.push(ConversationMessage::User {
             text: material.text.clone(),
             images: initial_images,
-        }]
-    } else {
-        history.to_vec()
+        });
+        messages.extend_from_slice(history);
+        messages
     };
     let tools = material
         .tools
@@ -2874,10 +3207,12 @@ pub fn build_protocol_request_with_history(
                         output,
                         image_png,
                     } => {
-                        wire.push(json!({"role":"tool","tool_call_id":call_id,"content":output}));
-                        if let Some(image) = image_png {
-                            wire.push(json!({"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}",base64(image))}}]}));
-                        }
+                        let content = if image_png.is_some() {
+                            format!("{output}\n[Local tool image reference: tool-image:{call_id}]")
+                        } else {
+                            output.clone()
+                        };
+                        wire.push(json!({"role":"tool","tool_call_id":call_id,"content":content}));
                     }
                 }
             }
@@ -3119,8 +3454,8 @@ pub struct ToolResult {
 }
 
 /// Encode a completed local tool call back into the selected protocol. Chat
-/// Completions intentionally keeps the tool message textual and adds a
-/// separate user image message because role=tool cannot carry image blocks.
+/// Completions keeps the tool message textual and exposes a stable local image
+/// reference without fabricating a new user image message.
 pub fn build_tool_result(protocol: Protocol, result: &ToolResult) -> Result<Value, GatewayError> {
     if result.call_id.is_empty() || result.call_id.len() > 256 || result.output.len() > 32 * 1024 {
         return Err(GatewayError::Limit);
@@ -3143,12 +3478,15 @@ pub fn build_tool_result(protocol: Protocol, result: &ToolResult) -> Result<Valu
             json!({"type":"function_call_output","call_id":result.call_id,"output":output})
         }
         Protocol::OpenAiChatCompletions => {
-            let mut message =
-                json!({"role":"tool","tool_call_id":result.call_id,"content":result.output});
-            if let Some(image) = image {
-                message["image_follow_up"] = json!({"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{image}")}}]});
-            }
-            message
+            let content = if image.is_some() {
+                format!(
+                    "{}\n[Local tool image reference: tool-image:{}]",
+                    result.output, result.call_id
+                )
+            } else {
+                result.output.clone()
+            };
+            json!({"role":"tool","tool_call_id":result.call_id,"content":content})
         }
     })
 }

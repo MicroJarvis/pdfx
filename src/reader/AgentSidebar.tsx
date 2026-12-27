@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   cancelAgent,
-  contextPillInput,
+  contextPillInputs,
   loadAgentMessages,
+  type AgentEvent,
   saveAgentMessages,
   startAgent,
   type AgentStoredMessage,
@@ -12,7 +13,10 @@ import {
   loadMagpieSettings,
   modelLabel,
   probeMagpie,
+  probeSyntheticVision,
   saveMagpieSettings,
+  visualCapability,
+  type Capability,
   type MagpieModel,
   type MagpieSettings,
   type Protocol,
@@ -68,6 +72,7 @@ export function AgentSidebar({ doc, currentPage, pills, removePill, onError }: A
   const [modelId, setModelId] = useState("");
   const [protocol, setProtocol] = useState<Protocol>("anthropic-messages");
   const [status, setStatus] = useState("未检测");
+  const [visionCapability, setVisionCapability] = useState<Capability>("unknown");
   const [autoTools, setAutoTools] = useState(true);
   const [busy, setBusy] = useState(false);
   const streamId = useRef<string | undefined>(undefined);
@@ -96,6 +101,8 @@ export function AgentSidebar({ doc, currentPage, pills, removePill, onError }: A
       const preferred = settings[slot].modelId ?? catalogue.data[0]?.id ?? "";
       setModelId(preferred);
       setProtocol(settings[slot].protocol ?? "anthropic-messages");
+      const preferredModel = catalogue.data.find(model => model.id === preferred);
+      setVisionCapability(preferredModel ? visualCapability(preferredModel) : "unknown");
       setStatus(`已连接 · ${hello.hello.version}`);
     } catch (error) {
       setStatus(errorText(error));
@@ -109,8 +116,11 @@ export function AgentSidebar({ doc, currentPage, pills, removePill, onError }: A
 
   function switchSlot(next: SlotKey) {
     setSlot(next);
-    setModelId(settings[next].modelId ?? models[0]?.id ?? "");
+    const nextModel = settings[next].modelId ?? models[0]?.id ?? "";
+    setModelId(nextModel);
     setProtocol(settings[next].protocol ?? "anthropic-messages");
+    const nextModelInfo = models.find(model => model.id === nextModel);
+    setVisionCapability(nextModelInfo ? visualCapability(nextModelInfo) : "unknown");
   }
 
   function persistSlot(patch: Partial<MagpieSettings[SlotKey]>) {
@@ -122,8 +132,60 @@ export function AgentSidebar({ doc, currentPage, pills, removePill, onError }: A
     void saveMagpieSettings(next).catch(onError);
   }
 
+  function setVisionForModel(nextModelId: string) {
+    const model = models.find(candidate => candidate.id === nextModelId);
+    setVisionCapability(model ? visualCapability(model) : "unknown");
+  }
+
   function updateMessage(id: string, update: (message: AgentStoredMessage) => AgentStoredMessage) {
     setMessages(old => old.map(message => message.id === id ? update(message) : message));
+  }
+
+  async function probeVision() {
+    if (!modelId) return;
+    setStatus("合成 PNG 探测中…");
+    try {
+      const result = await probeSyntheticVision(modelId, true, undefined, protocol);
+      setVisionCapability(result.status === "supported" ? "supported" : result.status === "unsupported" ? "unsupported" : "unknown");
+      setStatus(result.status === "supported" ? "视觉已验证" : result.status === "unsupported" ? "模型不支持视觉" : "视觉能力仍未知");
+    } catch (error) {
+      setVisionCapability("unknown");
+      setStatus(errorText(error));
+      onError(error);
+    }
+  }
+
+  function consumeEvent(answerId: string, event: AgentEvent) {
+    if (event.type === "accepted") {
+      setVisionCapability(event.data.visionCapability);
+      setStatus(event.data.toolCapability === "supported" ? "生成中 · 工具已启用" : "生成中 · 工具已关闭");
+    } else if (event.type === "delta") {
+      updateMessage(answerId, message => ({ ...message, text: message.text + event.data.text }));
+    } else if (event.type === "tool_pending") {
+      setMessages(old => [...old, {
+        id: messageId(),
+        role: "tool",
+        text: `正在读取 ${event.data.name} · ${event.data.disclosure.pageIndices.map(page => `P${page + 1}`).join(", ") || "当前文档"}`,
+        toolName: event.data.name,
+        disclosure: event.data.disclosure,
+        createdAt: Date.now(),
+      }]);
+    } else if (event.type === "tool_result") {
+      setMessages(old => [...old, {
+        id: messageId(),
+        role: "tool",
+        text: `${event.data.name}\n${event.data.output}`,
+        toolName: event.data.name,
+        disclosure: event.data.disclosure,
+        createdAt: Date.now(),
+        ...(event.data.imageBytes ? { imageBytes: event.data.imageBytes } : {}),
+      }]);
+    } else if (event.type === "terminal") {
+      setStatus(event.data.state === "completed" ? "已完成" : errorText(event.data.code ?? event.data.state));
+      if (event.data.state === "failed" && event.data.code) {
+        updateMessage(answerId, message => ({ ...message, text: `${message.text}\n\n[${event.data.code}]` }));
+      }
+    }
   }
 
   async function send() {
@@ -140,11 +202,11 @@ export function AgentSidebar({ doc, currentPage, pills, removePill, onError }: A
     setBusy(true);
     setStatus("生成中…");
     try {
-      const events = await startAgent({
+      await startAgent({
         protocol,
         modelId,
         question: text,
-        contextPills: pills.map(pill => contextPillInput(pill, doc.docId)),
+        contextPills: contextPillInputs(pills, doc.docId, visionCapability),
         sessionId,
         docHandle: doc.docHandle,
         currentPage,
@@ -153,36 +215,7 @@ export function AgentSidebar({ doc, currentPage, pills, removePill, onError }: A
         requestId,
         streamId: nextStream,
         epoch: doc.epoch,
-      });
-      for (const event of events) {
-        if (event.type === "delta") {
-          updateMessage(answerId, message => ({ ...message, text: message.text + event.data.text }));
-        } else if (event.type === "tool_pending") {
-          setMessages(old => [...old, {
-            id: messageId(),
-            role: "tool",
-            text: `正在读取 ${event.data.name} · ${event.data.disclosure.pageIndices.map(page => `P${page + 1}`).join(", ") || "当前文档"}`,
-            toolName: event.data.name,
-            disclosure: event.data.disclosure,
-            createdAt: Date.now(),
-          }]);
-        } else if (event.type === "tool_result") {
-          setMessages(old => [...old, {
-            id: messageId(),
-            role: "tool",
-            text: `${event.data.name}\n${event.data.output}`,
-            toolName: event.data.name,
-            disclosure: event.data.disclosure,
-            createdAt: Date.now(),
-            ...(event.data.imageBytes ? { imageBytes: event.data.imageBytes } : {}),
-          }]);
-        } else if (event.type === "terminal") {
-          setStatus(event.data.state === "completed" ? "已完成" : errorText(event.data.code ?? event.data.state));
-          if (event.data.state === "failed" && event.data.code) {
-            updateMessage(answerId, message => ({ ...message, text: `${message.text}\n\n[${event.data.code}]` }));
-          }
-        }
-      }
+      }, event => consumeEvent(answerId, event));
     } catch (error) {
       updateMessage(answerId, message => ({ ...message, text: `${message.text}\n\n[${errorText(error)}]` }));
       setStatus(errorText(error));
@@ -216,6 +249,7 @@ export function AgentSidebar({ doc, currentPage, pills, removePill, onError }: A
         <select value={modelId} onChange={event => {
           const value = event.target.value;
           setModelId(value);
+          setVisionForModel(value);
           persistSlot({ modelId: value || null });
         }} disabled={busy || !settingsReady}>
           <option value="">请选择模型</option>
@@ -226,6 +260,7 @@ export function AgentSidebar({ doc, currentPage, pills, removePill, onError }: A
         <select value={protocol} onChange={event => {
           const value = event.target.value as Protocol;
           setProtocol(value);
+          setVisionForModel(modelId);
           persistSlot({ protocol: value });
         }} disabled={busy || !settingsReady}>
           <option value="anthropic-messages">Anthropic Messages</option>
@@ -234,6 +269,10 @@ export function AgentSidebar({ doc, currentPage, pills, removePill, onError }: A
         </select>
       </label>
       <label className="agent-toggle"><input type="checkbox" checked={autoTools} onChange={event => setAutoTools(event.target.checked)} disabled={busy} />允许本轮自动只读取证</label>
+      <div className="agent-vision">
+        <span>视觉能力 · {visionCapability === "supported" ? "已支持" : visionCapability === "unsupported" ? "不支持" : "未知"}</span>
+        {visionCapability === "unknown" && pills.some(pill => Boolean(pill.image)) && <button type="button" onClick={() => void probeVision()} disabled={busy}>仅探测合成 PNG</button>}
+      </div>
     </div>
     <div className="agent-pills" aria-label="已附材料">
       {pills.length ? pills.map(pill => <button key={pill.id} onClick={() => removePill(pill.id)} title="移除材料">{pill.image ? "截图" : "选区"} · P{pill.pageIndex + 1} ×</button>) : <span>未附原文或截图</span>}

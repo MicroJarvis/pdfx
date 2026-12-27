@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { parseAgentEvents } from "../src/ipc/agent";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { contextPillInputs, loadAgentMessages, parseAgentEvents, saveAgentMessages, type AgentStoredMessage } from "../src/ipc/agent";
+import type { EvidencePill } from "../src/ipc/selection";
 
 const expected = { requestId: "agent-1", streamId: "stream-1", epoch: 4 } as const;
 const disclosure = { callId: "call-1", toolName: "read_page_range", pageIndices: [2], regions: [] };
@@ -7,7 +8,7 @@ const disclosure = { callId: "call-1", toolName: "read_page_range", pageIndices:
 describe("Agent event wire", () => {
   it("accepts ordered tool disclosure and one terminal", () => {
     const events = parseAgentEvents([
-      { v: 1, ...expected, seq: 0, type: "accepted", data: { turnId: "turn-1", sessionId: "session-1", maxToolSteps: 6 } },
+      { v: 1, ...expected, seq: 0, type: "accepted", data: { turnId: "turn-1", sessionId: "session-1", maxToolSteps: 6, toolCapability: "supported", visionCapability: "supported" } },
       { v: 1, ...expected, seq: 1, type: "delta", data: { text: "先查一下" } },
       { v: 1, ...expected, seq: 2, type: "tool_pending", data: { callId: "call-1", name: "read_page_range", arguments: "{\"start_page\":2,\"end_page\":2}", disclosure } },
       { v: 1, ...expected, seq: 3, type: "tool_result", data: { callId: "call-1", name: "read_page_range", output: "{\"pages\":[]}", imageBytes: null, disclosure } },
@@ -20,11 +21,80 @@ describe("Agent event wire", () => {
 
   it("rejects gaps, post-terminal frames, and cancelled failures", () => {
     expect(() => parseAgentEvents([
-      { v: 1, ...expected, seq: 0, type: "accepted", data: { turnId: "turn-1", sessionId: "session-1", maxToolSteps: 6 } },
+      { v: 1, ...expected, seq: 0, type: "accepted", data: { turnId: "turn-1", sessionId: "session-1", maxToolSteps: 6, toolCapability: "unknown", visionCapability: "unknown" } },
       { v: 1, ...expected, seq: 2, type: "terminal", data: { state: "cancelled", code: "CANCELLED", partial: true } },
     ], expected)).toThrow("PROTOCOL_ERROR");
     expect(() => parseAgentEvents([
       { v: 1, ...expected, seq: 0, type: "terminal", data: { state: "failed", code: "CANCELLED", partial: false } },
     ], expected)).toThrow("PROTOCOL_ERROR");
+    expect(() => parseAgentEvents([
+      { v: 1, ...expected, seq: 0, type: "accepted", data: { turnId: "turn-1", sessionId: "session-1", maxToolSteps: 6, toolCapability: "unknown", visionCapability: "unknown" } },
+      { v: 1, ...expected, seq: 1, type: "terminal", data: { state: "completed", partial: false } },
+      { v: 1, ...expected, seq: 2, type: "delta", data: { text: "late" } },
+    ], expected)).toThrow("PROTOCOL_ERROR");
+  });
+});
+
+it("keeps user image pills local until vision is supported", () => {
+  const textPill = { id: "anchor-1", pageIndex: 0, geometryVersion: "visual-normalized-v1", bbox: [0.1, 0.1, 0.5, 0.5], text: "text" } as EvidencePill;
+  const imagePill = { id: "crop-1", pageIndex: 0, geometryVersion: "visual-normalized-v1", bbox: [0.1, 0.1, 0.5, 0.5], image: {} as EvidencePill["image"], bytes: new Uint8Array([1, 2, 3]) } as EvidencePill;
+  const pills = [textPill, imagePill];
+  expect(contextPillInputs(pills, "sha256:agent-test", "unknown")).toHaveLength(1);
+  expect(contextPillInputs(pills, "sha256:agent-test", "unsupported")).toHaveLength(1);
+  expect(contextPillInputs(pills, "sha256:agent-test", "supported")).toHaveLength(2);
+});
+
+describe("Agent session persistence", () => {
+  const store = new Map<string, string>();
+  let failWrites = false;
+  const localStorageMock = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => { if (failWrites) throw new Error("interrupted"); store.set(key, value); },
+    removeItem: (key: string) => { store.delete(key); },
+  };
+  const docId = "sha256:agent-test" as const;
+  const message = (text: string): AgentStoredMessage => ({ id: `m-${text}`, role: "user", text, createdAt: 1 });
+
+  beforeEach(() => {
+    store.clear();
+    failWrites = false;
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: localStorageMock });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(globalThis, "localStorage");
+  });
+
+  it("commits to double slots and recovers the previous valid generation", () => {
+    saveAgentMessages(docId, [message("first")]);
+    saveAgentMessages(docId, [message("second")]);
+    expect(loadAgentMessages(docId)).toEqual([message("second")]);
+    const newestSlot = [...store.keys()].find(key => key.includes("slot.1"));
+    expect(newestSlot).toBeDefined();
+    store.set(newestSlot!, "broken");
+    expect(loadAgentMessages(docId)).toEqual([message("first")]);
+  });
+
+  it("rejects a checksum mismatch and preserves doc isolation", () => {
+    saveAgentMessages(docId, [message("safe")]);
+    const slot = [...store.keys()].find(key => key.includes("slot."));
+    expect(slot).toBeDefined();
+    const value = JSON.parse(store.get(slot!)!);
+    value.messages[0].text = "tampered";
+    store.set(slot!, JSON.stringify(value));
+    expect(loadAgentMessages(docId)).toEqual([]);
+    expect(loadAgentMessages("sha256:other")).toEqual([]);
+  });
+
+  it("keeps the previous generation when the next commit is interrupted", () => {
+    saveAgentMessages(docId, [message("stable")]);
+    failWrites = true;
+    saveAgentMessages(docId, [message("interrupted")]);
+    expect(loadAgentMessages(docId)).toEqual([message("stable")]);
+  });
+
+  it("loads a valid legacy snapshot for migration recovery", () => {
+    store.set(`pdfx.agent.session.${docId}`, JSON.stringify([message("legacy")]));
+    expect(loadAgentMessages(docId)).toEqual([message("legacy")]);
   });
 });

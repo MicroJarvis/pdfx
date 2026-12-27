@@ -1,9 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use pdfx_assistant::{
-    GatewaySettings, Protocol, StreamControl, discover_endpoint, load_gateway_settings,
-    models as assistant_models, pdfx_settings_path, probe as assistant_probe,
-    probe_vision as assistant_probe_vision, save_gateway_settings,
+    Capability as AssistantCapability, GatewaySettings, Protocol, StreamControl, discover_endpoint,
+    load_gateway_settings, models as assistant_models, pdfx_settings_path,
+    probe as assistant_probe, probe_vision as assistant_probe_vision, save_gateway_settings,
 };
 use pdfx_contracts::{
     AgentContextKind, AgentContextPill, AgentToolDisclosure, CropInput, ErrorCode, GeometryVersion,
@@ -20,7 +20,11 @@ use std::{
     },
     time::Duration,
 };
-use tauri::{Manager, State, WebviewWindow, ipc::Response, webview::PageLoadEvent};
+use tauri::{
+    Manager, State, WebviewWindow,
+    ipc::{Channel, Response},
+    webview::PageLoadEvent,
+};
 
 #[cfg(all(reader_trace, debug_assertions))]
 mod trace;
@@ -30,6 +34,134 @@ struct GatewayRuntime {
     cancelled: Mutex<std::collections::BTreeSet<String>>,
     controls: Mutex<std::collections::BTreeMap<String, StreamControl>>,
     agent_sessions: Mutex<BTreeMap<String, AgentSession>>,
+    evidence_registry: Mutex<EvidenceRegistry>,
+    vision_probes: Mutex<BTreeMap<(String, String, String), AssistantCapability>>,
+}
+
+#[derive(Debug, Clone)]
+enum EvidenceKind {
+    Text { digest: String, text: String },
+    Image { digest: String },
+}
+
+#[derive(Debug, Clone)]
+struct EvidenceRecord {
+    doc_handle: String,
+    doc_id: String,
+    epoch: u32,
+    page_index: u32,
+    geometry_version: GeometryVersion,
+    bbox: [f64; 4],
+    kind: EvidenceKind,
+    turn_id: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct EvidenceRegistry {
+    records: BTreeMap<String, EvidenceRecord>,
+}
+
+impl EvidenceRegistry {
+    fn register_selection(
+        &mut self,
+        doc_handle: &str,
+        doc_id: &str,
+        epoch: u32,
+        selection: &pdfx_contracts::TextSelection,
+    ) {
+        for evidence in &selection.evidence {
+            self.records.insert(
+                evidence.anchor_id.clone(),
+                EvidenceRecord {
+                    doc_handle: doc_handle.to_owned(),
+                    doc_id: doc_id.to_owned(),
+                    epoch,
+                    page_index: evidence.page_index.get(),
+                    geometry_version: evidence.geometry_version,
+                    bbox: evidence.bbox.bounds(),
+                    kind: EvidenceKind::Text {
+                        digest: pdfx_pdf_worker::sha256(evidence.text.as_bytes()),
+                        text: evidence.text.clone(),
+                    },
+                    turn_id: None,
+                },
+            );
+        }
+    }
+
+    fn register_crop(
+        &mut self,
+        doc_handle: &str,
+        doc_id: &str,
+        epoch: u32,
+        request_id: &str,
+        crop: &pdfx_pdf_worker::wire::Crop,
+        png: &[u8],
+    ) {
+        self.records.insert(
+            format!("crop_{request_id}"),
+            EvidenceRecord {
+                doc_handle: doc_handle.to_owned(),
+                doc_id: doc_id.to_owned(),
+                epoch,
+                page_index: crop.page_index,
+                geometry_version: GeometryVersion::VisualNormalizedV1,
+                bbox: crop.bbox,
+                kind: EvidenceKind::Image {
+                    digest: pdfx_pdf_worker::sha256(png),
+                },
+                turn_id: None,
+            },
+        );
+    }
+
+    fn bind_pill(
+        &mut self,
+        pill: &AgentContextPill,
+        doc_handle: &str,
+        doc_id: &str,
+        epoch: u32,
+        turn_id: &str,
+    ) -> Result<EvidenceRecord, ErrorCode> {
+        let record = self
+            .records
+            .get_mut(&pill.id)
+            .ok_or(ErrorCode::ToolDenied)?;
+        if record.doc_handle != doc_handle
+            || record.doc_id != doc_id
+            || record.epoch != epoch
+            || pill.page_index != Some(record.page_index)
+            || pill.geometry_version != Some(record.geometry_version)
+            || pill.bbox != Some(record.bbox)
+        {
+            return Err(ErrorCode::ToolDenied);
+        }
+        match &record.kind {
+            EvidenceKind::Text { digest, text } => {
+                if pill.kind != AgentContextKind::Text
+                    || pill.image_png.is_some()
+                    || pill.text.as_deref().is_none_or(|value| {
+                        pdfx_pdf_worker::sha256(value.as_bytes()) != *digest || value != text
+                    })
+                {
+                    return Err(ErrorCode::ToolDenied);
+                }
+            }
+            EvidenceKind::Image { digest } => {
+                if pill.kind != AgentContextKind::Image
+                    || pill.text.is_some()
+                    || pill
+                        .image_png
+                        .as_deref()
+                        .is_none_or(|value| pdfx_pdf_worker::sha256(value) != *digest)
+                {
+                    return Err(ErrorCode::ToolDenied);
+                }
+            }
+        }
+        record.turn_id = Some(turn_id.to_owned());
+        Ok(record.clone())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -40,6 +172,8 @@ struct AgentSession {
     epoch: u32,
     page_count: u32,
     auto_tools: bool,
+    tool_capability: AssistantCapability,
+    vision_capability: AssistantCapability,
     current_page: u32,
     allowed_pages: BTreeSet<u32>,
     allowed_regions: BTreeMap<String, (u32, [f64; 4])>,
@@ -335,10 +469,16 @@ type AgentPromptParts = (
     BTreeMap<String, (u32, [f64; 4])>,
 );
 
+#[allow(clippy::too_many_arguments)]
 fn validate_agent_pills(
     pills: &[AgentContextPill],
     doc: &pdfx_pdf_worker::Document,
     current_page: u32,
+    registry: &Mutex<EvidenceRegistry>,
+    doc_handle: &str,
+    epoch: u32,
+    turn_id: &str,
+    allow_images: bool,
 ) -> Result<AgentPromptParts, ErrorCode> {
     if current_page >= doc.page_count as u32 || pills.len() > 32 {
         return Err(ErrorCode::BadInput);
@@ -348,62 +488,76 @@ fn validate_agent_pills(
     let mut pages = BTreeSet::from([current_page]);
     let mut regions = BTreeMap::new();
     for pill in pills {
-        if !valid_agent_id(&pill.id)
-            || pill.label.is_empty()
-            || pill.label.len() > 256
-            || pill.doc_id.as_str() != doc.doc_id.as_str()
-        {
+        if !valid_agent_id(&pill.id) || pill.label.is_empty() || pill.label.len() > 256 {
             return Err(ErrorCode::Denied);
         }
-        if let Some(page) = pill.page_index {
-            if page >= doc.page_count as u32 {
-                return Err(ErrorCode::BadInput);
-            }
-            pages.insert(page);
+        if pill.doc_id.as_str() != doc.doc_id.as_str() {
+            return Err(ErrorCode::Denied);
         }
-        if let Some(version) = pill.geometry_version
-            && version != GeometryVersion::VisualNormalizedV1
+        if pill
+            .image_png
+            .as_ref()
+            .is_some_and(|image| image.len() > 5 * 1024 * 1024)
         {
-            return Err(ErrorCode::GeometryUnsafe);
+            return Err(ErrorCode::Limit);
         }
-        if let Some(bbox) = pill.bbox {
-            pdfx_contracts::Rect::try_from(bbox).map_err(|_| ErrorCode::GeometryUnsafe)?;
-            if let Some(page) = pill.page_index {
-                regions.insert(pill.id.clone(), (page, bbox));
-            }
+        let record = registry.lock().map_err(|_| ErrorCode::Busy)?.bind_pill(
+            pill,
+            doc_handle,
+            doc.doc_id.as_str(),
+            epoch,
+            turn_id,
+        )?;
+        if record.page_index >= doc.page_count as u32 {
+            return Err(ErrorCode::BadInput);
         }
-        match pill.kind {
-            AgentContextKind::Text => {
-                let text = pill.text.as_deref().ok_or(ErrorCode::BadInput)?;
-                if text.is_empty() || text.len() > 64 * 1024 || pill.image_png.is_some() {
+        pages.insert(record.page_index);
+        regions.insert(pill.id.clone(), (record.page_index, record.bbox));
+        match record.kind {
+            EvidenceKind::Text { text, .. } => {
+                if text.is_empty() || text.len() > 64 * 1024 {
                     return Err(ErrorCode::Limit);
                 }
                 prompt.push_str(&format!(
                     "\nEvidence {} [{}] {} bbox={:?}\n{}",
                     pill.id,
                     pill.label,
-                    page_label(pill.page_index),
-                    pill.bbox,
+                    page_label(Some(record.page_index)),
+                    record.bbox,
                     text
                 ));
             }
-            AgentContextKind::Image => {
-                let image = pill.image_png.as_ref().ok_or(ErrorCode::BadInput)?;
-                if image.is_empty() || image.len() > 5 * 1024 * 1024 || pill.text.is_some() {
-                    return Err(ErrorCode::Limit);
-                }
+            EvidenceKind::Image { .. } => {
                 prompt.push_str(&format!(
-                    "\nEvidence {} [{}] {} bbox={:?} (PNG image attached)",
+                    "\nEvidence {} [{}] {} bbox={} ({})",
                     pill.id,
                     pill.label,
-                    page_label(pill.page_index),
-                    pill.bbox
+                    page_label(Some(record.page_index)),
+                    format_bbox(record.bbox),
+                    if allow_images {
+                        "PNG image attached"
+                    } else {
+                        "PNG image retained in local preview"
+                    }
                 ));
-                images.push(image.clone());
+                if allow_images {
+                    let image = pill.image_png.as_ref().ok_or(ErrorCode::BadInput)?;
+                    if image.is_empty() || image.len() > 5 * 1024 * 1024 {
+                        return Err(ErrorCode::Limit);
+                    }
+                    images.push(image.clone());
+                }
             }
         }
     }
     Ok((prompt, images, pages, regions))
+}
+
+fn format_bbox(bbox: [f64; 4]) -> String {
+    format!(
+        "[{:.6},{:.6},{:.6},{:.6}]",
+        bbox[0], bbox[1], bbox[2], bbox[3]
+    )
 }
 
 fn page_label(page: Option<u32>) -> String {
@@ -420,13 +574,34 @@ fn agent_system_prompt(input: &AgentStreamInput, page_count: usize) -> String {
     )
 }
 
+fn capability_label(capability: AssistantCapability) -> &'static str {
+    match capability {
+        AssistantCapability::Supported => "supported",
+        AssistantCapability::Unsupported => "unsupported",
+        AssistantCapability::Unknown => "unknown",
+    }
+}
+
+fn tool_call_capability(
+    model: &pdfx_assistant::ModelInfo,
+    protocol: Protocol,
+) -> AssistantCapability {
+    match (model.tool_call, model.supports_protocol(protocol)) {
+        (Some(false), _) => AssistantCapability::Unsupported,
+        (Some(true), AssistantCapability::Supported) => AssistantCapability::Supported,
+        (Some(true), AssistantCapability::Unsupported) => AssistantCapability::Unsupported,
+        _ => AssistantCapability::Unknown,
+    }
+}
+
 #[tauri::command]
 async fn agent_stream(
     window: WebviewWindow,
     host: State<'_, Supervisor>,
     runtime: State<'_, GatewayRuntime>,
     input: AgentStreamInput,
-) -> Result<Vec<Value>, ErrorCode> {
+    on_event: Channel<Value>,
+) -> Result<(), ErrorCode> {
     authorize(&window)?;
     if !valid_agent_id(&input.request_id)
         || !valid_agent_id(&input.stream_id)
@@ -441,8 +616,46 @@ async fn agent_stream(
         return Err(ErrorCode::BadInput);
     }
     let document = host.current_document(input.epoch, &input.doc_handle)?;
-    let (pill_text, images, _, regions) =
-        validate_agent_pills(&input.context_pills, &document, input.current_page)?;
+    let discovered = discover_endpoint(input.manual.as_deref()).map_err(ErrorCode::from)?;
+    let catalogue_endpoint = discovered.endpoint.clone();
+    let catalogue =
+        tauri::async_runtime::spawn_blocking(move || assistant_models(&catalogue_endpoint))
+            .await
+            .map_err(|_| ErrorCode::Offline)?
+            .map_err(ErrorCode::from)?;
+    let model = catalogue
+        .data
+        .iter()
+        .find(|model| model.id == input.model_id)
+        .ok_or(ErrorCode::NotFound)?;
+    let tool_capability = tool_call_capability(model, input.protocol);
+    let vision_capability = match model.visual_capability() {
+        AssistantCapability::Supported => AssistantCapability::Supported,
+        AssistantCapability::Unsupported => AssistantCapability::Unsupported,
+        AssistantCapability::Unknown => runtime
+            .vision_probes
+            .lock()
+            .map_err(|_| ErrorCode::Busy)?
+            .get(&(
+                discovered.endpoint.origin().to_owned(),
+                format!("{:?}", input.protocol),
+                input.model_id.clone(),
+            ))
+            .copied()
+            .unwrap_or(AssistantCapability::Unknown),
+    };
+    let turn_id = format!("turn-{}", input.request_id);
+    let (pill_text, images, _, regions) = validate_agent_pills(
+        &input.context_pills,
+        &document,
+        input.current_page,
+        &runtime.evidence_registry,
+        &input.doc_handle,
+        input.epoch,
+        &turn_id,
+        vision_capability == AssistantCapability::Supported,
+    )?;
+    let tools_enabled = input.auto_tools && tool_capability == AssistantCapability::Supported;
     let session_state = {
         let mut sessions = runtime.agent_sessions.lock().map_err(|_| ErrorCode::Busy)?;
         let state = sessions
@@ -453,7 +666,9 @@ async fn agent_stream(
                 doc_id: document.doc_id.as_str().to_owned(),
                 epoch: input.epoch,
                 page_count: document.page_count as u32,
-                auto_tools: input.auto_tools,
+                auto_tools: tools_enabled,
+                tool_capability,
+                vision_capability,
                 current_page: input.current_page,
                 allowed_pages: (0..document.page_count as u32).collect(),
                 allowed_regions: regions.clone(),
@@ -464,7 +679,9 @@ async fn agent_stream(
         {
             return Err(ErrorCode::StaleHandle);
         }
-        state.auto_tools = input.auto_tools;
+        state.auto_tools = tools_enabled;
+        state.tool_capability = tool_capability;
+        state.vision_capability = vision_capability;
         state.current_page = input.current_page;
         // The grant is scoped to the currently opened document. Context Pills
         // shape the prompt and disclosure, but they do not silently narrow
@@ -474,7 +691,6 @@ async fn agent_stream(
         state.clone()
     };
 
-    let discovered = discover_endpoint(input.manual.as_deref()).map_err(ErrorCode::from)?;
     let material = pdfx_assistant::PromptMaterial {
         system: Some(agent_system_prompt(&input, document.page_count)),
         text: format!(
@@ -483,7 +699,7 @@ async fn agent_stream(
         ),
         image_png: None,
         images,
-        tools: if input.auto_tools {
+        tools: if tools_enabled {
             agent_tool_definitions()
         } else {
             Vec::new()
@@ -525,6 +741,7 @@ async fn agent_stream(
             &host,
             &handle,
             &session_state,
+            Some(on_event),
         )
     })
     .await
@@ -534,13 +751,13 @@ async fn agent_stream(
         .lock()
         .map_err(|_| ErrorCode::Busy)?
         .remove(&input.stream_id);
-    result
+    result.map(|_| ())
 }
 
 static AGENT_TOOL_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 fn push_agent_event(
-    events: &mut Vec<Value>,
+    sink: &mut AgentEventSink,
     request_id: &str,
     stream_id: &str,
     epoch: u32,
@@ -548,7 +765,7 @@ fn push_agent_event(
     kind: &str,
     data: Value,
 ) {
-    events.push(json!({
+    sink.emit(json!({
         "v": 1,
         "requestId": request_id,
         "streamId": stream_id,
@@ -560,9 +777,30 @@ fn push_agent_event(
     *seq = seq.saturating_add(1);
 }
 
+struct AgentEventSink {
+    events: Vec<Value>,
+    channel: Option<Channel<Value>>,
+}
+
+impl AgentEventSink {
+    fn new(channel: Option<Channel<Value>>) -> Self {
+        Self {
+            events: Vec::new(),
+            channel,
+        }
+    }
+
+    fn emit(&mut self, event: Value) {
+        if let Some(channel) = &self.channel {
+            let _ = channel.send(event.clone());
+        }
+        self.events.push(event);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_agent_terminal(
-    events: &mut Vec<Value>,
+    sink: &mut AgentEventSink,
     request_id: &str,
     stream_id: &str,
     epoch: u32,
@@ -575,7 +813,7 @@ fn push_agent_terminal(
     if let Some(code) = code {
         data["code"] = json!(code);
     }
-    push_agent_event(events, request_id, stream_id, epoch, seq, "terminal", data);
+    push_agent_event(sink, request_id, stream_id, epoch, seq, "terminal", data);
 }
 
 fn bounded_text(text: &str, max: usize) -> String {
@@ -995,18 +1233,25 @@ fn run_agent_loop(
     host: &Supervisor,
     handle: &tokio::runtime::Handle,
     session: &AgentSession,
+    channel: Option<Channel<Value>>,
 ) -> Result<Vec<Value>, ErrorCode> {
-    let mut events = Vec::new();
+    let mut sink = AgentEventSink::new(channel);
     let mut seq = 0;
     let turn_id = format!("turn-{request_id}");
     push_agent_event(
-        &mut events,
+        &mut sink,
         request_id,
         stream_id,
         epoch,
         &mut seq,
         "accepted",
-        json!({"turnId":turn_id,"sessionId":session.session_id,"maxToolSteps":max_tool_steps}),
+        json!({
+            "turnId":turn_id,
+            "sessionId":session.session_id,
+            "maxToolSteps":max_tool_steps,
+            "toolCapability":capability_label(session.tool_capability),
+            "visionCapability":capability_label(session.vision_capability),
+        }),
     );
     let mut history = Vec::<pdfx_assistant::ConversationMessage>::new();
     let mut executed = BTreeMap::<
@@ -1021,7 +1266,7 @@ fn run_agent_loop(
     for step in 0..=max_tool_steps {
         if control.is_cancelled() {
             push_agent_terminal(
-                &mut events,
+                &mut sink,
                 request_id,
                 stream_id,
                 epoch,
@@ -1030,16 +1275,46 @@ fn run_agent_loop(
                 Some(ErrorCode::Cancelled),
                 !history.is_empty(),
             );
-            return Ok(events);
+            return Ok(sink.events);
         }
-        let step_events = match pdfx_assistant::stream_protocol_with_history(
-            endpoint, protocol, model, material, &history, request_id, stream_id, epoch, control,
+        let mut emit_model_event = |event: &pdfx_assistant::StreamEvent| match &event.kind {
+            pdfx_assistant::StreamEventKind::Text(text) => push_agent_event(
+                &mut sink,
+                request_id,
+                stream_id,
+                epoch,
+                &mut seq,
+                "delta",
+                json!({"text":text}),
+            ),
+            pdfx_assistant::StreamEventKind::Image(bytes) => push_agent_event(
+                &mut sink,
+                request_id,
+                stream_id,
+                epoch,
+                &mut seq,
+                "image",
+                json!({"bytes":bytes}),
+            ),
+            _ => {}
+        };
+        let step_events = match pdfx_assistant::stream_protocol_with_history_streaming(
+            endpoint,
+            protocol,
+            model,
+            material,
+            &history,
+            request_id,
+            stream_id,
+            epoch,
+            control,
+            &mut emit_model_event,
         ) {
             Ok(events) => events,
             Err(error) => {
                 let code = ErrorCode::from(error);
                 push_agent_terminal(
-                    &mut events,
+                    &mut sink,
                     request_id,
                     stream_id,
                     epoch,
@@ -1052,7 +1327,7 @@ fn run_agent_loop(
                     Some(code),
                     !history.is_empty(),
                 );
-                return Ok(events);
+                return Ok(sink.events);
             }
         };
         let mut assistant_text = String::new();
@@ -1062,32 +1337,15 @@ fn run_agent_loop(
             match event.kind {
                 pdfx_assistant::StreamEventKind::Text(text) => {
                     assistant_text.push_str(&text);
-                    push_agent_event(
-                        &mut events,
-                        request_id,
-                        stream_id,
-                        epoch,
-                        &mut seq,
-                        "delta",
-                        json!({"text":text}),
-                    );
                 }
                 pdfx_assistant::StreamEventKind::Image(bytes) => {
-                    push_agent_event(
-                        &mut events,
-                        request_id,
-                        stream_id,
-                        epoch,
-                        &mut seq,
-                        "image",
-                        json!({"bytes":bytes}),
-                    );
+                    let _ = bytes;
                 }
                 pdfx_assistant::StreamEventKind::Tool(call) => calls.push(call),
                 pdfx_assistant::StreamEventKind::Completed => completed = true,
                 pdfx_assistant::StreamEventKind::Cancelled => {
                     push_agent_terminal(
-                        &mut events,
+                        &mut sink,
                         request_id,
                         stream_id,
                         epoch,
@@ -1096,12 +1354,12 @@ fn run_agent_loop(
                         Some(ErrorCode::Cancelled),
                         !assistant_text.is_empty(),
                     );
-                    return Ok(events);
+                    return Ok(sink.events);
                 }
                 pdfx_assistant::StreamEventKind::Failed(error) => {
                     let code = ErrorCode::from(error);
                     push_agent_terminal(
-                        &mut events,
+                        &mut sink,
                         request_id,
                         stream_id,
                         epoch,
@@ -1110,14 +1368,14 @@ fn run_agent_loop(
                         Some(code),
                         !assistant_text.is_empty(),
                     );
-                    return Ok(events);
+                    return Ok(sink.events);
                 }
             }
         }
         if calls.is_empty() {
             if completed {
                 push_agent_terminal(
-                    &mut events,
+                    &mut sink,
                     request_id,
                     stream_id,
                     epoch,
@@ -1128,7 +1386,7 @@ fn run_agent_loop(
                 );
             } else {
                 push_agent_terminal(
-                    &mut events,
+                    &mut sink,
                     request_id,
                     stream_id,
                     epoch,
@@ -1138,13 +1396,13 @@ fn run_agent_loop(
                     !assistant_text.is_empty(),
                 );
             }
-            return Ok(events);
+            return Ok(sink.events);
         }
         let mut unique_calls = BTreeSet::new();
         for call in &calls {
             if !unique_calls.insert(call.id.clone()) {
                 push_agent_terminal(
-                    &mut events,
+                    &mut sink,
                     request_id,
                     stream_id,
                     epoch,
@@ -1153,7 +1411,7 @@ fn run_agent_loop(
                     Some(ErrorCode::ToolInvalid),
                     !assistant_text.is_empty(),
                 );
-                return Ok(events);
+                return Ok(sink.events);
             }
         }
         history.push(pdfx_assistant::ConversationMessage::Assistant {
@@ -1162,7 +1420,7 @@ fn run_agent_loop(
         });
         if step >= max_tool_steps {
             push_agent_terminal(
-                &mut events,
+                &mut sink,
                 request_id,
                 stream_id,
                 epoch,
@@ -1171,12 +1429,12 @@ fn run_agent_loop(
                 Some(ErrorCode::ToolLimit),
                 true,
             );
-            return Ok(events);
+            return Ok(sink.events);
         }
         for call in calls {
             if control.is_cancelled() {
                 push_agent_terminal(
-                    &mut events,
+                    &mut sink,
                     request_id,
                     stream_id,
                     epoch,
@@ -1185,13 +1443,13 @@ fn run_agent_loop(
                     Some(ErrorCode::Cancelled),
                     true,
                 );
-                return Ok(events);
+                return Ok(sink.events);
             }
             let planned_disclosure = match plan_agent_tool(session, &call) {
                 Ok(disclosure) => disclosure,
                 Err(code) => {
                     push_agent_terminal(
-                        &mut events,
+                        &mut sink,
                         request_id,
                         stream_id,
                         epoch,
@@ -1204,11 +1462,11 @@ fn run_agent_loop(
                         Some(code),
                         true,
                     );
-                    return Ok(events);
+                    return Ok(sink.events);
                 }
             };
             push_agent_event(
-                &mut events,
+                &mut sink,
                 request_id,
                 stream_id,
                 epoch,
@@ -1221,7 +1479,7 @@ fn run_agent_loop(
             {
                 if name != &call.name || arguments != &call.arguments {
                     push_agent_terminal(
-                        &mut events,
+                        &mut sink,
                         request_id,
                         stream_id,
                         epoch,
@@ -1230,7 +1488,7 @@ fn run_agent_loop(
                         Some(ErrorCode::ToolInvalid),
                         true,
                     );
-                    return Ok(events);
+                    return Ok(sink.events);
                 }
                 (old.clone(), old_disclosure.clone())
             } else {
@@ -1239,7 +1497,7 @@ fn run_agent_loop(
                     Ok(result) => result,
                     Err(code) => {
                         push_agent_terminal(
-                            &mut events,
+                            &mut sink,
                             request_id,
                             stream_id,
                             epoch,
@@ -1252,7 +1510,7 @@ fn run_agent_loop(
                             Some(code),
                             true,
                         );
-                        return Ok(events);
+                        return Ok(sink.events);
                     }
                 };
                 executed.insert(
@@ -1267,7 +1525,7 @@ fn run_agent_loop(
                 (result, planned_disclosure.clone())
             };
             push_agent_event(
-                &mut events,
+                &mut sink,
                 request_id,
                 stream_id,
                 epoch,
@@ -1283,7 +1541,7 @@ fn run_agent_loop(
         }
     }
     push_agent_terminal(
-        &mut events,
+        &mut sink,
         request_id,
         stream_id,
         epoch,
@@ -1292,7 +1550,7 @@ fn run_agent_loop(
         Some(ErrorCode::ToolLimit),
         true,
     );
-    Ok(events)
+    Ok(sink.events)
 }
 
 #[tauri::command]
@@ -1331,6 +1589,8 @@ mod agent_tests {
             epoch: 4,
             page_count: 3,
             auto_tools: true,
+            tool_capability: AssistantCapability::Supported,
+            vision_capability: AssistantCapability::Supported,
             current_page: 1,
             allowed_pages: BTreeSet::from([0, 1, 2]),
             allowed_regions: BTreeMap::from([("figure-1".into(), (2, [0.1, 0.2, 0.8, 0.9]))]),
@@ -1342,6 +1602,124 @@ mod agent_tests {
             id: "call-1".into(),
             name: name.into(),
             arguments: arguments.into(),
+        }
+    }
+
+    #[test]
+    fn evidence_registry_rejects_forged_ids_and_geometry() {
+        let mut registry = EvidenceRegistry::default();
+        let doc_id = format!("sha256:{}", "0".repeat(64));
+        let typed_doc_id = pdfx_contracts::DocId::try_from(doc_id.clone()).unwrap();
+        let selection = pdfx_contracts::TextSelection {
+            group_id: "group-1".into(),
+            evidence: vec![pdfx_contracts::TextEvidence {
+                ordinal: 0,
+                anchor_id: "anchor-1".into(),
+                page_index: pdfx_contracts::PageIndex::new(1, 3).unwrap(),
+                geometry_version: GeometryVersion::VisualNormalizedV1,
+                bbox: pdfx_contracts::Rect::try_from([0.1, 0.2, 0.7, 0.8]).unwrap(),
+                quads: Vec::new(),
+                text: "trusted text".into(),
+            }],
+        };
+        registry.register_selection("doc-1", &doc_id, 4, &selection);
+        let pill = AgentContextPill {
+            id: "anchor-1".into(),
+            label: "selection".into(),
+            kind: AgentContextKind::Text,
+            doc_id: typed_doc_id,
+            page_index: Some(1),
+            geometry_version: Some(GeometryVersion::VisualNormalizedV1),
+            bbox: Some([0.1, 0.2, 0.7, 0.8]),
+            text: Some("trusted text".into()),
+            image_png: None,
+        };
+        assert!(
+            registry
+                .bind_pill(&pill, "doc-1", &doc_id, 4, "turn-1")
+                .is_ok()
+        );
+        let mut forged = pill.clone();
+        forged.id = "forged".into();
+        assert!(matches!(
+            registry.bind_pill(&forged, "doc-1", &doc_id, 4, "turn-1"),
+            Err(ErrorCode::ToolDenied)
+        ));
+        forged.id = pill.id.clone();
+        forged.bbox = Some([0.0, 0.2, 0.7, 0.8]);
+        assert!(matches!(
+            registry.bind_pill(&forged, "doc-1", &doc_id, 4, "turn-1"),
+            Err(ErrorCode::ToolDenied)
+        ));
+        assert!(matches!(
+            registry.bind_pill(&pill, "other-doc", &doc_id, 4, "turn-1"),
+            Err(ErrorCode::ToolDenied)
+        ));
+    }
+
+    #[test]
+    fn tool_call_capability_defaults_closed_for_unknown_routes() {
+        let model = pdfx_assistant::ModelInfo {
+            id: "model".into(),
+            name: None,
+            display_name: None,
+            tool_call: Some(true),
+            modalities: None,
+            context_window: None,
+            native_endpoints: Some(json!(["messages"])),
+            extra: serde_json::Map::new(),
+        };
+        assert_eq!(
+            tool_call_capability(&model, Protocol::AnthropicMessages),
+            AssistantCapability::Supported
+        );
+        for protocol in [Protocol::OpenAiResponses, Protocol::OpenAiChatCompletions] {
+            assert_eq!(
+                tool_call_capability(&model, protocol),
+                AssistantCapability::Unsupported
+            );
+        }
+        let unknown = pdfx_assistant::ModelInfo {
+            native_endpoints: None,
+            ..model.clone()
+        };
+        for protocol in [
+            Protocol::AnthropicMessages,
+            Protocol::OpenAiResponses,
+            Protocol::OpenAiChatCompletions,
+        ] {
+            assert_eq!(
+                tool_call_capability(&unknown, protocol),
+                AssistantCapability::Unknown
+            );
+        }
+        let all_routes = pdfx_assistant::ModelInfo {
+            native_endpoints: Some(json!(["messages", "responses", "chat"])),
+            ..model.clone()
+        };
+        for protocol in [
+            Protocol::AnthropicMessages,
+            Protocol::OpenAiResponses,
+            Protocol::OpenAiChatCompletions,
+        ] {
+            assert_eq!(
+                tool_call_capability(&all_routes, protocol),
+                AssistantCapability::Supported
+            );
+        }
+        let disabled = pdfx_assistant::ModelInfo {
+            tool_call: Some(false),
+            ..all_routes
+        };
+        for protocol in [
+            Protocol::AnthropicMessages,
+            Protocol::OpenAiResponses,
+            Protocol::OpenAiChatCompletions,
+        ] {
+            assert_eq!(
+                tool_call_capability(&disabled, protocol),
+                AssistantCapability::Unsupported
+            );
         }
     }
 
@@ -1498,6 +1876,7 @@ mod agent_tests {
             &host,
             runtime.handle(),
             &session(),
+            None,
         )
         .unwrap();
         server.join().unwrap();
@@ -1514,6 +1893,15 @@ mod agent_tests {
                 .iter()
                 .any(|event| { event["type"] == "delta" && event["data"]["text"] == "done" })
         );
+        let event_types = events
+            .iter()
+            .map(|event| event["type"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        let accepted = event_types.iter().position(|kind| *kind == "accepted");
+        let pending = event_types.iter().position(|kind| *kind == "tool_pending");
+        let result = event_types.iter().position(|kind| *kind == "tool_result");
+        let terminal = event_types.iter().position(|kind| *kind == "terminal");
+        assert!(accepted < pending && pending < result && result < terminal);
         assert_eq!(
             events
                 .iter()
@@ -1521,6 +1909,7 @@ mod agent_tests {
                 .count(),
             1
         );
+        assert_eq!(terminal, Some(events.len() - 1));
         assert_eq!(events.last().unwrap()["data"]["state"], "completed");
     }
 }
@@ -1554,9 +1943,11 @@ fn magpie_save_settings(window: WebviewWindow, settings: GatewaySettings) -> Res
 #[tauri::command]
 async fn magpie_probe_vision(
     window: WebviewWindow,
+    runtime: State<'_, GatewayRuntime>,
     manual: Option<String>,
     model_id: String,
     confirmed: bool,
+    protocol: Option<Protocol>,
 ) -> Result<serde_json::Value, ErrorCode> {
     authorize(&window)?;
     if model_id.is_empty() || model_id.len() > 512 {
@@ -1579,16 +1970,21 @@ async fn magpie_probe_vision(
         .find(|model| model.id == model_id)
         .ok_or(ErrorCode::NotFound)?;
     let capability = model.visual_capability();
-    let protocol = [
-        Protocol::AnthropicMessages,
-        Protocol::OpenAiResponses,
-        Protocol::OpenAiChatCompletions,
-    ]
-    .into_iter()
-    .find(|protocol| model.supports_protocol(*protocol) == pdfx_assistant::Capability::Supported)
-    .unwrap_or(Protocol::AnthropicMessages);
+    let protocol = protocol.unwrap_or_else(|| {
+        [
+            Protocol::AnthropicMessages,
+            Protocol::OpenAiResponses,
+            Protocol::OpenAiChatCompletions,
+        ]
+        .into_iter()
+        .find(|protocol| {
+            model.supports_protocol(*protocol) == pdfx_assistant::Capability::Supported
+        })
+        .unwrap_or(Protocol::AnthropicMessages)
+    });
     if capability == pdfx_assistant::Capability::Unknown {
-        let endpoint = discovered.endpoint;
+        let endpoint = discovered.endpoint.clone();
+        let endpoint_origin = discovered.endpoint.origin().to_owned();
         let model_id_for_probe = model_id.clone();
         let result = tauri::async_runtime::spawn_blocking(move || {
             assistant_probe_vision(
@@ -1609,6 +2005,14 @@ async fn magpie_probe_vision(
             pdfx_assistant::Capability::Unsupported => "unsupported",
             pdfx_assistant::Capability::Unknown => "unknown",
         };
+        runtime
+            .vision_probes
+            .lock()
+            .map_err(|_| ErrorCode::Busy)?
+            .insert(
+                (endpoint_origin, format!("{:?}", protocol), model_id.clone()),
+                result.capability,
+            );
         return Ok(serde_json::json!({
             "status": status,
             "modelId": model_id,
@@ -1622,6 +2026,18 @@ async fn magpie_probe_vision(
         pdfx_assistant::Capability::Unsupported => "unsupported",
         pdfx_assistant::Capability::Unknown => "unknown",
     };
+    runtime
+        .vision_probes
+        .lock()
+        .map_err(|_| ErrorCode::Busy)?
+        .insert(
+            (
+                discovered.endpoint.origin().to_owned(),
+                format!("{:?}", protocol),
+                model_id.clone(),
+            ),
+            capability,
+        );
     Ok(
         serde_json::json!({"status":status,"modelId":model_id,"localPreview":true,"sent":false,"reason":"Only the fixed synthetic PNG is eligible for a confirmed vision probe."}),
     )
@@ -1754,18 +2170,24 @@ async fn render_page(
 async fn crop_region(
     window: WebviewWindow,
     host: State<'_, Supervisor>,
+    runtime: State<'_, GatewayRuntime>,
     key: Envelope,
     doc_handle: String,
     input: CropInput,
 ) -> Result<Response, ErrorCode> {
     authorize(&window)?;
+    let document = host.current_document(key.epoch, &doc_handle)?;
     let outcome = host
         .execute(
             key,
-            Action::Crop { doc_handle, input },
+            Action::Crop {
+                doc_handle: doc_handle.clone(),
+                input,
+            },
             Duration::from_secs(30),
         )
         .await?;
+    register_evidence(&runtime, &doc_handle, &document, &outcome)?;
     packet(outcome, "crop_region")
 }
 
@@ -1773,18 +2195,24 @@ async fn crop_region(
 async fn select_text(
     window: WebviewWindow,
     host: State<'_, Supervisor>,
+    runtime: State<'_, GatewayRuntime>,
     key: Envelope,
     doc_handle: String,
     input: TextSelectionInput,
 ) -> Result<Response, ErrorCode> {
     authorize(&window)?;
+    let document = host.current_document(key.epoch, &doc_handle)?;
     let outcome = host
         .execute(
             key,
-            Action::SelectText { doc_handle, input },
+            Action::SelectText {
+                doc_handle: doc_handle.clone(),
+                input,
+            },
             Duration::from_secs(5),
         )
         .await?;
+    register_evidence(&runtime, &doc_handle, &document, &outcome)?;
     packet(outcome, "select_text")
 }
 
@@ -1880,6 +2308,36 @@ fn packet(outcome: Outcome, phase: &str) -> Result<Response, ErrorCode> {
     bytes.extend(header);
     bytes.extend(pixels);
     Ok(Response::new(bytes))
+}
+
+fn register_evidence(
+    runtime: &GatewayRuntime,
+    doc_handle: &str,
+    document: &pdfx_pdf_worker::Document,
+    outcome: &Outcome,
+) -> Result<(), ErrorCode> {
+    let mut registry = runtime
+        .evidence_registry
+        .lock()
+        .map_err(|_| ErrorCode::Busy)?;
+    match &outcome.result {
+        Ok(Output::Selected(selection)) => registry.register_selection(
+            doc_handle,
+            document.doc_id.as_str(),
+            outcome.envelope.epoch,
+            selection,
+        ),
+        Ok(Output::Cropped(crop, png)) => registry.register_crop(
+            doc_handle,
+            document.doc_id.as_str(),
+            outcome.envelope.epoch,
+            &outcome.envelope.request_id,
+            crop,
+            png,
+        ),
+        _ => {}
+    }
+    Ok(())
 }
 
 #[cfg(all(debug_assertions, feature = "reader-smoke"))]
