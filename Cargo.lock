@@ -2217,6 +2217,7 @@ dependencies = [
  "pdfx-contracts",
  "pdfx-geometry",
  "pdfx-paper",
+ "png",
  "rusqlite",
  "serde",
  "serde_json",

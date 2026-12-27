@@ -1,4 +1,7 @@
-use pdfx_contracts::{ErrorCode, stream::Envelope};
+use pdfx_contracts::{
+    ErrorCode, TextSelectionInput,
+    stream::{Envelope, State},
+};
 use pdfx_paper::Role;
 use pdfx_pdf_worker::{Action, Document, IndexStatus, Output, Supervisor, sha256, wire::Render};
 use std::{
@@ -324,6 +327,211 @@ async fn inherited_crops_and_proportional_font() {
         }
         assert_eq!(p.text, lines.join("\n"));
     }
+    h.reset();
+}
+
+#[tokio::test]
+async fn selection_is_contiguous_across_pages_and_uses_one_terminal_envelope() {
+    let (h, _) = host();
+    let d = open(&h, 1, paper()).await.unwrap();
+    let started = Instant::now();
+    loop {
+        let status = h.viewport(1, &d.doc_handle, 1, 0, 1).unwrap();
+        assert!(status.error.is_none() && started.elapsed() < Duration::from_secs(20));
+        if status.ready {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let first = h.text_page(1, &d.doc_handle, 0).unwrap();
+    let last = h.text_page(1, &d.doc_handle, 1).unwrap();
+    let first_glyph = first
+        .lines
+        .iter()
+        .find(|line| line.role == Role::Body)
+        .and_then(|line| line.glyphs.clone().next())
+        .map(|index| first.glyphs[index as usize].bbox)
+        .unwrap();
+    let last_glyph = last
+        .lines
+        .iter()
+        .rev()
+        .find(|line| line.role == Role::Body)
+        .and_then(|line| line.glyphs.clone().next_back())
+        .map(|index| last.glyphs[index as usize].bbox)
+        .unwrap();
+    let center =
+        |[left, top, right, bottom]: [f64; 4]| [(left + right) * 0.5, (top + bottom) * 0.5];
+    let request = key(1, 200);
+    let done = h
+        .execute(
+            request.clone(),
+            Action::SelectText {
+                doc_handle: d.doc_handle.clone(),
+                input: TextSelectionInput {
+                    start_page: 0,
+                    start_uv: center(first_glyph),
+                    end_page: 1,
+                    end_uv: center(last_glyph),
+                },
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        done.envelope,
+        Envelope {
+            seq: 1,
+            ..request.clone()
+        }
+    );
+    assert_eq!(done.terminal.state(), State::Completed);
+    let Output::Selected(selection) = done.result.unwrap() else {
+        panic!()
+    };
+    assert_eq!(selection.evidence.len(), 2);
+    assert_eq!(selection.evidence[0].ordinal, 0);
+    assert_eq!(selection.evidence[1].ordinal, 1);
+    assert_eq!(selection.evidence[0].page_index.get(), 0);
+    assert_eq!(selection.evidence[1].page_index.get(), 1);
+    assert!(
+        selection
+            .evidence
+            .iter()
+            .all(|e| !e.text.is_empty() && !e.quads.is_empty())
+    );
+    assert!(
+        selection.evidence[0]
+            .anchor_id
+            .contains(&selection.group_id)
+    );
+    assert!(
+        selection.evidence[1]
+            .anchor_id
+            .contains(&selection.group_id)
+    );
+    assert_eq!(
+        h.execute(
+            request,
+            Action::SelectText {
+                doc_handle: d.doc_handle.clone(),
+                input: TextSelectionInput {
+                    start_page: 0,
+                    start_uv: center(first_glyph),
+                    end_page: 1,
+                    end_uv: center(last_glyph),
+                },
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err(),
+        ErrorCode::Conflict
+    );
+    assert_eq!(
+        h.execute(
+            key(0, 201),
+            Action::SelectText {
+                doc_handle: d.doc_handle,
+                input: TextSelectionInput {
+                    start_page: 0,
+                    start_uv: center(first_glyph),
+                    end_page: 1,
+                    end_uv: center(last_glyph),
+                },
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err(),
+        ErrorCode::StaleHandle
+    );
+    h.reset();
+}
+
+#[tokio::test]
+async fn selection_uses_reading_order_across_two_columns() {
+    let (h, _) = host();
+    let d = open(&h, 1, paper()).await.unwrap();
+    let started = Instant::now();
+    loop {
+        let status = h.viewport(1, &d.doc_handle, 1, 0, 0).unwrap();
+        assert!(status.error.is_none() && started.elapsed() < Duration::from_secs(20));
+        if status.ready {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let page = h.text_page(1, &d.doc_handle, 0).unwrap();
+    let first = page
+        .lines
+        .iter()
+        .find(|line| line.role == Role::Body)
+        .and_then(|line| line.glyphs.clone().next())
+        .map(|index| page.glyphs[index as usize].bbox)
+        .unwrap();
+    let last = page
+        .lines
+        .iter()
+        .rev()
+        .find(|line| line.role == Role::Body)
+        .and_then(|line| line.glyphs.clone().next_back())
+        .map(|index| page.glyphs[index as usize].bbox)
+        .unwrap();
+    let center =
+        |[left, top, right, bottom]: [f64; 4]| [(left + right) * 0.5, (top + bottom) * 0.5];
+    let Output::Selected(selection) = h
+        .execute(
+            key(1, 250),
+            Action::SelectText {
+                doc_handle: d.doc_handle,
+                input: TextSelectionInput {
+                    start_page: 0,
+                    start_uv: center(first),
+                    end_page: 0,
+                    end_uv: center(last),
+                },
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap()
+        .result
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(selection.evidence.len(), 1);
+    let excerpt = &selection.evidence[0].text;
+    assert!(excerpt.contains("Left 0.03"), "{excerpt}");
+    assert!(excerpt.contains("Right 0.18"), "{excerpt}");
+    assert_eq!(selection.evidence[0].ordinal, 0);
+    h.reset();
+}
+
+#[tokio::test]
+async fn selection_reports_busy_until_index_job_exists() {
+    let h = Supervisor::new(env!("CARGO_BIN_EXE_pdfx-pdf-worker").into());
+    let d = open(&h, 1, paper()).await.unwrap();
+    let outcome = h
+        .execute(
+            key(1, 300),
+            Action::SelectText {
+                doc_handle: d.doc_handle,
+                input: TextSelectionInput {
+                    start_page: 0,
+                    start_uv: [0.5, 0.5],
+                    end_page: 0,
+                    end_uv: [0.5, 0.5],
+                },
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.terminal.state(), State::Failed);
+    assert_eq!(outcome.result.unwrap_err(), ErrorCode::Busy);
     h.reset();
 }
 

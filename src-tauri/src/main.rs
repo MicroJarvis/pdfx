@@ -6,7 +6,7 @@ use pdfx_assistant::{
     probe_vision as assistant_probe_vision, save_gateway_settings,
 };
 use pdfx_contracts::{
-    ErrorCode, IpcError,
+    CropInput, ErrorCode, IpcError, TextSelectionInput,
     stream::{Cursor, Envelope},
 };
 use pdfx_pdf_worker::{Action, Outcome, Output, Supervisor, wire::Render};
@@ -386,6 +386,44 @@ async fn render_page(
 }
 
 #[tauri::command]
+async fn crop_region(
+    window: WebviewWindow,
+    host: State<'_, Supervisor>,
+    key: Envelope,
+    doc_handle: String,
+    input: CropInput,
+) -> Result<Response, ErrorCode> {
+    authorize(&window)?;
+    let outcome = host
+        .execute(
+            key,
+            Action::Crop { doc_handle, input },
+            Duration::from_secs(30),
+        )
+        .await?;
+    packet(outcome, "crop_region")
+}
+
+#[tauri::command]
+async fn select_text(
+    window: WebviewWindow,
+    host: State<'_, Supervisor>,
+    key: Envelope,
+    doc_handle: String,
+    input: TextSelectionInput,
+) -> Result<Response, ErrorCode> {
+    authorize(&window)?;
+    let outcome = host
+        .execute(
+            key,
+            Action::SelectText { doc_handle, input },
+            Duration::from_secs(5),
+        )
+        .await?;
+    packet(outcome, "select_text")
+}
+
+#[tauri::command]
 async fn index_viewport(
     window: WebviewWindow,
     host: State<'_, Supervisor>,
@@ -428,6 +466,22 @@ fn packet(outcome: Outcome, phase: &str) -> Result<Response, ErrorCode> {
             (json!(doc), Vec::new(), None)
         }
         Ok(Output::Rendered(tile, rgba)) => (json!(tile), rgba, None),
+        Ok(Output::Cropped(crop, png)) => (
+            json!({
+                "binaryId": format!("crop_{}", outcome.envelope.request_id),
+                "mime": "image/png",
+                "byteLength": png.len(),
+                "width": crop.width,
+                "height": crop.height,
+                "pixelRect": crop.pixel_rect,
+                "bbox": crop.bbox,
+                "pageIndex": crop.page_index,
+                "geometryVersion": "visual-normalized-v1",
+            }),
+            png,
+            None,
+        ),
+        Ok(Output::Selected(selection)) => (json!(selection), Vec::new(), None),
         Ok(Output::Ready(_)) => return Err(ErrorCode::ProtocolError),
         Err(code) => (
             Value::Null,
@@ -565,6 +619,8 @@ fn main() {
         magpie_cancel_stream,
         open_document,
         render_page,
+        crop_region,
+        select_text,
         cancel_stream,
         smoke_hide,
         smoke_exit
@@ -582,6 +638,8 @@ fn main() {
         index_viewport,
         open_document,
         render_page,
+        crop_region,
+        select_text,
         cancel_stream
     ]);
     let context = tauri::generate_context!();

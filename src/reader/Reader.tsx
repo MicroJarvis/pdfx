@@ -1,7 +1,9 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { indexViewport, openDocument, renderTile, shortDigest, type Document, type Tile, type View } from "../ipc/pdf";
-import { layout, pageAt, pointsToCss, project, readingPoint, visible, type Bounds } from "./layout";
+import { cropRegion, selectText, type EvidencePill, type SelectionMode, type TextSelectionRequest } from "../ipc/selection";
+import { geometryVersion } from "../ipc/region";
+import { layout, pageAt, pointsToCss, project, readingPoint, visible, type Bounds, type Layout } from "./layout";
 
 const errorCode = (error: unknown) => error instanceof Error ? error.message : String(error);
 const message = (error: unknown) => {
@@ -12,6 +14,7 @@ const message = (error: unknown) => {
     case "DENIED": return "没有读取此 PDF 的权限。请选择其他文档。";
     case "CORRUPT": return "无法解析这份 PDF。";
     case "LIMIT": return "文档超过当前读取上限。";
+    case "BUSY": return "正在建立文字索引，请稍候。";
     case "GEOMETRY_UNSAFE": return "无法确认页面尺寸、单位或旋转，已停止加载。";
     case "DOC_CHANGED": return "文件已更改，请重新打开。";
     default: return "读取失败，请重新打开文档。";
@@ -49,6 +52,168 @@ interface TileProps {
   schedule: ReturnType<typeof scheduler> | null;
   retry: number;
   fail: (error: unknown) => void;
+}
+
+function SelectionOverlay({
+  doc, pageIndex, mode, pills, onPill, onError, interactive,
+}: {
+  doc: Document;
+  pageIndex: number;
+  mode: SelectionMode;
+  pills: EvidencePill[];
+  onPill: (pill: EvidencePill) => void;
+  onError: (error: unknown) => void;
+  interactive: boolean;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const start = useRef<[number, number] | undefined>(undefined);
+  const [draft, setDraft] = useState<[number, number, number, number]>();
+  const pagePills = pills.filter(pill => pill.pageIndex === pageIndex);
+  const point = (event: React.PointerEvent) => {
+    const box = ref.current!.getBoundingClientRect();
+    return [Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)),
+      Math.max(0, Math.min(1, (event.clientY - box.top) / box.height))] as [number, number];
+  };
+  const finish = async (event: React.PointerEvent) => {
+    if (!start.current) return;
+    const [sx, sy] = start.current;
+    const [ex, ey] = point(event);
+    start.current = undefined;
+    const bbox: [number, number, number, number] = [Math.min(sx, ex), Math.min(sy, ey), Math.max(sx, ex), Math.max(sy, ey)];
+    setDraft(undefined);
+    if (bbox[2] - bbox[0] < 0.002 || bbox[3] - bbox[1] < 0.002) return;
+    try {
+      if (mode === "text") {
+        const result = await selectText(doc, {
+          startPage: pageIndex,
+          startUv: [sx, sy],
+          endPage: pageIndex,
+          endUv: [ex, ey],
+        });
+        for (const evidence of result.evidence) {
+          onPill({ id: evidence.anchorId, pageIndex: evidence.pageIndex, geometryVersion,
+            bbox: evidence.bbox, text: evidence.text, quads: evidence.quads });
+        }
+      } else {
+        const image = await cropRegion(doc, pageIndex, bbox);
+        onPill({ id: image.binaryId, pageIndex: image.pageIndex, geometryVersion,
+          bbox: image.bbox, image, bytes: image.bytes });
+      }
+    } catch (error) { onError(error); }
+  };
+  return <div ref={ref} className="page-overlay" style={{ pointerEvents: interactive ? "auto" : "none" }}
+    onPointerDown={interactive ? event => {
+      if (event.button !== 0) return;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      const p = point(event); start.current = p; setDraft([p[0], p[1], p[0], p[1]]);
+    } : undefined} onPointerMove={interactive ? event => {
+      if (!start.current) return;
+      const p = point(event); const [sx, sy] = start.current;
+      setDraft([Math.min(sx, p[0]), Math.min(sy, p[1]), Math.max(sx, p[0]), Math.max(sy, p[1])]);
+    } : undefined} onPointerUp={interactive ? finish : undefined}
+    onPointerCancel={interactive ? () => { start.current = undefined; setDraft(undefined); } : undefined}>
+    {pagePills.flatMap(pill => pill.quads?.length ? pill.quads.map((quad, index) => {
+      const xs = quad.map(point => point[0]); const ys = quad.map(point => point[1]);
+      const bbox: [number, number, number, number] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+      return <div key={`${pill.id}-${index}`} className="selection-mark" style={{ left: `${bbox[0] * 100}%`, top: `${bbox[1] * 100}%`, width: `${(bbox[2] - bbox[0]) * 100}%`, height: `${(bbox[3] - bbox[1]) * 100}%` }} />;
+    }) : [<div key={pill.id} className="selection-mark" style={{ left: `${pill.bbox[0] * 100}%`, top: `${pill.bbox[1] * 100}%`, width: `${(pill.bbox[2] - pill.bbox[0]) * 100}%`, height: `${(pill.bbox[3] - pill.bbox[1]) * 100}%` }} />])}
+    {draft && <div className="selection-draft" style={{ left: `${draft[0] * 100}%`, top: `${draft[1] * 100}%`, width: `${(draft[2] - draft[0]) * 100}%`, height: `${(draft[3] - draft[1]) * 100}%` }} />}
+  </div>;
+}
+
+type SelectionPoint = { page: number; uv: [number, number] };
+
+function TextSelectionOverlay({
+  doc, pages, logicalTop, box, onPill, onError,
+}: {
+  doc: Document;
+  pages: Layout;
+  logicalTop: number;
+  box: Bounds;
+  onPill: (pill: EvidencePill) => void;
+  onError: (error: unknown) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const start = useRef<SelectionPoint | undefined>(undefined);
+  const [draft, setDraft] = useState<SelectionPoint | undefined>(undefined);
+  const clamp = (value: number) => Math.max(0, Math.min(1, value));
+  const point = (event: React.PointerEvent): SelectionPoint => {
+    const viewport = ref.current!.closest("main")!.getBoundingClientRect();
+    const y = logicalTop + event.clientY - viewport.top;
+    const page = pageAt(pages, y);
+    const row = pages.rows[page]!;
+    const left = (pages.width - row.width) / 2;
+    return {
+      page,
+      uv: [
+        clamp((event.clientX - viewport.left + box.left - left) / row.width),
+        clamp((event.clientY - viewport.top - (row.top - logicalTop)) / row.height),
+      ],
+    };
+  };
+  const finish = async (event: React.PointerEvent) => {
+    const first = start.current;
+    if (!first) return;
+    const last = point(event);
+    start.current = undefined;
+    setDraft(undefined);
+    const request: TextSelectionRequest = {
+      startPage: first.page,
+      startUv: first.uv,
+      endPage: last.page,
+      endUv: last.uv,
+    };
+    try {
+      const result = await selectText(doc, request);
+      for (const evidence of result.evidence) {
+        onPill({ id: evidence.anchorId, pageIndex: evidence.pageIndex, geometryVersion,
+          bbox: evidence.bbox, text: evidence.text, quads: evidence.quads });
+      }
+    } catch (error) { onError(error); }
+  };
+  const renderDraft = () => {
+    const first = start.current;
+    const last = draft;
+    if (!first || !last) return null;
+    const ordered = first.page < last.page || (first.page === last.page && first.uv[1] <= last.uv[1])
+      ? [first, last] as const : [last, first] as const;
+    const [a, b] = ordered;
+    return Array.from({ length: b.page - a.page + 1 }, (_, offset) => {
+      const page = a.page + offset;
+      const row = pages.rows[page]!;
+      const left = (pages.width - row.width) / 2;
+      const x0 = page === a.page ? a.uv[0] : 0;
+      const y0 = page === a.page ? a.uv[1] : 0;
+      const x1 = page === b.page ? b.uv[0] : 1;
+      const y1 = page === b.page ? b.uv[1] : 1;
+      return <div key={page} className="selection-draft" style={{
+        left: left + Math.min(x0, x1) * row.width,
+        top: row.top - logicalTop + box.top + Math.min(y0, y1) * row.height,
+        width: Math.max(1, Math.abs(x1 - x0) * row.width),
+        height: Math.max(1, Math.abs(y1 - y0) * row.height),
+      }} />;
+    });
+  };
+  return <div ref={ref} className="selection-strip-overlay" onPointerDown={event => {
+    if (event.button !== 0) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const p = point(event); start.current = p; setDraft(p);
+  }} onPointerMove={event => {
+    if (!start.current) return;
+    setDraft(point(event));
+  }} onPointerUp={finish} onPointerCancel={() => { start.current = undefined; setDraft(undefined); }}>
+    {renderDraft()}
+  </div>;
+}
+
+function PillPreview({ pill, remove }: { pill: EvidencePill; remove: () => void }) {
+  const url = useMemo(() => pill.bytes ? URL.createObjectURL(new Blob([pill.bytes.buffer as ArrayBuffer], { type: "image/png" })) : undefined, [pill.bytes]);
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
+  return <article className="context-pill">
+    <div className="pill-heading"><span>第 {pill.pageIndex + 1} 页</span><button aria-label="移除材料" onClick={remove}>×</button></div>
+    {url ? <img src={url} alt={`第 ${pill.pageIndex + 1} 页裁区 ${pill.image?.width}×${pill.image?.height}`} /> : <p>{pill.text}</p>}
+    {pill.image && <small>{pill.image.width} × {pill.image.height} px · {pill.image.byteLength} bytes</small>}
+  </article>;
 }
 
 function PageTile({ doc, tile, view, schedule, retry, fail }: TileProps) {
@@ -89,6 +254,8 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
   const pinchStart = useRef(1);
   const [manual, setManual] = useState<number | null>(null);
   const [error, setError] = useState("");
+  const [mode, setMode] = useState<SelectionMode>("text");
+  const [pills, setPills] = useState<EvidencePill[]>([]);
   const fail = useCallback((reason: unknown) => {
     const code = errorCode(reason);
     if (code === "PDF_LOCKED" || code === "DENIED") revoke(reason);
@@ -253,6 +420,7 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
   }, [doc, first, last, box.height, opening, revoke]);
 
   const rows = view.viewRev ? visible(pages, { ...box, top: logicalTop }, view) : [];
+  const addPill = useCallback((pill: EvidencePill) => setPills(old => old.some(item => item.id === pill.id) ? old : [...old, pill]), []);
   return <>
     <nav aria-label="阅读工具">
       <button disabled={!current} onClick={() => jump(current - 1)} aria-label="上一页">↑</button>
@@ -263,16 +431,26 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
       <button title="原始大小" onClick={() => changeZoom(1)}>{Math.round(zoom * 100)}%</button>
       <button aria-label="放大" onClick={() => changeZoom(clamp(zoom * 1.2))}>+</button>
       <button aria-pressed={manual === null} onClick={() => changeZoom(null)}>适应页宽</button>
+      <button aria-pressed={mode === "text"} onClick={() => setMode("text")}>划词</button>
+      <button aria-pressed={mode === "region"} onClick={() => setMode("region")}>框选</button>
     </nav>
     <main ref={ref} className="viewport" data-view={view.viewRev} data-zoom={zoom} data-render-zoom={view.zoom} data-height={pages.height} tabIndex={0} aria-label="PDF 原版页面">
       <div className="strip" style={{ width: pages.width, height: pages.track }}>
         {rows.map(({ page, top, left, width, height, tiles }) =>
           <section key={page.pageIndex} aria-label={`第 ${page.pageIndex + 1} 页`} style={{ top: top - logicalTop + box.top, left, width, height }}>
             {tiles.map(tile => <PageTile key={tile.tileOrigin.join("-")} {...{ tile, doc, view, schedule, retry, fail }} />)}
+            <SelectionOverlay doc={doc} pageIndex={page.pageIndex} mode={mode} pills={pills} onPill={addPill} onError={fail}
+              interactive={mode === "region"} />
           </section>)}
+        {mode === "text" && <TextSelectionOverlay doc={doc} pages={pages} logicalTop={logicalTop} box={box}
+          onPill={addPill} onError={fail} />}
       </div>
     </main>
     {error && <aside role="alert">{error}<button onClick={() => { setError(""); setRetry(retry + 1); }}>重试</button></aside>}
+    {pills.length > 0 && <aside className="context-tray" aria-label="Context Pills">
+      <header><strong>Context Pills</strong><button onClick={() => setPills([])}>清空</button></header>
+      {pills.map(pill => <PillPreview key={pill.id} pill={pill} remove={() => setPills(old => old.filter(item => item.id !== pill.id))} />)}
+    </aside>}
     <footer><span>只读 · {dpr}×</span><span data-index={index}>{index}</span><code title={doc.docId}>SHA-256　{shortDigest(doc.docId)}…</code></footer>
   </>;
 }

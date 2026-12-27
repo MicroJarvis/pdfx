@@ -101,6 +101,54 @@ fn render(doc: &Open<'_>, args: Render, pixels: &mut Vec<u8>) -> Reply {
     Ok(Response::Rendered(info))
 }
 
+fn crop(doc: &Open<'_>, args: CropRequest, png_bytes: &mut Vec<u8>) -> Reply {
+    let mut info = args.bitmap(&doc.pages)?;
+    let page = doc
+        .pdf
+        .document()
+        .pages()
+        .get(info.page_index as i32)
+        .map_err(|_| ErrorCode::Corrupt)?;
+    if page
+        .rotation()
+        .map_err(|_| ErrorCode::GeometryUnsafe)?
+        .as_degrees() as u16
+        != doc.pages[info.page_index as usize].pdf_rotate
+    {
+        return Err(ErrorCode::GeometryUnsafe);
+    }
+    let [x0, y0, _, _] = info.pixel_rect;
+    let config = PdfRenderConfig::new()
+        .set_target_size(
+            ((doc.pages[info.page_index as usize].width * f64::from(args.dpi) / 72.).round()
+                as i32)
+                .max(1),
+            ((doc.pages[info.page_index as usize].height * f64::from(args.dpi) / 72.).round()
+                as i32)
+                .max(1),
+        )
+        .set_origin(-(x0 as i32), -(y0 as i32))
+        .render_annotations(true);
+    let mut bitmap = PdfBitmap::empty(info.width as i32, info.height as i32, PdfBitmapFormat::BGRA)
+        .map_err(|_| ErrorCode::Limit)?;
+    page.render_into_bitmap_with_config(&mut bitmap, &config)
+        .map_err(|_| ErrorCode::Corrupt)?;
+    let rgba = bitmap.as_rgba_bytes();
+    let mut encoder = png::Encoder::new(&mut *png_bytes, info.width, info.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|_| ErrorCode::IoFailed)?;
+    writer
+        .write_image_data(&rgba)
+        .map_err(|_| ErrorCode::IoFailed)?;
+    drop(writer);
+    info.byte_length = png_bytes.len();
+    if info.byte_length > 5 * 1024 * 1024 {
+        return Err(ErrorCode::Limit);
+    }
+    Ok(Response::Cropped(info))
+}
+
 fn main() -> Result<(), &'static str> {
     let engine = load()?;
     // Initialize PDFium's system font mapper during engine startup. This
@@ -167,6 +215,10 @@ fn main() -> Result<(), &'static str> {
             },
             Command::Render(args) => match &doc {
                 Some(d) if d.epoch == epoch => render(d, args, &mut pixels),
+                _ => Err(ErrorCode::StaleHandle),
+            },
+            Command::Crop(args) => match &doc {
+                Some(d) if d.epoch == epoch => crop(d, args, &mut pixels),
                 _ => Err(ErrorCode::StaleHandle),
             },
         };
