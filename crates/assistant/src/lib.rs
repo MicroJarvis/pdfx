@@ -2494,18 +2494,9 @@ mod tests {
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
-            thread::spawn(move || {
+            let server = thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut request = Vec::new();
-                let mut part = [0_u8; 4096];
-                loop {
-                    let count = stream.read(&mut part).unwrap();
-                    request.extend_from_slice(&part[..count]);
-                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                let request_text = String::from_utf8_lossy(&request);
+                let (request_text, _) = read_http_request(&mut stream);
                 assert!(request_text.starts_with("GET /api/hello "));
                 let hello = br#"{"name":"magpie","version":"mock"}"#;
                 write!(
@@ -2516,15 +2507,7 @@ mod tests {
                 .unwrap();
                 stream.write_all(hello).unwrap();
 
-                let mut request = Vec::new();
-                loop {
-                    let count = stream.read(&mut part).unwrap();
-                    request.extend_from_slice(&part[..count]);
-                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                let request_text = String::from_utf8_lossy(&request);
+                let (request_text, _) = read_http_request(&mut stream);
                 assert!(request_text.starts_with(&format!("POST {} ", protocol.path())));
                 let body = match protocol {
                     Protocol::AnthropicMessages => {
@@ -2543,12 +2526,11 @@ mod tests {
                     body.len()
                 )
                 .unwrap();
-                for byte in body {
-                    stream.write_all(&[byte]).unwrap();
-                }
+                stream.write_all(&body).unwrap();
+                stream.flush().unwrap();
             });
             let endpoint = MagpieEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap();
-            let events = stream_protocol(
+            let result = stream_protocol(
                 &endpoint,
                 protocol,
                 "m",
@@ -2560,12 +2542,14 @@ mod tests {
                 "stream",
                 3,
                 &StreamControl::new(),
-            )
-            .unwrap();
+            );
+            server.join().unwrap();
+            let events = result.unwrap();
             assert!(
                 events.iter().any(
                     |event| matches!(&event.kind, StreamEventKind::Text(text) if text == "你")
-                )
+                ),
+                "protocol={protocol:?} events={events:?}"
             );
             assert_eq!(
                 events

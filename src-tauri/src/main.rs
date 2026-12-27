@@ -1651,6 +1651,22 @@ mod agent_tests {
             registry.bind_pill(&forged, "doc-1", &doc_id, 4, "turn-1"),
             Err(ErrorCode::ToolDenied)
         ));
+        forged.bbox = pill.bbox;
+        forged.page_index = Some(2);
+        assert!(matches!(
+            registry.bind_pill(&forged, "doc-1", &doc_id, 4, "turn-1"),
+            Err(ErrorCode::ToolDenied)
+        ));
+        forged.page_index = pill.page_index;
+        forged.text = Some("tampered text".into());
+        assert!(matches!(
+            registry.bind_pill(&forged, "doc-1", &doc_id, 4, "turn-1"),
+            Err(ErrorCode::ToolDenied)
+        ));
+        assert!(matches!(
+            registry.bind_pill(&pill, "doc-1", &doc_id, 3, "turn-1"),
+            Err(ErrorCode::ToolDenied)
+        ));
         assert!(matches!(
             registry.bind_pill(&pill, "other-doc", &doc_id, 4, "turn-1"),
             Err(ErrorCode::ToolDenied)
