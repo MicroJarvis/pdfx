@@ -27,7 +27,7 @@ use tauri::{
 };
 
 mod grounding;
-use grounding::{GroundingEvidence, GroundingSnapshot};
+use grounding::{GroundingEvidence, GroundingSnapshot, valid_evidence_id};
 
 #[cfg(all(reader_trace, debug_assertions))]
 mod trace;
@@ -73,8 +73,11 @@ impl EvidenceRegistry {
         doc_id: &str,
         epoch: u32,
         selection: &pdfx_contracts::TextSelection,
-    ) {
+    ) -> Result<(), ErrorCode> {
         for evidence in &selection.evidence {
+            if !valid_evidence_id(&evidence.anchor_id) {
+                return Err(ErrorCode::ProtocolError);
+            }
             self.records.insert(
                 evidence.anchor_id.clone(),
                 EvidenceRecord {
@@ -93,6 +96,7 @@ impl EvidenceRegistry {
                 },
             );
         }
+        Ok(())
     }
 
     fn register_crop(
@@ -103,9 +107,13 @@ impl EvidenceRegistry {
         request_id: &str,
         crop: &pdfx_pdf_worker::wire::Crop,
         png: &[u8],
-    ) {
+    ) -> Result<(), ErrorCode> {
+        let evidence_id = format!("crop_{request_id}");
+        if !valid_evidence_id(&evidence_id) {
+            return Err(ErrorCode::ProtocolError);
+        }
         self.records.insert(
-            format!("crop_{request_id}"),
+            evidence_id,
             EvidenceRecord {
                 doc_handle: doc_handle.to_owned(),
                 doc_id: doc_id.to_owned(),
@@ -120,6 +128,7 @@ impl EvidenceRegistry {
                 neighbors: Vec::new(),
             },
         );
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -134,7 +143,10 @@ impl EvidenceRegistry {
         kind: EvidenceKind,
         turn_id: &str,
         neighbors: Vec<String>,
-    ) {
+    ) -> Result<(), ErrorCode> {
+        if !valid_evidence_id(evidence_id) {
+            return Err(ErrorCode::ToolInvalid);
+        }
         self.records.insert(
             evidence_id.to_owned(),
             EvidenceRecord {
@@ -149,6 +161,7 @@ impl EvidenceRegistry {
                 neighbors,
             },
         );
+        Ok(())
     }
 
     fn bind_pill(
@@ -549,7 +562,7 @@ fn validate_agent_pills(
     let mut regions = BTreeMap::new();
     let mut grounding = BTreeMap::new();
     for pill in pills {
-        if !valid_agent_id(&pill.id) || pill.label.is_empty() || pill.label.len() > 256 {
+        if !valid_evidence_id(&pill.id) || pill.label.is_empty() || pill.label.len() > 256 {
             return Err(ErrorCode::Denied);
         }
         if pill.doc_id.as_str() != doc.doc_id.as_str() {
@@ -1396,17 +1409,20 @@ fn register_tool_grounding(
             )
         };
         if let Some(registry) = registry {
-            registry.lock().map_err(|_| ErrorCode::Busy)?.register_tool(
-                evidence_id,
-                &session.doc_handle,
-                &session.doc_id,
-                session.epoch,
-                page,
-                bbox,
-                kind.clone(),
-                turn_id,
-                neighbors.clone(),
-            );
+            registry
+                .lock()
+                .map_err(|_| ErrorCode::Busy)?
+                .register_tool(
+                    evidence_id,
+                    &session.doc_handle,
+                    &session.doc_id,
+                    session.epoch,
+                    page,
+                    bbox,
+                    kind.clone(),
+                    turn_id,
+                    neighbors.clone(),
+                )?;
         }
         let grounding_kind = match kind {
             EvidenceKind::Image { .. } => grounding::EvidenceKind::Image,
@@ -1937,7 +1953,9 @@ mod agent_tests {
                 text: "trusted text".into(),
             }],
         };
-        registry.register_selection("doc-1", &doc_id, 4, &selection);
+        registry
+            .register_selection("doc-1", &doc_id, 4, &selection)
+            .unwrap();
         let pill = AgentContextPill {
             id: "anchor-1".into(),
             label: "selection".into(),
@@ -1985,6 +2003,99 @@ mod agent_tests {
         assert!(matches!(
             registry.bind_pill(&pill, "other-doc", &doc_id, 4, "turn-1"),
             Err(ErrorCode::ToolDenied)
+        ));
+    }
+
+    #[test]
+    fn production_evidence_ids_round_trip_through_native_registry() {
+        let session = session();
+        let text_id = "text_123e4567-e89b-12d3-a456-426614174000_12";
+        let crop_id = "crop_123e4567-e89b-12d3-a456-426614174000";
+        let selection = pdfx_contracts::TextSelection {
+            group_id: "123e4567-e89b-12d3-a456-426614174000".into(),
+            evidence: vec![pdfx_contracts::TextEvidence {
+                ordinal: 12,
+                anchor_id: text_id.into(),
+                page_index: pdfx_contracts::PageIndex::new(0, 3).unwrap(),
+                geometry_version: GeometryVersion::VisualNormalizedV1,
+                bbox: pdfx_contracts::Rect::try_from([0.1, 0.2, 0.7, 0.8]).unwrap(),
+                quads: Vec::new(),
+                text: "trusted selected text".into(),
+            }],
+        };
+        let mut registry = EvidenceRegistry::default();
+        registry
+            .register_selection(
+                &session.doc_handle,
+                &session.doc_id,
+                session.epoch,
+                &selection,
+            )
+            .unwrap();
+
+        let crop = pdfx_pdf_worker::wire::Crop {
+            page_index: 1,
+            pixel_rect: [0, 0, 10, 10],
+            bbox: [0.2, 0.2, 0.6, 0.6],
+            width: 10,
+            height: 10,
+            byte_length: 3,
+        };
+        registry
+            .register_crop(
+                &session.doc_handle,
+                &session.doc_id,
+                session.epoch,
+                "123e4567-e89b-12d3-a456-426614174000",
+                &crop,
+                &[1, 2, 3],
+            )
+            .unwrap();
+        assert_eq!(
+            format!("crop_{}", "123e4567-e89b-12d3-a456-426614174000"),
+            crop_id
+        );
+
+        let disclosure = AgentToolDisclosure {
+            call_id: "call-1".into(),
+            tool_name: "render_region_image".into(),
+            page_indices: vec![2],
+            regions: vec![[0.3, 0.3, 0.7, 0.7]],
+            evidence_ids: vec!["figure-1".into()],
+        };
+        let result = pdfx_assistant::ToolResult {
+            call_id: "call-1".into(),
+            output: json!({"pageIndex":2,"bbox":[0.3,0.3,0.7,0.7]}).to_string(),
+            image_png: Some(vec![1, 2, 3]),
+        };
+        let native = Mutex::new(registry);
+        let mut local = BTreeMap::new();
+        register_tool_grounding(
+            &mut local,
+            &disclosure,
+            &result,
+            &session,
+            Some(&native),
+            "message-1",
+        )
+        .unwrap();
+
+        let stored = native.lock().unwrap();
+        for id in [text_id, crop_id, "figure-1"] {
+            let resolved = resolve_registered_anchor(
+                &stored,
+                &session.doc_handle,
+                &session.doc_id,
+                session.epoch,
+                id,
+            )
+            .unwrap();
+            assert_eq!(resolved["state"], "valid");
+            assert_eq!(resolved["snapshot"]["anchorId"], id);
+        }
+        assert!(matches!(
+            local["figure-1"].kind,
+            grounding::EvidenceKind::Image
         ));
     }
 
@@ -2679,6 +2790,9 @@ fn resolve_anchor(
     anchor_id: String,
 ) -> Result<Value, ErrorCode> {
     authorize(&window)?;
+    if !valid_evidence_id(&anchor_id) {
+        return Err(ErrorCode::BadInput);
+    }
     let document = host.current_document(key.epoch, &doc_handle)?;
     let registry = runtime
         .evidence_registry
@@ -2700,6 +2814,9 @@ fn resolve_registered_anchor(
     epoch: u32,
     anchor_id: &str,
 ) -> Result<Value, ErrorCode> {
+    if !valid_evidence_id(anchor_id) {
+        return Err(ErrorCode::BadInput);
+    }
     let stored = registry.records.get(anchor_id).ok_or(ErrorCode::NotFound)?;
     if stored.doc_handle != doc_handle {
         return Ok(json!({"state":"stale","reason":"anchor belongs to another document handle"}));
@@ -2821,7 +2938,7 @@ fn register_evidence(
             document.doc_id.as_str(),
             outcome.envelope.epoch,
             selection,
-        ),
+        )?,
         Ok(Output::Cropped(crop, png)) => registry.register_crop(
             doc_handle,
             document.doc_id.as_str(),
@@ -2829,7 +2946,7 @@ fn register_evidence(
             &outcome.envelope.request_id,
             crop,
             png,
-        ),
+        )?,
         _ => {}
     }
     Ok(())

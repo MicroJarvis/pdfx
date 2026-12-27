@@ -42,3 +42,40 @@ it("loads page backlinks from the native registry", async () => {
     pageIndex: 1,
   });
 });
+
+it("keeps production evidence IDs intact through resolve and backlink IPC", async () => {
+  const ids = [
+    "text_123e4567-e89b-12d3-a456-426614174000_12",
+    "crop_123e4567-e89b-12d3-a456-426614174000",
+    "figure-1",
+  ];
+  invoke.mockResolvedValue({ state: "valid" });
+
+  for (const anchorId of ids) {
+    await expect(resolveAnchor(doc, anchorId)).resolves.toEqual({ state: "valid" });
+  }
+
+  invoke.mockResolvedValueOnce(["answer-production"]);
+  await expect(listBacklinks({ ...doc, pageCount: 3 }, 2)).resolves.toEqual(["answer-production"]);
+
+  expect(invoke).toHaveBeenNthCalledWith(1, "resolve_anchor", {
+    key: expect.objectContaining({ v: 1, epoch: 7, seq: 0 }),
+    docHandle: "handle-1",
+    anchorId: ids[0],
+  });
+  expect(invoke).toHaveBeenNthCalledWith(2, "resolve_anchor", {
+    key: expect.objectContaining({ v: 1, epoch: 7, seq: 0 }),
+    docHandle: "handle-1",
+    anchorId: ids[1],
+  });
+  expect(invoke).toHaveBeenNthCalledWith(3, "resolve_anchor", {
+    key: expect.objectContaining({ v: 1, epoch: 7, seq: 0 }),
+    docHandle: "handle-1",
+    anchorId: ids[2],
+  });
+  expect(invoke).toHaveBeenNthCalledWith(4, "list_backlinks", {
+    key: expect.objectContaining({ v: 1, epoch: 7, seq: 0 }),
+    docHandle: "handle-1",
+    pageIndex: 2,
+  });
+});

@@ -61,7 +61,13 @@ interface Marker {
 
 const MAX_MARKER_SCALARS = 120;
 const MAX_IDS = 8;
-const MAX_ID_LENGTH = 48;
+const MAX_EVIDENCE_ID_LENGTH = 64;
+
+export function isValidEvidenceId(id: string) {
+  return id.length > 0 && id.length <= MAX_EVIDENCE_ID_LENGTH &&
+    /^[A-Za-z0-9_-]+$/.test(id) &&
+    /^[A-Za-z0-9]/.test(id) && /[A-Za-z0-9]$/.test(id);
+}
 
 export class CitationStreamParser {
   private text = "";
@@ -247,7 +253,7 @@ function parseMarkerBody(raw: string): ParsedMarkerBody | undefined {
 }
 
 function validId(id: string) {
-  return id.length > 0 && id.length <= MAX_ID_LENGTH && /^[A-Za-z0-9_]+$/.test(id);
+  return isValidEvidenceId(id);
 }
 
 function occurrences(haystack: string, needle: string) {
@@ -310,7 +316,7 @@ function key(epoch: number): Envelope {
 }
 
 export async function resolveAnchor(doc: { epoch: number; docHandle: string }, anchorId: string): Promise<GroundingResolution> {
-  if (!/^[A-Za-z0-9_]{1,48}$/.test(anchorId)) throw new Error("PROTOCOL_ERROR");
+  if (!isValidEvidenceId(anchorId)) throw new Error("PROTOCOL_ERROR");
   return invoke<GroundingResolution>("resolve_anchor", { key: key(doc.epoch), docHandle: doc.docHandle, anchorId });
 }
 

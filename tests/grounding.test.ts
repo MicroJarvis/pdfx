@@ -93,4 +93,25 @@ describe("M1 grounding golden samples", () => {
     expect(markup).toContain("grounding-citation unverified");
     expect(markup).toContain("未核实 forged");
   });
+
+  it("parses and renders production text, crop, and entity evidence IDs", () => {
+    const textId = "text_123e4567-e89b-12d3-a456-426614174000_12";
+    const cropId = "crop_123e4567-e89b-12d3-a456-426614174000";
+    const records = new Map<string, GroundingEvidence>([
+      [textId, { ...evidence, evidenceId: textId, anchorId: textId }],
+      [cropId, { ...evidence, evidenceId: cropId, anchorId: cropId, text: "" }],
+      ["figure-1", { ...evidence, evidenceId: "figure-1", anchorId: "figure-1", text: "figure" }],
+    ]);
+    const text = "[[cite:" + textId + "]] [[cite:" + cropId + "]] [[cite:figure-1]]";
+    const parsed = parseGroundingCitations(text, records, evidence.docId, evidence.epoch);
+    expect(parsed.citations.map(citation => citation.state)).toEqual(["valid", "valid", "valid"]);
+    const markup = renderToStaticMarkup(createElement(MessageText, {
+      message: { id: "answer-production", role: "assistant", text, createdAt: 1, citations: parsed.citations },
+      onCitation: () => {},
+    }));
+    expect((markup.match(/<button/g) ?? []).length).toBe(3);
+    expect(markup).toContain(textId);
+    expect(markup).toContain(cropId);
+    expect(markup).toContain("figure-1");
+  });
 });

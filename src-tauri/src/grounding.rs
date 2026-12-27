@@ -11,8 +11,19 @@ use std::collections::BTreeMap;
 
 const MAX_MARKER_SCALARS: usize = 120;
 const MAX_IDS: usize = 8;
-const MAX_ID_LENGTH: usize = 48;
+pub(crate) const MAX_EVIDENCE_ID_LENGTH: usize = 64;
 const PARSER_VERSION: &str = "grounding-v1";
+
+pub(crate) fn valid_evidence_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= MAX_EVIDENCE_ID_LENGTH
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_' || *byte == b'-')
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -409,11 +420,7 @@ fn parse_marker_body(raw: &str) -> Option<(Vec<String>, Option<String>)> {
 }
 
 fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= MAX_ID_LENGTH
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    valid_evidence_id(id)
 }
 
 fn occurrences(haystack: &str, needle: &str) -> Vec<usize> {
@@ -529,6 +536,56 @@ mod tests {
         ])
     }
 
+    fn production_evidence() -> BTreeMap<String, GroundingEvidence> {
+        let mut records = evidence();
+        records.insert(
+            "text_123e4567-e89b-12d3-a456-426614174000_12".into(),
+            GroundingEvidence {
+                evidence_id: "text_123e4567-e89b-12d3-a456-426614174000_12".into(),
+                anchor_id: "text_123e4567-e89b-12d3-a456-426614174000_12".into(),
+                doc_id: "sha256:doc".into(),
+                epoch: 7,
+                page_index: 0,
+                geometry_version: GeometryVersion::VisualNormalizedV1,
+                bbox: [0.1, 0.2, 0.8, 0.4],
+                text: "selected text".into(),
+                kind: EvidenceKind::Text,
+                neighbors: Vec::new(),
+            },
+        );
+        records.insert(
+            "crop_123e4567-e89b-12d3-a456-426614174000".into(),
+            GroundingEvidence {
+                evidence_id: "crop_123e4567-e89b-12d3-a456-426614174000".into(),
+                anchor_id: "crop_123e4567-e89b-12d3-a456-426614174000".into(),
+                doc_id: "sha256:doc".into(),
+                epoch: 7,
+                page_index: 1,
+                geometry_version: GeometryVersion::VisualNormalizedV1,
+                bbox: [0.2, 0.2, 0.6, 0.6],
+                text: String::new(),
+                kind: EvidenceKind::Image,
+                neighbors: Vec::new(),
+            },
+        );
+        records.insert(
+            "figure-1".into(),
+            GroundingEvidence {
+                evidence_id: "figure-1".into(),
+                anchor_id: "figure-1".into(),
+                doc_id: "sha256:doc".into(),
+                epoch: 7,
+                page_index: 2,
+                geometry_version: GeometryVersion::VisualNormalizedV1,
+                bbox: [0.3, 0.3, 0.7, 0.7],
+                text: "figure".into(),
+                kind: EvidenceKind::Region,
+                neighbors: Vec::new(),
+            },
+        );
+        records
+    }
+
     #[test]
     fn parses_cross_chunk_markers_and_exact_quotes() {
         let mut stream = CitationStream::default();
@@ -588,6 +645,31 @@ mod tests {
             7,
         );
         assert_eq!(parsed.citations.len(), 2);
+        assert!(
+            parsed
+                .citations
+                .iter()
+                .all(|citation| citation.state == GroundingState::Valid)
+        );
+    }
+
+    #[test]
+    fn accepts_production_evidence_ids_across_sse_boundaries() {
+        let text_id = "text_123e4567-e89b-12d3-a456-426614174000_12";
+        let crop_id = "crop_123e4567-e89b-12d3-a456-426614174000";
+        assert!(valid_evidence_id(text_id));
+        assert!(valid_evidence_id(crop_id));
+        assert!(valid_evidence_id("figure-1"));
+        assert!(!valid_evidence_id("figure/1"));
+        assert!(!valid_evidence_id(&"a".repeat(MAX_EVIDENCE_ID_LENGTH + 1)));
+
+        let mut stream = CitationStream::default();
+        stream.push(&format!(
+            "[[cite:{text_id}]] [[cite:{crop_id}]] [[cite:figure-"
+        ));
+        stream.push("1]]");
+        let parsed = stream.finish(&production_evidence(), "sha256:doc", 7);
+        assert_eq!(parsed.citations.len(), 3);
         assert!(
             parsed
                 .citations
