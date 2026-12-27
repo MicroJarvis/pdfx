@@ -6,7 +6,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub mod pages {
@@ -25,7 +25,9 @@ pub mod pages {
 #[serde(rename_all = "camelCase")]
 pub struct PaperRecord {
     pub doc_id: String,
+    #[serde(skip_serializing)]
     pub path: String,
+    pub file_name: String,
     pub title: String,
     pub has_custom_title: bool,
     pub page_index: u32,
@@ -39,6 +41,7 @@ pub struct PaperRecord {
 pub enum StoreError {
     Sql(rusqlite::Error),
     Io(std::io::Error),
+    Corrupt,
 }
 
 impl From<rusqlite::Error> for StoreError {
@@ -69,24 +72,42 @@ impl PaperLibrary {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }
-        match Connection::open(&*self.path) {
-            Ok(connection) => match migrate(&connection) {
-                Ok(()) => Ok(connection),
-                Err(error) if is_corrupt(&error) => self.recover_corrupt(error),
-                Err(error) => Err(error.into()),
-            },
-            Err(error) if is_corrupt(&error) => self.recover_corrupt(error),
-            Err(error) => Err(error.into()),
+        match self.open_checked() {
+            Ok(connection) => Ok(connection),
+            Err(error) if is_corrupt_store(&error) => self.recover_corrupt(),
+            Err(error) => Err(error),
         }
     }
 
-    fn recover_corrupt(&self, error: rusqlite::Error) -> Result<Connection, StoreError> {
+    fn open_checked(&self) -> Result<Connection, StoreError> {
+        let connection = Connection::open(&*self.path)?;
+        connection.busy_timeout(Duration::from_millis(2500))?;
+        migrate(&connection)?;
+        integrity_check(&connection)?;
+        Ok(connection)
+    }
+
+    fn recover_corrupt(&self) -> Result<Connection, StoreError> {
         let stamp = now_millis();
-        let backup = self.path.with_extension(format!("corrupt-{stamp}"));
+        let base = self.path.with_extension("corrupt");
+        let backup = if base.exists() {
+            self.path.with_extension(format!("corrupt-{stamp}"))
+        } else {
+            base
+        };
         if self.path.exists() {
-            fs::rename(&*self.path, backup)?;
+            fs::rename(&*self.path, &backup)?;
         }
-        let connection = Connection::open(&*self.path).map_err(|_| error)?;
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = PathBuf::from(format!("{}{}", self.path.to_string_lossy(), suffix));
+            if sidecar.exists() {
+                let sidecar_backup =
+                    PathBuf::from(format!("{}{}", backup.to_string_lossy(), suffix));
+                fs::rename(sidecar, sidecar_backup)?;
+            }
+        }
+        let connection = Connection::open(&*self.path)?;
+        connection.busy_timeout(Duration::from_millis(2500))?;
         migrate(&connection)?;
         Ok(connection)
     }
@@ -171,6 +192,17 @@ impl PaperLibrary {
     }
 
     pub fn list(&self) -> Result<Vec<PaperRecord>, StoreError> {
+        self.list_once().or_else(|error| {
+            if is_corrupt_store(&error) {
+                self.recover_corrupt()?;
+                self.list_once()
+            } else {
+                Err(error)
+            }
+        })
+    }
+
+    fn list_once(&self) -> Result<Vec<PaperRecord>, StoreError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
             "SELECT doc_id,path,title,user_title,page_index,page_count,first_opened,last_opened
@@ -187,6 +219,10 @@ fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PaperRecord> {
     let path: String = row.get(1)?;
     Ok(PaperRecord {
         doc_id: row.get(0)?,
+        file_name: Path::new(&path)
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "未命名.pdf".into()),
         title: row.get(2)?,
         has_custom_title: row.get::<_, Option<String>>(3)?.is_some(),
         page_index: row.get(4)?,
@@ -216,12 +252,26 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+fn integrity_check(connection: &Connection) -> Result<(), StoreError> {
+    let result: String = connection.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    if result.eq_ignore_ascii_case("ok") {
+        Ok(())
+    } else {
+        Err(StoreError::Corrupt)
+    }
+}
+
 fn is_corrupt(error: &rusqlite::Error) -> bool {
     matches!(
         error,
         rusqlite::Error::SqliteFailure(code, _)
             if matches!(code.code, rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
     )
+}
+
+fn is_corrupt_store(error: &StoreError) -> bool {
+    matches!(error, StoreError::Corrupt)
+        || matches!(error, StoreError::Sql(error) if is_corrupt(error))
 }
 
 fn now_millis() -> i64 {
@@ -269,7 +319,8 @@ pub fn extract_metadata_title(bytes: &[u8]) -> Option<String> {
     while let Some(relative) = raw[offset..].find("/Title") {
         let start = offset + relative + "/Title".len();
         let tail = raw[start..].trim_start();
-        if let Some(value) = tail.strip_prefix('(').and_then(parse_literal_string)
+        if tail.starts_with('(')
+            && let Some(value) = parse_literal_string(tail)
             && let Some(value) = clean_title(&value)
         {
             return Some(value);
@@ -508,6 +559,18 @@ mod tests {
             None
         );
         assert_eq!(
+            extract_metadata_title(b"/Title (A Valid Paper Title)"),
+            Some("A Valid Paper Title".into())
+        );
+        assert_eq!(
+            extract_metadata_title(b"/Title (A \\(nested\\) title)"),
+            Some("A (nested) title".into())
+        );
+        assert_eq!(
+            extract_metadata_title(b"/Title (Outer (Inner) Title)"),
+            Some("Outer (Inner) Title".into())
+        );
+        assert_eq!(
             extract_metadata_title(b"<dc:title><rdf:li>Useful Metadata</rdf:li>"),
             Some("Useful Metadata".into())
         );
@@ -554,7 +617,7 @@ mod tests {
         let library = PaperLibrary::new(db.clone());
         assert!(library.list().unwrap().is_empty());
         assert!(db.exists());
-        let _ = fs::remove_file(db);
+        let _ = fs::remove_file(&db);
         for entry in fs::read_dir(std::env::temp_dir()).unwrap().flatten() {
             if entry
                 .file_name()
@@ -564,5 +627,35 @@ mod tests {
                 let _ = fs::remove_file(entry.path());
             }
         }
+    }
+
+    #[test]
+    fn recovers_a_corrupt_data_page_during_list() {
+        let db = temp_db("data-page-corrupt");
+        let library = PaperLibrary::new(db.clone());
+        let doc_id = format!("sha256:{}", "c".repeat(64));
+        library
+            .upsert_open(&doc_id, Path::new("/tmp/data-page.pdf"), 2, "Data page")
+            .unwrap();
+
+        {
+            let connection = Connection::open(&db).unwrap();
+            connection
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;")
+                .unwrap();
+        }
+        let mut bytes = fs::read(&db).unwrap();
+        assert!(bytes.len() >= 8192);
+        bytes[4096 + 8] = 0;
+        bytes[4096 + 9] = 0;
+        fs::write(&db, bytes).unwrap();
+
+        assert!(library.list().unwrap().is_empty());
+        assert!(db.with_extension("corrupt").exists());
+
+        let _ = fs::remove_file(&db);
+        let _ = fs::remove_file(db.with_extension("corrupt"));
+        let _ = fs::remove_file(db.with_extension("sqlite-wal"));
+        let _ = fs::remove_file(db.with_extension("sqlite-shm"));
     }
 }

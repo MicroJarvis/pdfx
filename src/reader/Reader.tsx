@@ -240,7 +240,12 @@ function PageTile({ doc, tile, view, schedule, retry, fail }: TileProps) {
 
 const clamp = (zoom: number) => Math.min(8, Math.max(0.01, zoom));
 
-function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; revoke: (reason: unknown) => void }) {
+function Viewer({ doc, opening, revoke, onLibraryError }: {
+  doc: Document;
+  opening: boolean;
+  revoke: (reason: unknown) => void;
+  onLibraryError: () => void;
+}) {
   const ref = useRef<HTMLElement>(null);
   // Opening invalidates the old epoch before the new handle arrives. Abort
   // pending tiles, keep painted canvases, and resume if the picker is cancelled.
@@ -405,8 +410,8 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
 
   useEffect(() => {
     if (opening) return;
-    void updatePaperProgress(doc.docId, current).catch(() => {});
-  }, [doc.docId, current, opening]);
+    void updatePaperProgress(doc.docId, current).catch(onLibraryError);
+  }, [doc.docId, current, opening, onLibraryError]);
   const first = pageAt(pages, logicalTop);
   const last = pageAt(pages, logicalTop + box.height);
   const revision = useRef(0);
@@ -493,14 +498,20 @@ export function Reader() {
   const [busy, setBusy] = useState(false);
   const desktop = isTauri();
   const [papers, setPapers] = useState<PaperRecord[]>([]);
+  const [libraryNotice, setLibraryNotice] = useState("");
+  const reportLibraryError = useCallback(() => {
+    setLibraryNotice("论文列表暂时无法更新");
+    window.setTimeout(() => setLibraryNotice(""), 3000);
+  }, []);
   const refreshPapers = useCallback(async () => {
     if (!desktop) return;
     try {
       setPapers(await listPapers());
+      setLibraryNotice("");
     } catch {
-      setPapers([]);
+      reportLibraryError();
     }
-  }, [desktop]);
+  }, [desktop, reportLibraryError]);
   useEffect(() => { void refreshPapers(); }, [refreshPapers]);
   const revoke = useCallback((reason: unknown) => {
     setDoc(undefined);
@@ -511,7 +522,7 @@ export function Reader() {
     setBusy(true);
     setError("");
     try {
-      const opened = await openDocument(record?.pathExists ? record.path : undefined);
+      const opened = await openDocument(record?.docId);
       if (record && opened.docId !== record.docId) {
         setDoc(undefined);
         setError("重新定位的文件指纹与原论文不一致，请选择原 PDF。");
@@ -530,14 +541,16 @@ export function Reader() {
     {busy ? "正在打开…" : "打开 PDF"}</button>;
   const currentPaper = papers.find(paper => paper.docId === doc?.docId);
   return <div className="reader">
-    <header><strong>PDFX</strong><span>{currentPaper?.title ?? doc?.name ?? "本地阅读"}</span>{doc && button}</header>
+    <header><strong>PDFX</strong><span>{currentPaper?.title ?? doc?.name ?? "本地阅读"}</span>
+      {libraryNotice && <span className="library-notice" role="status">{libraryNotice}</span>}
+      {doc && button}</header>
     <div className="reader-body">
       <PaperLibraryList records={papers} currentDocId={doc?.docId}
         onOpen={record => void open(record)}
-        onRename={(record, title) => { void setPaperTitle(record.docId, title).then(refreshPapers); }}
-        onRemove={record => { void removePaper(record.docId).then(refreshPapers); }} />
+        onRename={(record, title) => { void setPaperTitle(record.docId, title).then(refreshPapers).catch(reportLibraryError); }}
+        onRemove={record => { void removePaper(record.docId).then(refreshPapers).catch(reportLibraryError); }} />
       <div className="reader-center">
-        {doc ? <Viewer key={doc.docHandle} doc={doc} opening={busy} revoke={revoke} /> :
+        {doc ? <Viewer key={doc.docHandle} doc={doc} opening={busy} revoke={revoke} onLibraryError={reportLibraryError} /> :
           <main className="empty">
             <svg width="110" height="128" viewBox="0 0 110 128" aria-hidden="true">
               <g stroke="currentColor" strokeWidth="2" strokeLinejoin="round">

@@ -6,8 +6,8 @@ use pdfx_assistant::{
     probe as assistant_probe, probe_vision as assistant_probe_vision, save_gateway_settings,
 };
 use pdfx_contracts::{
-    AgentContextKind, AgentContextPill, AgentToolDisclosure, CropInput, ErrorCode, GeometryVersion,
-    IpcError, TextSelectionInput,
+    AgentContextKind, AgentContextPill, AgentToolDisclosure, CropInput, DocId, ErrorCode,
+    GeometryVersion, IpcError, TextSelectionInput,
     stream::{Cursor, Envelope},
 };
 use pdfx_library::{
@@ -18,7 +18,8 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::PathBuf,
+    io::Read,
+    path::{Path, PathBuf},
     sync::{
         Mutex,
         atomic::{AtomicU64, Ordering},
@@ -1602,6 +1603,26 @@ mod agent_tests {
         }
     }
 
+    #[test]
+    fn paper_library_wire_hides_authorized_absolute_path() {
+        let record = PaperRecord {
+            doc_id: format!("sha256:{}", "0".repeat(64)),
+            path: "/private/secret/paper.pdf".into(),
+            file_name: "paper.pdf".into(),
+            title: "Paper".into(),
+            has_custom_title: false,
+            page_index: 0,
+            page_count: 1,
+            first_opened: 1,
+            last_opened: 1,
+            path_exists: true,
+        };
+        let value = serde_json::to_value(record).unwrap();
+        assert_eq!(value["fileName"], "paper.pdf");
+        assert!(value.get("path").is_none());
+        assert!(!value.to_string().contains("/private/secret"));
+    }
+
     fn call(name: &str, arguments: &str) -> pdfx_assistant::ToolCall {
         pdfx_assistant::ToolCall {
             id: "call-1".into(),
@@ -2146,6 +2167,24 @@ fn paper_library_remove(
     library.remove(&doc_id).map_err(|_| ErrorCode::IoFailed)
 }
 
+const PDF_FILE_LIMIT: u64 = 256 * 1024 * 1024;
+
+fn metadata_title(path: &Path) -> Result<Option<String>, ErrorCode> {
+    let file = fs::File::open(path).map_err(|_| ErrorCode::IoFailed)?;
+    let metadata = file.metadata().map_err(|_| ErrorCode::IoFailed)?;
+    if !metadata.is_file() || metadata.len() > PDF_FILE_LIMIT {
+        return Err(ErrorCode::Limit);
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(PDF_FILE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ErrorCode::IoFailed)?;
+    if bytes.len() as u64 > PDF_FILE_LIMIT {
+        return Err(ErrorCode::Limit);
+    }
+    Ok(extract_metadata_title(&bytes))
+}
+
 #[cfg(all(debug_assertions, feature = "reader-smoke"))]
 fn access_fixture() -> Option<String> {
     let mode = std::env::var("PDFX_SMOKE_FIXTURE").ok()?;
@@ -2188,7 +2227,7 @@ async fn open_document(
     host: State<'_, Supervisor>,
     library: State<'_, PaperLibrary>,
     key: Envelope,
-    path: Option<String>,
+    doc_id: Option<String>,
 ) -> Result<Response, ErrorCode> {
     authorize(&window)?;
     Cursor::new(&key)?;
@@ -2199,21 +2238,33 @@ async fn open_document(
     let grant = Some(smoke_path());
     #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
     let grant = None;
+    let expected_doc_id = doc_id.map(DocId::try_from).transpose()?;
     let path = match grant {
         Some(path) => path,
-        None => match path {
-            Some(path) => PathBuf::from(path),
-            None => rfd::AsyncFileDialog::new()
-                .add_filter("PDF", &["pdf"])
-                .pick_file()
-                .await
-                .ok_or(ErrorCode::Cancelled)?
-                .path()
-                .to_owned(),
-        },
+        None => {
+            let authorized = if let Some(expected) = expected_doc_id.as_ref() {
+                library
+                    .get(expected.as_str())
+                    .map_err(|_| ErrorCode::IoFailed)?
+                    .filter(|record| record.path_exists)
+                    .map(|record| PathBuf::from(record.path))
+            } else {
+                None
+            };
+            if let Some(authorized) = authorized {
+                authorized
+            } else {
+                rfd::AsyncFileDialog::new()
+                    .add_filter("PDF", &["pdf"])
+                    .pick_file()
+                    .await
+                    .ok_or(ErrorCode::Cancelled)?
+                    .path()
+                    .to_owned()
+            }
+        }
     };
-    let bytes = fs::read(&path).map_err(|_| ErrorCode::IoFailed)?;
-    let metadata_title = extract_metadata_title(&bytes);
+    let metadata_title = metadata_title(&path)?;
     let fallback_title = filename_title(&path);
     let epoch = key.epoch;
     let outcome = host
@@ -2221,6 +2272,13 @@ async fn open_document(
         .await?;
     let mut initial_page = 0;
     if let Ok(Output::Opened(document)) = &outcome.result {
+        if expected_doc_id
+            .as_ref()
+            .is_some_and(|expected| expected != &document.doc_id)
+        {
+            host.reset();
+            return Err(ErrorCode::DocChanged);
+        }
         let immediate_title = metadata_title.as_deref().unwrap_or(&fallback_title);
         let record = library
             .upsert_open(

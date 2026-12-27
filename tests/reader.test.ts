@@ -72,13 +72,14 @@ it("validates canonical IDs and effective geometry on received documents", () =>
 
 it("filters the paper list and formats the persisted physical page", () => {
   const records: PaperRecord[] = [{
-    docId: vectors.docId as PaperRecord["docId"], path: "/tmp/a.pdf", title: "Graph Neural Networks", hasCustomTitle: false,
+    docId: vectors.docId as PaperRecord["docId"], fileName: "graph-neural-networks.pdf", title: "Graph Neural Networks", hasCustomTitle: false,
     pageIndex: 4, pageCount: 12, firstOpened: 1, lastOpened: 2, pathExists: true,
   }, {
-    docId: `sha256:${"b".repeat(64)}` as PaperRecord["docId"], path: "/tmp/b.pdf", title: "Other Paper", hasCustomTitle: true,
+    docId: `sha256:${"b".repeat(64)}` as PaperRecord["docId"], fileName: "other-paper.pdf", title: "Other Paper", hasCustomTitle: true,
     pageIndex: 0, pageCount: 3, firstOpened: 1, lastOpened: 1, pathExists: false,
   }];
   expect(filterPapers(records, "graph")).toEqual([records[0]]);
+  expect(filterPapers(records, "other-paper.pdf")).toEqual([records[1]]);
   expect(filterPapers(records, "")).toEqual(records);
   expect(paperProgress(records[0]!)).toBe("第 5 / 12 页");
 });

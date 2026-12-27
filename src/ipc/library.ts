@@ -3,7 +3,7 @@ import type { DocId } from "../../contracts/bindings";
 
 export interface PaperRecord {
   docId: DocId;
-  path: string;
+  fileName: string;
   title: string;
   hasCustomTitle: boolean;
   pageIndex: number;
@@ -32,7 +32,9 @@ export async function removePaper(docId: DocId): Promise<void> {
 export function filterPapers(records: PaperRecord[], query: string): PaperRecord[] {
   const needle = query.trim().toLocaleLowerCase();
   if (!needle) return records;
-  return records.filter(record => record.title.toLocaleLowerCase().includes(needle));
+  return records.filter(record =>
+    record.title.toLocaleLowerCase().includes(needle) ||
+    record.fileName.toLocaleLowerCase().includes(needle));
 }
 
 export function paperProgress(record: Pick<PaperRecord, "pageIndex" | "pageCount">): string {

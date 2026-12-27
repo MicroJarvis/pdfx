@@ -34,14 +34,14 @@ export function PaperLibraryList({ records, currentDocId, onOpen, onRename, onRe
     </header>
     {!collapsed && <>
       <div className="paper-library-search">
-        <input aria-label="搜索论文标题" value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索标题" />
+        <input aria-label="搜索论文标题或文件名" value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索标题或文件名" />
       </div>
       <div className="paper-library-items">
         {visible.length === 0 && <p className="paper-library-empty">暂无已浏览论文</p>}
         {visible.map(record => <article key={record.docId} className={`paper-library-item${record.docId === currentDocId ? " current" : ""}${record.pathExists ? "" : " missing"}`}>
           <button type="button" className="paper-library-open" onClick={() => onOpen(record)}>
             <strong>{record.title}</strong>
-            <small>{paperProgress(record)}{record.pathExists ? "" : " · 文件缺失，点击重新定位"}</small>
+            <small>{record.fileName} · {paperProgress(record)}{record.pathExists ? "" : " · 文件缺失，点击重新定位"}</small>
           </button>
           <div className="paper-library-actions">
             {editing === record.docId ? <input autoFocus aria-label={`编辑 ${record.title}`} value={draft}

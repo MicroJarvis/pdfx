@@ -40,6 +40,7 @@ nav span { min-width: 54px; text-align: center; }
 nav i { height: 18px; border-left: 1px solid #d9e2dd; margin: 0 5px; }
 header:has(button) span { max-width: calc(50vw - 296px); }
 header button { margin-left: auto; }
+.library-notice { flex: 0 0 auto; max-width: 220px; color: #913921; font-size: 11px; }
 button {
   font: inherit;
   font-weight: 500;
