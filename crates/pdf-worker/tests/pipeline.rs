@@ -1,5 +1,5 @@
 use pdfx_contracts::{
-    ErrorCode,
+    CropInput, ErrorCode, GeometryVersion,
     stream::{Envelope, State},
 };
 use pdfx_pdf_worker::{Action, Document, Output, Supervisor, sha256, wire::Render};
@@ -169,6 +169,42 @@ async fn real_rotations_pixels_retina_and_unchanged_original() {
     assert!(rgba.as_chunks::<4>().0.iter().any(|p| p[0] < 128));
     assert_eq!(sha256(&std::fs::read(fixture()).unwrap()), HASH);
     println!("before/after {HASH}");
+}
+
+#[tokio::test]
+async fn real_pdfium_crop_is_valid_png_and_preserves_original() {
+    let host = host();
+    let before = std::fs::read(fixture()).unwrap();
+    let doc = open(&host, 1).await;
+    let outcome = host
+        .execute(
+            key(1, 80),
+            Action::Crop {
+                doc_handle: doc.doc_handle.clone(),
+                input: CropInput {
+                    page_index: 0,
+                    geometry_version: GeometryVersion::VisualNormalizedV1,
+                    bbox: [0.1, 0.1, 0.6, 0.5],
+                    dpi: 144,
+                },
+            },
+            BUDGET,
+        )
+        .await
+        .unwrap();
+    let Output::Cropped(info, png) = outcome.result.unwrap() else {
+        panic!()
+    };
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    let decoder = png::Decoder::new(std::io::Cursor::new(&png));
+    let reader = decoder.read_info().unwrap();
+    assert_eq!(
+        (reader.info().width, reader.info().height),
+        (info.width, info.height)
+    );
+    assert_eq!(png.len(), info.byte_length);
+    assert_eq!(sha256(&before), HASH);
+    assert_eq!(before, std::fs::read(fixture()).unwrap());
 }
 
 #[tokio::test]
