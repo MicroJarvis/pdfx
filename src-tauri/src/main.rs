@@ -1,13 +1,127 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use pdfx_assistant::{
+    GatewaySettings, discover_endpoint, load_gateway_settings, models as assistant_models,
+    pdfx_settings_path, probe as assistant_probe, save_gateway_settings,
+};
 use pdfx_contracts::{
     ErrorCode, IpcError,
     stream::{Cursor, Envelope},
 };
 use pdfx_pdf_worker::{Action, Outcome, Output, Supervisor, wire::Render};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{sync::Mutex, time::Duration};
 use tauri::{Manager, State, WebviewWindow, ipc::Response, webview::PageLoadEvent};
+
+#[derive(Default)]
+struct GatewayRuntime {
+    cancelled: Mutex<std::collections::BTreeSet<String>>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MagpieProbeResult {
+    origin: String,
+    source: String,
+    hello: pdfx_assistant::Hello,
+}
+
+#[tauri::command]
+async fn magpie_probe(
+    window: WebviewWindow,
+    manual: Option<String>,
+) -> Result<MagpieProbeResult, ErrorCode> {
+    authorize(&window)?;
+    let discovered = discover_endpoint(manual.as_deref()).map_err(ErrorCode::from)?;
+    let endpoint = discovered.endpoint.clone();
+    let hello = tauri::async_runtime::spawn_blocking(move || assistant_probe(&endpoint))
+        .await
+        .map_err(|_| ErrorCode::Offline)?
+        .map_err(ErrorCode::from)?;
+    Ok(MagpieProbeResult {
+        origin: discovered.endpoint.origin().to_owned(),
+        source: format!("{:?}", discovered.source),
+        hello,
+    })
+}
+
+#[tauri::command]
+async fn magpie_models(
+    window: WebviewWindow,
+    manual: Option<String>,
+) -> Result<pdfx_assistant::ModelCatalogue, ErrorCode> {
+    authorize(&window)?;
+    let discovered = discover_endpoint(manual.as_deref()).map_err(ErrorCode::from)?;
+    tauri::async_runtime::spawn_blocking(move || assistant_models(&discovered.endpoint))
+        .await
+        .map_err(|_| ErrorCode::Offline)?
+        .map_err(ErrorCode::from)
+}
+
+#[tauri::command]
+fn magpie_load_settings(window: WebviewWindow) -> Result<GatewaySettings, ErrorCode> {
+    authorize(&window)?;
+    load_gateway_settings(&pdfx_settings_path()).map_err(ErrorCode::from)
+}
+
+#[tauri::command]
+fn magpie_save_settings(window: WebviewWindow, settings: GatewaySettings) -> Result<(), ErrorCode> {
+    authorize(&window)?;
+    settings.validate_shape().map_err(ErrorCode::from)?;
+    save_gateway_settings(&pdfx_settings_path(), &settings).map_err(ErrorCode::from)
+}
+
+#[tauri::command]
+async fn magpie_probe_vision(
+    window: WebviewWindow,
+    manual: Option<String>,
+    model_id: String,
+    confirmed: bool,
+) -> Result<serde_json::Value, ErrorCode> {
+    authorize(&window)?;
+    if model_id.is_empty() || model_id.len() > 512 {
+        return Err(ErrorCode::BadInput);
+    }
+    if !confirmed {
+        return Ok(
+            serde_json::json!({"status":"requiresConfirmation","modelId":model_id,"localPreview":true,"bytes":pdfx_assistant::synthetic_probe_png()}),
+        );
+    }
+    let discovered = discover_endpoint(manual.as_deref()).map_err(ErrorCode::from)?;
+    let catalogue =
+        tauri::async_runtime::spawn_blocking(move || assistant_models(&discovered.endpoint))
+            .await
+            .map_err(|_| ErrorCode::Offline)?
+            .map_err(ErrorCode::from)?;
+    let model = catalogue
+        .data
+        .iter()
+        .find(|model| model.id == model_id)
+        .ok_or(ErrorCode::NotFound)?;
+    let capability = model.visual_capability();
+    let status = match capability {
+        pdfx_assistant::Capability::Supported => "supported",
+        pdfx_assistant::Capability::Unsupported => "unsupported",
+        pdfx_assistant::Capability::Unknown => "unknown",
+    };
+    Ok(
+        serde_json::json!({"status":status,"modelId":model_id,"localPreview":true,"sent":false,"reason":"Only the fixed synthetic PNG is eligible for a confirmed vision probe."}),
+    )
+}
+
+#[tauri::command]
+fn magpie_cancel_stream(
+    window: WebviewWindow,
+    runtime: State<'_, GatewayRuntime>,
+    stream_id: String,
+) -> Result<bool, ErrorCode> {
+    authorize(&window)?;
+    if stream_id.is_empty() || stream_id.len() > 128 {
+        return Err(ErrorCode::BadInput);
+    }
+    let mut cancelled = runtime.cancelled.lock().map_err(|_| ErrorCode::Busy)?;
+    Ok(cancelled.insert(stream_id))
+}
 
 fn authorize(window: &WebviewWindow) -> Result<(), ErrorCode> {
     if window.label() == "main" {
@@ -192,6 +306,7 @@ fn main() {
         .with_file_name("pdfx-pdf-worker");
     let app = tauri::Builder::default()
         .manage(Supervisor::new(exe))
+        .manage(GatewayRuntime::default())
         .on_page_load(|webview, payload| {
             if payload.event() == PageLoadEvent::Started && webview.label() == "main" {
                 webview.state::<Supervisor>().reset();
@@ -217,6 +332,12 @@ fn main() {
     #[cfg(all(debug_assertions, feature = "reader-smoke"))]
     let app = app.invoke_handler(tauri::generate_handler![
         document_epoch,
+        magpie_probe,
+        magpie_models,
+        magpie_load_settings,
+        magpie_save_settings,
+        magpie_probe_vision,
+        magpie_cancel_stream,
         open_document,
         render_page,
         cancel_stream,
@@ -226,6 +347,12 @@ fn main() {
     #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
     let app = app.invoke_handler(tauri::generate_handler![
         document_epoch,
+        magpie_probe,
+        magpie_models,
+        magpie_load_settings,
+        magpie_save_settings,
+        magpie_probe_vision,
+        magpie_cancel_stream,
         open_document,
         render_page,
         cancel_stream

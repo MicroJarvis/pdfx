@@ -2084,9 +2084,11 @@ dependencies = [
 name = "pdfx"
 version = "0.1.0"
 dependencies = [
+ "pdfx-assistant",
  "pdfx-contracts",
  "pdfx-pdf-worker",
  "rfd",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",
@@ -2097,6 +2099,8 @@ name = "pdfx-assistant"
 version = "0.1.0"
 dependencies = [
  "pdfx-contracts",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

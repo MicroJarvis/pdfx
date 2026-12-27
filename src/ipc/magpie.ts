@@ -1,0 +1,94 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type EndpointSource = "Manual" | "Environment" | "MagpieSettings" | "Default";
+export type Capability = "supported" | "unsupported" | "unknown";
+export type Protocol = "anthropic-messages" | "open-ai-responses" | "open-ai-chat-completions";
+
+export interface MagpieHello {
+  name: "magpie";
+  version: string;
+}
+
+export interface MagpieProbeResult {
+  origin: string;
+  source: EndpointSource;
+  hello: MagpieHello;
+}
+
+export interface MagpieModel {
+  id: string;
+  name?: string;
+  display_name?: string;
+  tool_call?: boolean;
+  modalities?: unknown;
+  context_window?: number;
+  native_endpoints?: unknown;
+  [key: string]: unknown;
+}
+
+export interface MagpieCatalogue {
+  data: MagpieModel[];
+  [key: string]: unknown;
+}
+
+export interface MagpieSlot {
+  modelId: string | null;
+  protocol: Protocol | null;
+}
+
+export interface MagpieSettings {
+  primary: MagpieSlot;
+  translation: MagpieSlot;
+}
+
+export interface VisionProbeResult {
+  status: "requiresConfirmation" | "unknown" | "supported" | "unsupported";
+  modelId: string;
+  localPreview: boolean;
+  sent?: boolean;
+  bytes?: number[];
+  reason?: string;
+}
+
+export async function probeMagpie(manual?: string): Promise<MagpieProbeResult> {
+  return invoke("magpie_probe", { manual: manual ?? null });
+}
+
+export async function fetchMagpieModels(manual?: string): Promise<MagpieCatalogue> {
+  return invoke("magpie_models", { manual: manual ?? null });
+}
+
+export function modelLabel(model: MagpieModel): string {
+  return model.display_name ?? model.name ?? model.id;
+}
+
+export async function loadMagpieSettings(): Promise<MagpieSettings> {
+  return invoke("magpie_load_settings");
+}
+
+export async function saveMagpieSettings(settings: MagpieSettings): Promise<void> {
+  return invoke("magpie_save_settings", { settings });
+}
+
+/** Unknown vision is tested only with the fixed built-in synthetic PNG. */
+export async function probeSyntheticVision(modelId: string, confirmed: boolean, manual?: string): Promise<VisionProbeResult> {
+  return invoke("magpie_probe_vision", { manual: manual ?? null, modelId, confirmed });
+}
+
+export async function cancelMagpieStream(streamId: string): Promise<boolean> {
+  return invoke("magpie_cancel_stream", { streamId });
+}
+
+export function visualCapability(model: MagpieModel): Capability {
+  if (model.modalities === undefined) return "unknown";
+  const serialized = JSON.stringify(model.modalities).toLowerCase();
+  return serialized.includes("image") ? "supported" : "unsupported";
+}
+
+export function validateSlotSelection(settings: MagpieSettings, catalogue: MagpieCatalogue): void {
+  for (const slot of [settings.primary, settings.translation]) {
+    if (slot.modelId !== null && !catalogue.data.some((model) => model.id === slot.modelId)) {
+      throw new TypeError(`Unknown Magpie model ${slot.modelId}`);
+    }
+  }
+}
