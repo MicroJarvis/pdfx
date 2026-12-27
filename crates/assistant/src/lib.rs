@@ -12,6 +12,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
     io::{Read, Write},
+    mem,
     net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::{
@@ -26,6 +27,7 @@ const MAX_HELLO: usize = 4 * 1024;
 const MAX_MODELS: usize = 2 * 1024 * 1024;
 const MAX_SSE_EVENT: usize = 128 * 1024;
 const USER_AGENT: &str = "PDFX/0.1.0";
+const STREAM_READ_SLICE: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MagpieEndpoint {
@@ -439,19 +441,160 @@ pub fn load_gateway_settings(path: &Path) -> Result<GatewaySettings, GatewayErro
     if !path.exists() {
         return Ok(GatewaySettings::default());
     }
-    serde_json::from_slice(&fs::read(path).map_err(|_| GatewayError::IoFailed)?)
-        .map_err(|_| GatewayError::BadInput)
+    let bytes = fs::read(path).map_err(|_| GatewayError::IoFailed)?;
+    reject_duplicate_json_keys(&bytes)?;
+    serde_json::from_slice(&bytes).map_err(|_| GatewayError::BadInput)
 }
 pub fn save_gateway_settings(path: &Path, settings: &GatewaySettings) -> Result<(), GatewayError> {
+    settings.validate_shape()?;
     let parent = path.parent().ok_or(GatewayError::IoFailed)?;
     fs::create_dir_all(parent).map_err(|_| GatewayError::IoFailed)?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(
-        &tmp,
-        serde_json::to_vec_pretty(settings).map_err(|_| GatewayError::ProtocolError)?,
-    )
-    .map_err(|_| GatewayError::IoFailed)?;
+    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    let bytes = serde_json::to_vec_pretty(settings).map_err(|_| GatewayError::ProtocolError)?;
+    let mut file = fs::File::create(&tmp).map_err(|_| GatewayError::IoFailed)?;
+    file.write_all(&bytes).map_err(|_| GatewayError::IoFailed)?;
+    file.sync_all().map_err(|_| GatewayError::IoFailed)?;
+    drop(file);
+    let readback = fs::read(&tmp).map_err(|_| GatewayError::IoFailed)?;
+    reject_duplicate_json_keys(&readback)?;
+    let decoded: GatewaySettings =
+        serde_json::from_slice(&readback).map_err(|_| GatewayError::ProtocolError)?;
+    if decoded != *settings {
+        return Err(GatewayError::ProtocolError);
+    }
     fs::rename(tmp, path).map_err(|_| GatewayError::IoFailed)
+}
+
+/// Reject duplicate object names before serde_json can silently overwrite them.
+/// The scanner is deliberately lexical and recursively tracks objects and arrays,
+/// while decoding each object key with serde_json so escaped names compare by value.
+fn reject_duplicate_json_keys(bytes: &[u8]) -> Result<(), GatewayError> {
+    struct Scanner<'a> {
+        bytes: &'a [u8],
+        pos: usize,
+    }
+    impl<'a> Scanner<'a> {
+        fn ws(&mut self) {
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+                self.pos += 1;
+            }
+        }
+        fn string(&mut self) -> Result<String, GatewayError> {
+            let start = self.pos;
+            if self.bytes.get(self.pos) != Some(&b'"') {
+                return Err(GatewayError::BadInput);
+            }
+            self.pos += 1;
+            let mut escaped = false;
+            while self.pos < self.bytes.len() {
+                let b = self.bytes[self.pos];
+                self.pos += 1;
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    let raw = std::str::from_utf8(&self.bytes[start..self.pos])
+                        .map_err(|_| GatewayError::BadInput)?;
+                    return serde_json::from_str(raw).map_err(|_| GatewayError::BadInput);
+                } else if b < 0x20 {
+                    return Err(GatewayError::BadInput);
+                }
+            }
+            Err(GatewayError::BadInput)
+        }
+        fn value(&mut self) -> Result<(), GatewayError> {
+            self.ws();
+            match self.bytes.get(self.pos).copied() {
+                Some(b'{') => self.object(),
+                Some(b'[') => self.array(),
+                Some(b'"') => self.string().map(|_| ()),
+                Some(b'-' | b'0'..=b'9') => {
+                    let start = self.pos;
+                    while self.pos < self.bytes.len()
+                        && !self.bytes[self.pos].is_ascii_whitespace()
+                        && !b",]}".contains(&self.bytes[self.pos])
+                    {
+                        self.pos += 1;
+                    }
+                    serde_json::from_slice::<Value>(&self.bytes[start..self.pos])
+                        .map(|_| ())
+                        .map_err(|_| GatewayError::BadInput)
+                }
+                Some(b't') | Some(b'f') | Some(b'n') => {
+                    let start = self.pos;
+                    while self.pos < self.bytes.len()
+                        && !self.bytes[self.pos].is_ascii_whitespace()
+                        && !b",]}".contains(&self.bytes[self.pos])
+                    {
+                        self.pos += 1;
+                    }
+                    serde_json::from_slice::<Value>(&self.bytes[start..self.pos])
+                        .map(|_| ())
+                        .map_err(|_| GatewayError::BadInput)
+                }
+                _ => Err(GatewayError::BadInput),
+            }
+        }
+        fn array(&mut self) -> Result<(), GatewayError> {
+            self.pos += 1;
+            self.ws();
+            if self.bytes.get(self.pos) == Some(&b']') {
+                self.pos += 1;
+                return Ok(());
+            }
+            loop {
+                self.value()?;
+                self.ws();
+                match self.bytes.get(self.pos).copied() {
+                    Some(b',') => self.pos += 1,
+                    Some(b']') => {
+                        self.pos += 1;
+                        return Ok(());
+                    }
+                    _ => return Err(GatewayError::BadInput),
+                }
+            }
+        }
+        fn object(&mut self) -> Result<(), GatewayError> {
+            self.pos += 1;
+            self.ws();
+            let mut keys = BTreeSet::new();
+            if self.bytes.get(self.pos) == Some(&b'}') {
+                self.pos += 1;
+                return Ok(());
+            }
+            loop {
+                self.ws();
+                let key = self.string()?;
+                if !keys.insert(key) {
+                    return Err(GatewayError::BadInput);
+                }
+                self.ws();
+                if self.bytes.get(self.pos) != Some(&b':') {
+                    return Err(GatewayError::BadInput);
+                }
+                self.pos += 1;
+                self.value()?;
+                self.ws();
+                match self.bytes.get(self.pos).copied() {
+                    Some(b',') => self.pos += 1,
+                    Some(b'}') => {
+                        self.pos += 1;
+                        return Ok(());
+                    }
+                    _ => return Err(GatewayError::BadInput),
+                }
+            }
+        }
+    }
+    let mut scanner = Scanner { bytes, pos: 0 };
+    scanner.value()?;
+    scanner.ws();
+    if scanner.pos != bytes.len() {
+        return Err(GatewayError::BadInput);
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -504,6 +647,221 @@ fn request(
     }
     parse_http_response(&bytes, max)
 }
+
+struct HttpStream {
+    stream: TcpStream,
+    buffer: Vec<u8>,
+    content_length: Option<usize>,
+    consumed: usize,
+    chunked: bool,
+    finished: bool,
+}
+
+impl HttpStream {
+    fn next_chunk(
+        &mut self,
+        max: usize,
+        control: &StreamControl,
+    ) -> Result<Option<Vec<u8>>, GatewayError> {
+        if self.finished {
+            return Ok(None);
+        }
+        if control.is_cancelled() {
+            return Err(GatewayError::Cancelled);
+        }
+        if self.chunked {
+            loop {
+                if let Some(end) = self.buffer.windows(2).position(|w| w == b"\r\n") {
+                    let line = std::str::from_utf8(&self.buffer[..end])
+                        .map_err(|_| GatewayError::ProtocolError)?;
+                    let size = usize::from_str_radix(line.split(';').next().unwrap_or(""), 16)
+                        .map_err(|_| GatewayError::ProtocolError)?;
+                    if size == 0 {
+                        self.finished = true;
+                        return Ok(None);
+                    }
+                    if self.buffer.len() >= end + 2 + size + 2 {
+                        let start = end + 2;
+                        if self.buffer[start + size..start + size + 2] != *b"\r\n" {
+                            return Err(GatewayError::ProtocolError);
+                        }
+                        let out = self.buffer[start..start + size].to_vec();
+                        self.buffer.drain(..start + size + 2);
+                        if out.len() > max {
+                            return Err(GatewayError::Limit);
+                        }
+                        return Ok(Some(out));
+                    }
+                }
+                self.read_more(control)?;
+            }
+        }
+        if let Some(length) = self.content_length {
+            if self.consumed >= length {
+                self.finished = true;
+                return Ok(None);
+            }
+            if self.buffer.is_empty() {
+                self.read_more(control)?;
+                if self.buffer.is_empty() {
+                    return Err(GatewayError::StreamBroken);
+                }
+            }
+            let remaining = length - self.consumed;
+            let count = remaining.min(self.buffer.len());
+            let out = self.buffer.drain(..count).collect::<Vec<_>>();
+            self.consumed += count;
+            if out.len() > max {
+                return Err(GatewayError::Limit);
+            }
+            return Ok(Some(out));
+        }
+        if self.buffer.is_empty() {
+            self.read_more(control)?;
+            if self.buffer.is_empty() {
+                self.finished = true;
+                return Ok(None);
+            }
+        }
+        Ok(Some(mem::take(&mut self.buffer)))
+    }
+
+    fn read_more(&mut self, control: &StreamControl) -> Result<(), GatewayError> {
+        if control.is_cancelled() {
+            return Err(GatewayError::Cancelled);
+        }
+        let mut bytes = [0_u8; 8192];
+        match self.stream.read(&mut bytes) {
+            Ok(0) => Ok(()),
+            Ok(count) => {
+                self.buffer.extend_from_slice(&bytes[..count]);
+                Ok(())
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                if control.is_cancelled() {
+                    Err(GatewayError::Cancelled)
+                } else {
+                    Err(GatewayError::Timeout)
+                }
+            }
+            Err(_) => Err(GatewayError::StreamBroken),
+        }
+    }
+}
+
+fn open_stream(
+    endpoint: &MagpieEndpoint,
+    protocol: Protocol,
+    body: &[u8],
+    control: &StreamControl,
+) -> Result<HttpStream, GatewayError> {
+    // A fresh connection is always authenticated as Magpie before model data is sent.
+    probe(endpoint)?;
+    if control.is_cancelled() {
+        return Err(GatewayError::Cancelled);
+    }
+    let mut stream = endpoint.connect(Duration::from_secs(2))?;
+    stream
+        .set_read_timeout(Some(STREAM_READ_SLICE))
+        .map_err(|_| GatewayError::Offline)?;
+    let host = if endpoint.host.contains(':') {
+        format!("[{}]:{}", endpoint.host, endpoint.port)
+    } else {
+        format!("{}:{}", endpoint.host, endpoint.port)
+    };
+    let request = format!(
+        "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: text/event-stream\r\nContent-Type: application/json\r\nAuthorization: Bearer magpie-pdfx\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+        protocol.path(),
+        host,
+        USER_AGENT,
+        body.len()
+    );
+    stream
+        .write_all(request.as_bytes())
+        .and_then(|_| stream.write_all(body))
+        .map_err(|_| GatewayError::Offline)?;
+    let mut head = Vec::new();
+    let mut initial = [0_u8; 8192];
+    loop {
+        if control.is_cancelled() {
+            return Err(GatewayError::Cancelled);
+        }
+        match stream.read(&mut initial) {
+            Ok(0) => return Err(GatewayError::StreamBroken),
+            Ok(n) => {
+                head.extend_from_slice(&initial[..n]);
+                if let Some(marker) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let header_text = std::str::from_utf8(&head[..marker])
+                        .map_err(|_| GatewayError::ProtocolError)?;
+                    let mut lines = header_text.split("\r\n");
+                    let status = lines
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .and_then(|value| value.parse::<u16>().ok())
+                        .ok_or(GatewayError::ProtocolError)?;
+                    let mut headers = BTreeMap::new();
+                    for line in lines {
+                        let (key, value) =
+                            line.split_once(':').ok_or(GatewayError::ProtocolError)?;
+                        let key = key.trim().to_ascii_lowercase();
+                        if key.is_empty() || headers.contains_key(&key) {
+                            return Err(GatewayError::ProtocolError);
+                        }
+                        headers.insert(key, value.trim().to_owned());
+                    }
+                    if status == 401 || status == 403 {
+                        return Err(GatewayError::AuthRequired);
+                    }
+                    if status == 429 {
+                        return Err(GatewayError::RateLimited {
+                            retry_after_ms: retry_after(&headers),
+                        });
+                    }
+                    if status >= 500 {
+                        return Err(GatewayError::StreamBroken);
+                    }
+                    if status != 200 {
+                        return Err(GatewayError::ProtocolError);
+                    }
+                    if !headers.get("content-type").is_some_and(|value| {
+                        value.to_ascii_lowercase().starts_with("text/event-stream")
+                    }) {
+                        return Err(GatewayError::WrongService);
+                    }
+                    let body_start = marker + 4;
+                    let content_length = headers
+                        .get("content-length")
+                        .map(|value| {
+                            value
+                                .parse::<usize>()
+                                .map_err(|_| GatewayError::ProtocolError)
+                        })
+                        .transpose()?;
+                    return Ok(HttpStream {
+                        stream,
+                        buffer: head[body_start..].to_vec(),
+                        content_length,
+                        consumed: 0,
+                        chunked: headers
+                            .get("transfer-encoding")
+                            .is_some_and(|value| value.eq_ignore_ascii_case("chunked")),
+                        finished: false,
+                    });
+                }
+                if head.len() > MAX_SSE_EVENT {
+                    return Err(GatewayError::Limit);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                if control.is_cancelled() {
+                    return Err(GatewayError::Cancelled);
+                }
+                return Err(GatewayError::Timeout);
+            }
+            Err(_) => return Err(GatewayError::StreamBroken),
+        }
+    }
+}
 fn parse_http_response(bytes: &[u8], max: usize) -> Result<HttpResponse, GatewayError> {
     let marker = bytes
         .windows(4)
@@ -520,7 +878,11 @@ fn parse_http_response(bytes: &[u8], max: usize) -> Result<HttpResponse, Gateway
     let mut headers = BTreeMap::new();
     for line in lines {
         let (k, v) = line.split_once(':').ok_or(GatewayError::ProtocolError)?;
-        headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+        let key = k.trim().to_ascii_lowercase();
+        if key.is_empty() || headers.contains_key(&key) {
+            return Err(GatewayError::ProtocolError);
+        }
+        headers.insert(key, v.trim().to_owned());
     }
     let raw = &bytes[marker + 4..];
     let body = if headers
@@ -593,6 +955,7 @@ fn parse_json_response(response: HttpResponse, max: usize) -> Result<Value, Gate
     if response.body.len() > max {
         return Err(GatewayError::Limit);
     }
+    reject_duplicate_json_keys(&response.body)?;
     serde_json::from_slice(&response.body).map_err(|_| GatewayError::ProtocolError)
 }
 fn retry_after(headers: &BTreeMap<String, String>) -> Option<u32> {
@@ -696,11 +1059,12 @@ pub struct SseParser {
     event: Option<String>,
     data: Vec<String>,
     id: Option<String>,
+    pending_utf8: Vec<u8>,
 }
 impl SseParser {
     pub fn feed(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>, GatewayError> {
-        self.buffer
-            .push_str(std::str::from_utf8(chunk).map_err(|_| GatewayError::ProtocolError)?);
+        let text = decode_utf8_incremental(&mut self.pending_utf8, chunk)?;
+        self.buffer.push_str(&text);
         if self.buffer.len() > MAX_SSE_EVENT * 2 {
             return Err(GatewayError::Limit);
         }
@@ -744,6 +1108,9 @@ impl SseParser {
         Ok(out)
     }
     pub fn finish(&mut self) -> Result<Vec<SseEvent>, GatewayError> {
+        if !self.pending_utf8.is_empty() {
+            return Err(GatewayError::StreamBroken);
+        }
         if !self.buffer.is_empty() {
             return Err(GatewayError::StreamBroken);
         }
@@ -759,6 +1126,28 @@ impl SseParser {
     }
 }
 
+fn decode_utf8_incremental(pending: &mut Vec<u8>, chunk: &[u8]) -> Result<String, GatewayError> {
+    pending.extend_from_slice(chunk);
+    match std::str::from_utf8(pending) {
+        Ok(text) => {
+            let text = text.to_owned();
+            pending.clear();
+            Ok(text)
+        }
+        Err(error) if error.error_len().is_none() => {
+            let valid = error.valid_up_to();
+            let text = std::str::from_utf8(&pending[..valid])
+                .map_err(|_| GatewayError::ProtocolError)?
+                .to_owned();
+            let remainder = pending[valid..].to_vec();
+            pending.clear();
+            pending.extend_from_slice(&remainder);
+            Ok(text)
+        }
+        Err(_) => Err(GatewayError::ProtocolError),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCall {
     pub id: String,
@@ -768,9 +1157,293 @@ pub struct ToolCall {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamItem {
     Text(String),
+    Image(Vec<u8>),
     Tool(ToolCall),
     Done,
     Failed(GatewayError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamEventKind {
+    Text(String),
+    Image(Vec<u8>),
+    Tool(ToolCall),
+    Completed,
+    Cancelled,
+    Failed(GatewayError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamEvent {
+    pub request_id: String,
+    pub stream_id: String,
+    pub epoch: u32,
+    pub seq: u32,
+    pub kind: StreamEventKind,
+}
+
+fn stream_event(
+    request_id: &str,
+    stream_id: &str,
+    epoch: u32,
+    seq: &mut u32,
+    kind: StreamEventKind,
+) -> StreamEvent {
+    let event = StreamEvent {
+        request_id: request_id.to_owned(),
+        stream_id: stream_id.to_owned(),
+        epoch,
+        seq: *seq,
+        kind,
+    };
+    *seq = seq.saturating_add(1);
+    event
+}
+
+fn emit_terminal(
+    events: &mut Vec<StreamEvent>,
+    request_id: &str,
+    stream_id: &str,
+    epoch: u32,
+    seq: &mut u32,
+    terminal: StreamEventKind,
+) {
+    if !events.iter().any(|event| {
+        matches!(
+            &event.kind,
+            StreamEventKind::Completed | StreamEventKind::Cancelled | StreamEventKind::Failed(_)
+        )
+    }) {
+        events.push(stream_event(request_id, stream_id, epoch, seq, terminal));
+    }
+}
+
+/// Execute one POST over a verified loopback peer and consume its SSE body
+/// incrementally. This function never retries a POST and emits exactly one
+/// terminal event for completion, cancellation, or failure.
+#[allow(clippy::too_many_arguments)]
+pub fn stream_protocol(
+    endpoint: &MagpieEndpoint,
+    protocol: Protocol,
+    model: &str,
+    material: &PromptMaterial,
+    request_id: &str,
+    stream_id: &str,
+    epoch: u32,
+    control: &StreamControl,
+) -> Result<Vec<StreamEvent>, GatewayError> {
+    if request_id.is_empty()
+        || stream_id.is_empty()
+        || request_id.len() > 128
+        || stream_id.len() > 128
+    {
+        return Err(GatewayError::BadInput);
+    }
+    let body = build_protocol_request(protocol, model, material)?;
+    let mut events = Vec::new();
+    let mut seq = 0;
+    let mut http = match open_stream(endpoint, protocol, &body, control) {
+        Ok(stream) => stream,
+        Err(error) => {
+            let terminal = if error == GatewayError::Cancelled {
+                StreamEventKind::Cancelled
+            } else {
+                StreamEventKind::Failed(error.clone())
+            };
+            emit_terminal(
+                &mut events,
+                request_id,
+                stream_id,
+                epoch,
+                &mut seq,
+                terminal,
+            );
+            return Ok(events);
+        }
+    };
+    let mut parser = SseParser::default();
+    let mut all_events = Vec::new();
+    let mut emitted_items = 0usize;
+    let mut saw_done = false;
+    loop {
+        match http.next_chunk(MAX_SSE_EVENT, control) {
+            Ok(Some(chunk)) => {
+                let frames = match parser.feed(&chunk) {
+                    Ok(frames) => frames,
+                    Err(error) => {
+                        emit_terminal(
+                            &mut events,
+                            request_id,
+                            stream_id,
+                            epoch,
+                            &mut seq,
+                            StreamEventKind::Failed(error),
+                        );
+                        return Ok(events);
+                    }
+                };
+                all_events.extend(frames);
+                let decoded = match decode_sse(protocol, &all_events) {
+                    Ok(items) => items,
+                    Err(error) => {
+                        emit_terminal(
+                            &mut events,
+                            request_id,
+                            stream_id,
+                            epoch,
+                            &mut seq,
+                            StreamEventKind::Failed(error),
+                        );
+                        return Ok(events);
+                    }
+                };
+                for item in decoded.iter().skip(emitted_items) {
+                    match item {
+                        StreamItem::Text(text) => events.push(stream_event(
+                            request_id,
+                            stream_id,
+                            epoch,
+                            &mut seq,
+                            StreamEventKind::Text(text.clone()),
+                        )),
+                        StreamItem::Image(image) => events.push(stream_event(
+                            request_id,
+                            stream_id,
+                            epoch,
+                            &mut seq,
+                            StreamEventKind::Image(image.clone()),
+                        )),
+                        StreamItem::Tool(tool) => events.push(stream_event(
+                            request_id,
+                            stream_id,
+                            epoch,
+                            &mut seq,
+                            StreamEventKind::Tool(tool.clone()),
+                        )),
+                        StreamItem::Done => {
+                            saw_done = true;
+                            emit_terminal(
+                                &mut events,
+                                request_id,
+                                stream_id,
+                                epoch,
+                                &mut seq,
+                                StreamEventKind::Completed,
+                            );
+                        }
+                        StreamItem::Failed(error) => emit_terminal(
+                            &mut events,
+                            request_id,
+                            stream_id,
+                            epoch,
+                            &mut seq,
+                            StreamEventKind::Failed(error.clone()),
+                        ),
+                    }
+                }
+                emitted_items = decoded.len();
+                if saw_done {
+                    return Ok(events);
+                }
+            }
+            Ok(None) => {
+                if control.is_cancelled() {
+                    emit_terminal(
+                        &mut events,
+                        request_id,
+                        stream_id,
+                        epoch,
+                        &mut seq,
+                        StreamEventKind::Cancelled,
+                    );
+                } else if let Ok(frames) = parser.finish() {
+                    all_events.extend(frames);
+                    if !saw_done {
+                        emit_terminal(
+                            &mut events,
+                            request_id,
+                            stream_id,
+                            epoch,
+                            &mut seq,
+                            StreamEventKind::Failed(GatewayError::StreamBroken),
+                        );
+                    }
+                } else {
+                    emit_terminal(
+                        &mut events,
+                        request_id,
+                        stream_id,
+                        epoch,
+                        &mut seq,
+                        StreamEventKind::Failed(GatewayError::StreamBroken),
+                    );
+                }
+                return Ok(events);
+            }
+            Err(error) => {
+                let terminal = if error == GatewayError::Cancelled {
+                    StreamEventKind::Cancelled
+                } else {
+                    StreamEventKind::Failed(error)
+                };
+                emit_terminal(
+                    &mut events,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    terminal,
+                );
+                return Ok(events);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisionProbeResult {
+    pub capability: Capability,
+    pub local_preview: bool,
+    pub events: Vec<StreamEvent>,
+}
+
+/// Probe unknown visual capability with the fixed 1x1 synthetic PNG only.
+/// User-provided document images are intentionally not accepted by this API.
+pub fn probe_vision(
+    endpoint: &MagpieEndpoint,
+    protocol: Protocol,
+    model: &str,
+    request_id: &str,
+    stream_id: &str,
+    epoch: u32,
+    control: &StreamControl,
+) -> Result<VisionProbeResult, GatewayError> {
+    let material = PromptMaterial {
+        text: "Reply with a short description of this synthetic calibration image.".into(),
+        image_png: Some(synthetic_probe_png().to_vec()),
+        ..PromptMaterial::default()
+    };
+    let events = stream_protocol(
+        endpoint, protocol, model, &material, request_id, stream_id, epoch, control,
+    )?;
+    let capability = if events.iter().any(|event| {
+        matches!(
+            &event.kind,
+            StreamEventKind::Text(_) | StreamEventKind::Completed
+        )
+    }) && !events
+        .iter()
+        .any(|event| matches!(&event.kind, StreamEventKind::Failed(_)))
+    {
+        Capability::Supported
+    } else {
+        Capability::Unsupported
+    };
+    Ok(VisionProbeResult {
+        capability,
+        local_preview: true,
+        events,
+    })
 }
 
 pub fn parse_protocol_event(
@@ -780,12 +1453,16 @@ pub fn parse_protocol_event(
     if event.data == "[DONE]" {
         return Ok(vec![StreamItem::Done]);
     }
+    reject_duplicate_json_keys(event.data.as_bytes())?;
     let value: Value =
         serde_json::from_str(&event.data).map_err(|_| GatewayError::ProtocolError)?;
     if value.get("error").is_some() {
         return Err(GatewayError::ProtocolError);
     }
     let mut result = Vec::new();
+    if let Some(image) = image_from_value(&value) {
+        result.push(StreamItem::Image(image?));
+    }
     match protocol {
         Protocol::AnthropicMessages => match event.event.as_deref().unwrap_or("") {
             "content_block_delta" => {
@@ -888,7 +1565,7 @@ pub fn synthetic_probe_png() -> &'static [u8] {
     ]
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct StreamControl {
     cancelled: Arc<AtomicBool>,
 }
@@ -1166,6 +1843,197 @@ mod tests {
         };
         assert_eq!(bad.validate(&cat), Err(GatewayError::BadInput));
     }
+
+    #[test]
+    fn incremental_utf8_and_duplicate_json_keys_are_rejected() {
+        let mut parser = SseParser::default();
+        let bytes = "data: 你\n\n".as_bytes();
+        let split = bytes.iter().position(|byte| *byte >= 0x80).unwrap() + 1;
+        assert!(parser.feed(&bytes[..split]).unwrap().is_empty());
+        let events = parser.feed(&bytes[split..]).unwrap();
+        assert_eq!(events[0].data, "你");
+        assert!(reject_duplicate_json_keys(br#"{"a":1,"a":2}"#).is_err());
+        assert!(reject_duplicate_json_keys(br#"{"\u0061":1,"a":2}"#).is_err());
+        let duplicate_headers = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\ncontent-type: text/plain\r\n\r\n{}";
+        assert!(matches!(
+            parse_http_response(duplicate_headers, MAX_HELLO),
+            Err(GatewayError::ProtocolError)
+        ));
+    }
+
+    #[test]
+    fn settings_write_is_atomic_and_round_trips() {
+        let directory = std::env::temp_dir().join(format!(
+            "pdfx-assistant-settings-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = directory.join("gateway/settings.json");
+        let settings = GatewaySettings {
+            primary: SlotConfig {
+                model_id: Some("primary".into()),
+                protocol: Some(Protocol::AnthropicMessages),
+            },
+            translation: SlotConfig {
+                model_id: Some("translate".into()),
+                protocol: Some(Protocol::OpenAiResponses),
+            },
+        };
+        save_gateway_settings(&path, &settings).unwrap();
+        assert_eq!(load_gateway_settings(&path).unwrap(), settings);
+        fs::write(&path, br#"{"primary":{"model_id":null,"model_id":null}}"#).unwrap();
+        assert_eq!(load_gateway_settings(&path), Err(GatewayError::BadInput));
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn stream_protocol_posts_each_protocol_after_hello_and_has_one_terminal() {
+        for protocol in [
+            Protocol::AnthropicMessages,
+            Protocol::OpenAiResponses,
+            Protocol::OpenAiChatCompletions,
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            thread::spawn(move || {
+                for connection in 0..2 {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut request = Vec::new();
+                    let mut part = [0_u8; 4096];
+                    loop {
+                        let count = stream.read(&mut part).unwrap();
+                        request.extend_from_slice(&part[..count]);
+                        if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let request_text = String::from_utf8_lossy(&request);
+                    if connection == 0 {
+                        assert!(request_text.starts_with("GET /api/hello "));
+                        let body = br#"{"name":"magpie","version":"mock"}"#;
+                        write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
+                        .unwrap();
+                        stream.write_all(body).unwrap();
+                    } else {
+                        assert!(request_text.starts_with(&format!("POST {} ", protocol.path())));
+                        let body = match protocol {
+                            Protocol::AnthropicMessages => {
+                                "event: content_block_delta\ndata: {\"delta\":{\"text\":\"你\"}}\n\nevent: message_stop\ndata: {}\n\n".as_bytes().to_vec()
+                            }
+                            Protocol::OpenAiResponses => {
+                                "event: response.output_text.delta\ndata: {\"delta\":\"你\"}\n\nevent: response.completed\ndata: {}\n\n".as_bytes().to_vec()
+                            }
+                            Protocol::OpenAiChatCompletions => {
+                                "data: {\"choices\":[{\"delta\":{\"content\":\"你\"}}]}\n\ndata: [DONE]\n\n".as_bytes().to_vec()
+                            }
+                        };
+                        write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
+                        .unwrap();
+                        for byte in body {
+                            stream.write_all(&[byte]).unwrap();
+                        }
+                    }
+                }
+            });
+            let endpoint = MagpieEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap();
+            let events = stream_protocol(
+                &endpoint,
+                protocol,
+                "m",
+                &PromptMaterial {
+                    text: "hello".into(),
+                    ..PromptMaterial::default()
+                },
+                "req",
+                "stream",
+                3,
+                &StreamControl::new(),
+            )
+            .unwrap();
+            assert!(
+                events.iter().any(
+                    |event| matches!(&event.kind, StreamEventKind::Text(text) if text == "你")
+                )
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| matches!(
+                        &event.kind,
+                        StreamEventKind::Completed
+                            | StreamEventKind::Cancelled
+                            | StreamEventKind::Failed(_)
+                    ))
+                    .count(),
+                1
+            );
+            assert!(events.windows(2).all(|pair| pair[1].seq == pair[0].seq + 1));
+        }
+    }
+
+    #[test]
+    fn stream_http_errors_map_without_retry() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen_server = seen.clone();
+        thread::spawn(move || {
+            for request_number in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                seen_server.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0_u8; 4096];
+                let _ = stream.read(&mut request).unwrap();
+                if request_number == 0 {
+                    let body = br#"{"name":"magpie","version":"mock"}"#;
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .unwrap();
+                    stream.write_all(body).unwrap();
+                } else {
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .unwrap();
+                }
+            }
+        });
+        let endpoint = MagpieEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap();
+        let events = stream_protocol(
+            &endpoint,
+            Protocol::OpenAiResponses,
+            "m",
+            &PromptMaterial::default(),
+            "req",
+            "stream",
+            1,
+            &StreamControl::new(),
+        )
+        .unwrap();
+        assert!(events.iter().any(|event| {
+            matches!(
+                &event.kind,
+                StreamEventKind::Failed(GatewayError::RateLimited {
+                    retry_after_ms: Some(2000)
+                })
+            )
+        }));
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
+    }
 }
 
 /// User material that may be sent after the caller has displayed a disclosure
@@ -1206,6 +2074,48 @@ fn base64(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+fn decode_base64(value: &str) -> Result<Vec<u8>, GatewayError> {
+    let value = value.trim_end_matches('=');
+    if value.len() % 4 == 1 {
+        return Err(GatewayError::ProtocolError);
+    }
+    let mut out = Vec::with_capacity(value.len() * 3 / 4);
+    let mut acc = 0_u32;
+    let mut bits = 0_u8;
+    for byte in value.bytes() {
+        let digit = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return Err(GatewayError::ProtocolError),
+        };
+        acc = (acc << 6) | u32::from(digit);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            if out.len() > 5 * 1024 * 1024 {
+                return Err(GatewayError::Limit);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn image_from_value(value: &Value) -> Option<Result<Vec<u8>, GatewayError>> {
+    let candidate = value
+        .pointer("/image")
+        .or_else(|| value.pointer("/data/image"))
+        .or_else(|| value.pointer("/content_block/source/data"))
+        .or_else(|| value.pointer("/delta/image"));
+    let candidate = candidate?;
+    let text = candidate.as_str()?;
+    let encoded = text.strip_prefix("data:image/png;base64,").unwrap_or(text);
+    Some(decode_base64(encoded))
 }
 
 pub fn build_protocol_request(
@@ -1291,8 +2201,12 @@ pub fn decode_sse(
             result.push(StreamItem::Done);
             continue;
         }
+        reject_duplicate_json_keys(event.data.as_bytes())?;
         let value: Value =
             serde_json::from_str(&event.data).map_err(|_| GatewayError::ProtocolError)?;
+        if let Some(image) = image_from_value(&value) {
+            result.push(StreamItem::Image(image?));
+        }
         match protocol {
             Protocol::AnthropicMessages => match event.event.as_deref().unwrap_or("") {
                 "content_block_delta" => {

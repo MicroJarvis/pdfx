@@ -50,6 +50,41 @@ export interface VisionProbeResult {
   reason?: string;
 }
 
+export interface MagpieToolDefinition {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface MagpieStreamInput {
+  manual?: string;
+  protocol: Protocol;
+  modelId: string;
+  text: string;
+  system?: string;
+  imagePng?: number[];
+  tools: MagpieToolDefinition[];
+  requestId: string;
+  streamId: string;
+  epoch: number;
+}
+
+export type MagpieStreamKind =
+  | { type: "text"; text: string }
+  | { type: "image"; bytes: number[] }
+  | { type: "tool"; id: string; name: string; arguments: string }
+  | { type: "completed" }
+  | { type: "cancelled" }
+  | { type: "failed"; code: string };
+
+export interface MagpieStreamEvent {
+  requestId: string;
+  streamId: string;
+  epoch: number;
+  seq: number;
+  kind: MagpieStreamKind;
+}
+
 export async function probeMagpie(manual?: string): Promise<MagpieProbeResult> {
   return invoke("magpie_probe", { manual: manual ?? null });
 }
@@ -77,6 +112,10 @@ export async function probeSyntheticVision(modelId: string, confirmed: boolean, 
 
 export async function cancelMagpieStream(streamId: string): Promise<boolean> {
   return invoke("magpie_cancel_stream", { streamId });
+}
+
+export async function streamMagpie(input: MagpieStreamInput): Promise<MagpieStreamEvent[]> {
+  return invoke("magpie_stream", { input });
 }
 
 export function visualCapability(model: MagpieModel): Capability {

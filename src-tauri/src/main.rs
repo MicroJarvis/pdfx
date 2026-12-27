@@ -1,8 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use pdfx_assistant::{
-    GatewaySettings, discover_endpoint, load_gateway_settings, models as assistant_models,
-    pdfx_settings_path, probe as assistant_probe, save_gateway_settings,
+    GatewaySettings, Protocol, StreamControl, discover_endpoint, load_gateway_settings,
+    models as assistant_models, pdfx_settings_path, probe as assistant_probe,
+    probe_vision as assistant_probe_vision, save_gateway_settings,
 };
 use pdfx_contracts::{
     ErrorCode, IpcError,
@@ -13,9 +14,13 @@ use serde_json::{Value, json};
 use std::{sync::Mutex, time::Duration};
 use tauri::{Manager, State, WebviewWindow, ipc::Response, webview::PageLoadEvent};
 
+#[cfg(all(reader_trace, debug_assertions))]
+mod trace;
+
 #[derive(Default)]
 struct GatewayRuntime {
     cancelled: Mutex<std::collections::BTreeSet<String>>,
+    controls: Mutex<std::collections::BTreeMap<String, StreamControl>>,
 }
 
 #[derive(serde::Serialize)]
@@ -24,6 +29,116 @@ struct MagpieProbeResult {
     origin: String,
     source: String,
     hello: pdfx_assistant::Hello,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MagpieToolInput {
+    name: String,
+    description: String,
+    parameters: Value,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MagpieStreamInput {
+    manual: Option<String>,
+    protocol: Protocol,
+    model_id: String,
+    text: String,
+    system: Option<String>,
+    image_png: Option<Vec<u8>>,
+    tools: Vec<MagpieToolInput>,
+    request_id: String,
+    stream_id: String,
+    epoch: u32,
+}
+
+#[tauri::command]
+async fn magpie_stream(
+    window: WebviewWindow,
+    runtime: State<'_, GatewayRuntime>,
+    input: MagpieStreamInput,
+) -> Result<Vec<Value>, ErrorCode> {
+    authorize(&window)?;
+    let discovered = discover_endpoint(input.manual.as_deref()).map_err(ErrorCode::from)?;
+    let tools = input
+        .tools
+        .into_iter()
+        .map(|tool| pdfx_assistant::ToolDefinition {
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.parameters,
+        })
+        .collect();
+    let material = pdfx_assistant::PromptMaterial {
+        system: input.system,
+        text: input.text,
+        image_png: input.image_png,
+        tools,
+    };
+    let endpoint = discovered.endpoint;
+    let control = StreamControl::new();
+    runtime
+        .controls
+        .lock()
+        .map_err(|_| ErrorCode::Busy)?
+        .insert(input.stream_id.clone(), control.clone());
+    if runtime
+        .cancelled
+        .lock()
+        .map_err(|_| ErrorCode::Busy)?
+        .contains(&input.stream_id)
+    {
+        control.cancel();
+    }
+    let stream_id_for_cleanup = input.stream_id.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        pdfx_assistant::stream_protocol(
+            &endpoint,
+            input.protocol,
+            &input.model_id,
+            &material,
+            &input.request_id,
+            &input.stream_id,
+            input.epoch,
+            &control,
+        )
+    })
+    .await
+    .map_err(|_| ErrorCode::Offline)?
+    .map_err(ErrorCode::from)?;
+    runtime
+        .controls
+        .lock()
+        .map_err(|_| ErrorCode::Busy)?
+        .remove(&stream_id_for_cleanup);
+    result
+        .into_iter()
+        .map(|event| {
+            let kind = match event.kind {
+                pdfx_assistant::StreamEventKind::Text(text) => json!({"type":"text","text":text}),
+                pdfx_assistant::StreamEventKind::Image(bytes) => {
+                    json!({"type":"image","bytes":bytes})
+                }
+                pdfx_assistant::StreamEventKind::Tool(tool) => {
+                    json!({"type":"tool","id":tool.id,"name":tool.name,"arguments":tool.arguments})
+                }
+                pdfx_assistant::StreamEventKind::Completed => json!({"type":"completed"}),
+                pdfx_assistant::StreamEventKind::Cancelled => json!({"type":"cancelled"}),
+                pdfx_assistant::StreamEventKind::Failed(error) => {
+                    json!({"type":"failed","code":format!("{error:?}")})
+                }
+            };
+            Ok(json!({
+                "requestId": event.request_id,
+                "streamId": event.stream_id,
+                "epoch": event.epoch,
+                "seq": event.seq,
+                "kind": kind,
+            }))
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -88,17 +203,55 @@ async fn magpie_probe_vision(
         );
     }
     let discovered = discover_endpoint(manual.as_deref()).map_err(ErrorCode::from)?;
-    let catalogue =
-        tauri::async_runtime::spawn_blocking(move || assistant_models(&discovered.endpoint))
-            .await
-            .map_err(|_| ErrorCode::Offline)?
-            .map_err(ErrorCode::from)?;
+    let endpoint = discovered.endpoint.clone();
+    let catalogue = tauri::async_runtime::spawn_blocking(move || assistant_models(&endpoint))
+        .await
+        .map_err(|_| ErrorCode::Offline)?
+        .map_err(ErrorCode::from)?;
     let model = catalogue
         .data
         .iter()
         .find(|model| model.id == model_id)
         .ok_or(ErrorCode::NotFound)?;
     let capability = model.visual_capability();
+    let protocol = [
+        Protocol::AnthropicMessages,
+        Protocol::OpenAiResponses,
+        Protocol::OpenAiChatCompletions,
+    ]
+    .into_iter()
+    .find(|protocol| model.supports_protocol(*protocol) == pdfx_assistant::Capability::Supported)
+    .unwrap_or(Protocol::AnthropicMessages);
+    if capability == pdfx_assistant::Capability::Unknown {
+        let endpoint = discovered.endpoint;
+        let model_id_for_probe = model_id.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            assistant_probe_vision(
+                &endpoint,
+                protocol,
+                &model_id_for_probe,
+                "vision-probe",
+                "vision-probe",
+                0,
+                &StreamControl::new(),
+            )
+        })
+        .await
+        .map_err(|_| ErrorCode::Offline)?
+        .map_err(ErrorCode::from)?;
+        let status = match result.capability {
+            pdfx_assistant::Capability::Supported => "supported",
+            pdfx_assistant::Capability::Unsupported => "unsupported",
+            pdfx_assistant::Capability::Unknown => "unknown",
+        };
+        return Ok(serde_json::json!({
+            "status": status,
+            "modelId": model_id,
+            "localPreview": result.local_preview,
+            "sent": true,
+            "protocol": protocol,
+        }));
+    }
     let status = match capability {
         pdfx_assistant::Capability::Supported => "supported",
         pdfx_assistant::Capability::Unsupported => "unsupported",
@@ -118,6 +271,15 @@ fn magpie_cancel_stream(
     authorize(&window)?;
     if stream_id.is_empty() || stream_id.len() > 128 {
         return Err(ErrorCode::BadInput);
+    }
+    if let Some(control) = runtime
+        .controls
+        .lock()
+        .map_err(|_| ErrorCode::Busy)?
+        .get(&stream_id)
+    {
+        control.cancel();
+        return Ok(true);
     }
     let mut cancelled = runtime.cancelled.lock().map_err(|_| ErrorCode::Busy)?;
     Ok(cancelled.insert(stream_id))
@@ -164,6 +326,7 @@ fn smoke_path() -> std::path::PathBuf {
         return base.join(format!("tests/access/{name}.pdf"));
     }
     base.join(match std::env::var("PDFX_SMOKE_FIXTURE").as_deref() {
+        Ok("index") => "tests/paper.pdf",
         Ok("a1") => "target/reader-a1.pdf",
         Ok("a2") => "target/reader-a2.pdf",
         Ok("long" | "long-visible" | "long-hide" | "long-reopen") => "target/reader-long.pdf",
@@ -220,6 +383,30 @@ async fn render_page(
         )
         .await?;
     packet(outcome, "render_page")
+}
+
+#[tauri::command]
+async fn index_viewport(
+    window: WebviewWindow,
+    host: State<'_, Supervisor>,
+    epoch: u32,
+    doc_handle: String,
+    revision: u32,
+    first: u32,
+    last: u32,
+) -> Result<pdfx_pdf_worker::IndexStatus, ErrorCode> {
+    authorize(&window)?;
+    let status = host.viewport(epoch, &doc_handle, revision, first, last)?;
+    #[cfg(all(debug_assertions, feature = "reader-smoke"))]
+    if std::env::var("PDFX_SMOKE_FIXTURE").as_deref() == Ok("index")
+        && (status.ready || status.error.is_some())
+    {
+        println!(
+            "Index viewport {}",
+            json!({"epoch":epoch,"revision":revision,"first":first,"last":last,"status":status})
+        );
+    }
+    Ok(status)
 }
 
 #[tauri::command]
@@ -294,8 +481,12 @@ fn smoke_hide(window: WebviewWindow) {
 #[cfg(all(debug_assertions, feature = "reader-smoke"))]
 #[tauri::command]
 fn smoke_exit(app: tauri::AppHandle, passed: Option<bool>, report: String) {
+    #[cfg(all(reader_trace, debug_assertions))]
+    trace::landing(&report);
     println!("WebView smoke: {report}");
     if let Some(passed) = passed {
+        #[cfg(all(reader_trace, debug_assertions))]
+        trace::finish();
         app.exit(if passed { 0 } else { 1 });
     }
 }
@@ -304,12 +495,40 @@ fn main() {
     let exe = std::env::current_exe()
         .expect("PDFX executable")
         .with_file_name("pdfx-pdf-worker");
+    let engine = Supervisor::new(exe);
+    engine.reset();
+    let first_load = std::sync::atomic::AtomicBool::new(true);
+    let warm = engine.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = warm.prepare().await;
+    });
     let app = tauri::Builder::default()
-        .manage(Supervisor::new(exe))
+        .setup(move |app| {
+            #[cfg(all(debug_assertions, feature = "reader-smoke"))]
+            let cache = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../target/reader-cache")
+                .join(std::process::id().to_string());
+            #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
+            let cache = app.path().app_cache_dir()?.join("text");
+            app.manage(engine.with_cache(cache));
+            Ok(())
+        })
         .manage(GatewayRuntime::default())
-        .on_page_load(|webview, payload| {
-            if payload.event() == PageLoadEvent::Started && webview.label() == "main" {
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
+                window.state::<Supervisor>().reset();
+            }
+        })
+        .on_page_load(move |webview, payload| {
+            if payload.event() == PageLoadEvent::Started
+                && webview.label() == "main"
+                && !first_load.swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
                 webview.state::<Supervisor>().reset();
+                let app = webview.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = app.state::<Supervisor>().prepare().await;
+                });
             }
             #[cfg(all(debug_assertions, feature = "reader-smoke"))]
             if payload.event() == PageLoadEvent::Finished {
@@ -324,19 +543,25 @@ fn main() {
                     Ok("long-reopen") => webview.eval("window.pdfxLongMode = 'reopen'").unwrap(),
                     _ => {}
                 }
-                webview
-                    .eval(include_str!("../../tests/reader-smoke.js"))
-                    .unwrap();
+                let smoke = include_str!("../../tests/reader-smoke.js");
+                #[cfg(all(reader_trace, debug_assertions))]
+                if let Some(control) = trace::mode(webview.label()) {
+                    webview.eval(trace::script(smoke, control)).unwrap();
+                    return;
+                }
+                webview.eval(smoke).unwrap();
             }
         });
     #[cfg(all(debug_assertions, feature = "reader-smoke"))]
     let app = app.invoke_handler(tauri::generate_handler![
+        index_viewport,
         document_epoch,
         magpie_probe,
         magpie_models,
         magpie_load_settings,
         magpie_save_settings,
         magpie_probe_vision,
+        magpie_stream,
         magpie_cancel_stream,
         open_document,
         render_page,
@@ -352,7 +577,9 @@ fn main() {
         magpie_load_settings,
         magpie_save_settings,
         magpie_probe_vision,
+        magpie_stream,
         magpie_cancel_stream,
+        index_viewport,
         open_document,
         render_page,
         cancel_stream
