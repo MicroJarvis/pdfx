@@ -177,14 +177,17 @@ function accepted(record: GroundingEvidence, base: Omit<GroundedCitation, "state
 function scanMarkers(text: string): Marker[] {
   const markers: Marker[] = [];
   let cursor = 0;
-  let inCode = false;
+  let codeDelimiter: number | undefined;
   while (cursor < text.length) {
-    if (text.startsWith("```", cursor)) {
-      inCode = !inCode;
-      cursor += 3;
+    if (text[cursor] === "`") {
+      const runStart = cursor;
+      while (cursor < text.length && text[cursor] === "`") cursor++;
+      const runLength = cursor - runStart;
+      if (codeDelimiter === runLength) codeDelimiter = undefined;
+      else if (codeDelimiter === undefined) codeDelimiter = runLength;
       continue;
     }
-    if (!inCode && text.startsWith("[[cite:", cursor)) {
+    if (codeDelimiter === undefined && text.startsWith("[[cite:", cursor)) {
       const startOffset = cursor;
       const startByte = utf8ByteLength(text.slice(0, cursor));
       let endByte: number | undefined;

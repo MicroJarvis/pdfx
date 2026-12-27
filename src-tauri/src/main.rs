@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -37,7 +37,7 @@ struct GatewayRuntime {
     cancelled: Mutex<std::collections::BTreeSet<String>>,
     controls: Mutex<std::collections::BTreeMap<String, StreamControl>>,
     agent_sessions: Mutex<BTreeMap<String, AgentSession>>,
-    evidence_registry: Mutex<EvidenceRegistry>,
+    evidence_registry: Arc<Mutex<EvidenceRegistry>>,
     vision_probes: Mutex<BTreeMap<(String, String, String), AssistantCapability>>,
     grounding_backlinks: Mutex<BTreeMap<(String, u32), BTreeSet<String>>>,
 }
@@ -58,6 +58,7 @@ struct EvidenceRecord {
     bbox: [f64; 4],
     kind: EvidenceKind,
     turn_id: Option<String>,
+    neighbors: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -88,6 +89,7 @@ impl EvidenceRegistry {
                         text: evidence.text.clone(),
                     },
                     turn_id: None,
+                    neighbors: Vec::new(),
                 },
             );
         }
@@ -115,6 +117,36 @@ impl EvidenceRegistry {
                     digest: pdfx_pdf_worker::sha256(png),
                 },
                 turn_id: None,
+                neighbors: Vec::new(),
+            },
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_tool(
+        &mut self,
+        evidence_id: &str,
+        doc_handle: &str,
+        doc_id: &str,
+        epoch: u32,
+        page_index: u32,
+        bbox: [f64; 4],
+        kind: EvidenceKind,
+        turn_id: &str,
+        neighbors: Vec<String>,
+    ) {
+        self.records.insert(
+            evidence_id.to_owned(),
+            EvidenceRecord {
+                doc_handle: doc_handle.to_owned(),
+                doc_id: doc_id.to_owned(),
+                epoch,
+                page_index,
+                geometry_version: GeometryVersion::VisualNormalizedV1,
+                bbox,
+                kind,
+                turn_id: Some(turn_id.to_owned()),
+                neighbors,
             },
         );
     }
@@ -185,7 +217,7 @@ impl EvidenceRegistry {
                 EvidenceKind::Text { .. } => grounding::EvidenceKind::Text,
                 EvidenceKind::Image { .. } => grounding::EvidenceKind::Image,
             },
-            neighbors: Vec::new(),
+            neighbors: record.neighbors.clone(),
         })
     }
 }
@@ -253,6 +285,7 @@ struct AgentStreamInput {
     request_id: String,
     stream_id: String,
     epoch: u32,
+    message_id: String,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -641,6 +674,7 @@ async fn agent_stream(
     if !valid_agent_id(&input.request_id)
         || !valid_agent_id(&input.stream_id)
         || !valid_agent_id(&input.session_id)
+        || !valid_agent_id(&input.message_id)
         || input.question.len() > 32 * 1024
         || input.model_id.is_empty()
         || input.model_id.len() > 512
@@ -679,12 +713,12 @@ async fn agent_stream(
             .copied()
             .unwrap_or(AssistantCapability::Unknown),
     };
-    let turn_id = format!("turn-{}", input.request_id);
+    let turn_id = input.message_id.clone();
     let (pill_text, images, _, regions, grounding_evidence) = validate_agent_pills(
         &input.context_pills,
         &document,
         input.current_page,
-        &runtime.evidence_registry,
+        runtime.evidence_registry.as_ref(),
         &input.doc_handle,
         input.epoch,
         &turn_id,
@@ -755,12 +789,14 @@ async fn agent_stream(
         control.cancel();
     }
     let host = host.inner().clone();
+    let evidence_registry = Arc::clone(&runtime.evidence_registry);
     let request_id = input.request_id.clone();
     let stream_id = input.stream_id.clone();
     let epoch = input.epoch;
     let model_id = input.model_id.clone();
     let protocol = input.protocol;
     let max_tool_steps = input.max_tool_steps.unwrap_or(6);
+    let message_id = input.message_id.clone();
     let handle = tokio::runtime::Handle::current();
     let result = tauri::async_runtime::spawn_blocking(move || {
         run_agent_loop(
@@ -776,7 +812,9 @@ async fn agent_stream(
             &host,
             &handle,
             &session_state,
+            &message_id,
             grounding_evidence,
+            Some(evidence_registry.as_ref()),
             Some(on_event),
         )
     })
@@ -788,7 +826,7 @@ async fn agent_stream(
             .find(|event| event["type"] == "accepted")
             .and_then(|event| event.pointer("/data/turnId"))
             .and_then(Value::as_str)
-            .unwrap_or(&format!("turn-{}", input.request_id))
+            .unwrap_or(&input.message_id)
             .to_owned();
         let mut backlinks = runtime
             .grounding_backlinks
@@ -1319,7 +1357,9 @@ fn register_tool_grounding(
     disclosure: &AgentToolDisclosure,
     result: &pdfx_assistant::ToolResult,
     session: &AgentSession,
-) {
+    registry: Option<&Mutex<EvidenceRegistry>>,
+    turn_id: &str,
+) -> Result<(), ErrorCode> {
     let parsed = serde_json::from_str::<Value>(&result.output).ok();
     for (index, evidence_id) in disclosure.evidence_ids.iter().enumerate() {
         let page = disclosure
@@ -1328,31 +1368,50 @@ fn register_tool_grounding(
             .copied()
             .or_else(|| disclosure.page_indices.first().copied())
             .unwrap_or(session.current_page);
-        let text = parsed
-            .as_ref()
-            .and_then(|value| value.get("pages"))
-            .and_then(Value::as_array)
-            .and_then(|pages| {
-                pages.iter().find(|item| {
-                    item.get("pageIndex").and_then(Value::as_u64) == Some(u64::from(page))
-                })
-            })
-            .and_then(|page| page.pointer("/blocks/0/text"))
-            .and_then(Value::as_str)
-            .unwrap_or(&result.output)
-            .to_owned();
+        let (text, neighbors) = if result.image_png.is_some() {
+            (String::new(), Vec::new())
+        } else {
+            tool_text_and_neighbors(parsed.as_ref(), page, &result.output)
+        };
         let bbox = disclosure
             .regions
             .get(index)
             .copied()
             .or_else(|| disclosure.regions.first().copied())
             .unwrap_or([0., 0., 1., 1.]);
-        let (kind, anchor_id) = if result.image_png.is_some() {
-            (grounding::EvidenceKind::Image, evidence_id.clone())
-        } else if disclosure.regions.is_empty() {
-            (grounding::EvidenceKind::Block, evidence_id.clone())
+        let (kind, anchor_id) = if let Some(image) = result.image_png.as_ref() {
+            (
+                EvidenceKind::Image {
+                    digest: pdfx_pdf_worker::sha256(image),
+                },
+                evidence_id.clone(),
+            )
         } else {
-            (grounding::EvidenceKind::Region, evidence_id.clone())
+            (
+                EvidenceKind::Text {
+                    digest: pdfx_pdf_worker::sha256(text.as_bytes()),
+                    text: text.clone(),
+                },
+                evidence_id.clone(),
+            )
+        };
+        if let Some(registry) = registry {
+            registry.lock().map_err(|_| ErrorCode::Busy)?.register_tool(
+                evidence_id,
+                &session.doc_handle,
+                &session.doc_id,
+                session.epoch,
+                page,
+                bbox,
+                kind.clone(),
+                turn_id,
+                neighbors.clone(),
+            );
+        }
+        let grounding_kind = match kind {
+            EvidenceKind::Image { .. } => grounding::EvidenceKind::Image,
+            _ if disclosure.regions.is_empty() => grounding::EvidenceKind::Block,
+            _ => grounding::EvidenceKind::Region,
         };
         evidence.insert(
             evidence_id.clone(),
@@ -1365,10 +1424,65 @@ fn register_tool_grounding(
                 geometry_version: GeometryVersion::VisualNormalizedV1,
                 bbox,
                 text,
-                kind,
-                neighbors: Vec::new(),
+                kind: grounding_kind,
+                neighbors,
             },
         );
+    }
+    Ok(())
+}
+
+fn tool_text_and_neighbors(
+    parsed: Option<&Value>,
+    page: u32,
+    fallback: &str,
+) -> (String, Vec<String>) {
+    let mut texts = Vec::new();
+    if let Some(value) = parsed {
+        if let Some(pages) = value.get("pages").and_then(Value::as_array)
+            && let Some(page_value) = pages
+                .iter()
+                .find(|item| item.get("pageIndex").and_then(Value::as_u64) == Some(u64::from(page)))
+        {
+            append_block_texts(&mut texts, Some(page_value));
+        }
+        if texts.is_empty()
+            && value.get("pageIndex").and_then(Value::as_u64) == Some(u64::from(page))
+        {
+            append_block_texts(&mut texts, Some(value));
+            if let Some(content) = value.get("content") {
+                append_block_texts(&mut texts, Some(content));
+            }
+        }
+        if texts.is_empty()
+            && let Some(hits) = value.get("hits").and_then(Value::as_array)
+        {
+            for hit in hits.iter().filter(|item| {
+                item.get("pageIndex").and_then(Value::as_u64) == Some(u64::from(page))
+            }) {
+                if let Some(snippet) = hit.get("snippet").and_then(Value::as_str) {
+                    texts.push(snippet.to_owned());
+                }
+            }
+        }
+    }
+    if texts.is_empty() {
+        texts.push(bounded_text(fallback, 8 * 1024));
+    }
+    let text = texts.first().cloned().unwrap_or_default();
+    (text, texts.into_iter().skip(1).collect())
+}
+
+fn append_block_texts(target: &mut Vec<String>, value: Option<&Value>) {
+    if let Some(blocks) = value
+        .and_then(|value| value.get("blocks"))
+        .and_then(Value::as_array)
+    {
+        for block in blocks {
+            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                target.push(text.to_owned());
+            }
+        }
     }
 }
 
@@ -1386,12 +1500,13 @@ fn run_agent_loop(
     host: &Supervisor,
     handle: &tokio::runtime::Handle,
     session: &AgentSession,
+    turn_id: &str,
     mut grounding_evidence: BTreeMap<String, GroundingEvidence>,
+    evidence_registry: Option<&Mutex<EvidenceRegistry>>,
     channel: Option<Channel<Value>>,
 ) -> Result<Vec<Value>, ErrorCode> {
     let mut sink = AgentEventSink::new(channel);
     let mut seq = 0;
-    let turn_id = format!("turn-{request_id}");
     push_agent_event(
         &mut sink,
         request_id,
@@ -1702,7 +1817,28 @@ fn run_agent_loop(
                 );
                 (result, planned_disclosure.clone())
             };
-            register_tool_grounding(&mut grounding_evidence, &result.1, &result.0, session);
+            if register_tool_grounding(
+                &mut grounding_evidence,
+                &result.1,
+                &result.0,
+                session,
+                evidence_registry,
+                turn_id,
+            )
+            .is_err()
+            {
+                push_agent_terminal(
+                    &mut sink,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    "failed",
+                    Some(ErrorCode::Busy),
+                    true,
+                );
+                return Ok(sink.events);
+            }
             push_agent_event(
                 &mut sink,
                 request_id,
@@ -1850,6 +1986,86 @@ mod agent_tests {
             registry.bind_pill(&pill, "other-doc", &doc_id, 4, "turn-1"),
             Err(ErrorCode::ToolDenied)
         ));
+    }
+
+    #[test]
+    fn tool_evidence_is_registered_with_neighbors_for_native_resolution() {
+        let session = session();
+        let disclosure = AgentToolDisclosure {
+            call_id: "call-1".into(),
+            tool_name: "read_section".into(),
+            page_indices: vec![1],
+            regions: Vec::new(),
+            evidence_ids: vec!["p1_b0".into()],
+        };
+        let result = pdfx_assistant::ToolResult {
+            call_id: "call-1".into(),
+            output: json!({
+                "pageIndex": 1,
+                "blocks": [
+                    {"text": "trusted block"},
+                    {"text": "adjacent block"}
+                ]
+            })
+            .to_string(),
+            image_png: None,
+        };
+        let mut local = BTreeMap::new();
+        let native = Mutex::new(EvidenceRegistry::default());
+        register_tool_grounding(
+            &mut local,
+            &disclosure,
+            &result,
+            &session,
+            Some(&native),
+            "message-1",
+        )
+        .unwrap();
+        let stored = native.lock().unwrap();
+        let evidence = stored.grounding_evidence("p1_b0").unwrap();
+        assert_eq!(evidence.doc_id, session.doc_id);
+        assert_eq!(evidence.epoch, session.epoch);
+        assert_eq!(evidence.page_index, 1);
+        assert_eq!(evidence.text, "trusted block");
+        assert_eq!(evidence.neighbors, vec!["adjacent block"]);
+        assert_eq!(local["p1_b0"].neighbors, vec!["adjacent block"]);
+        assert_eq!(
+            stored.records["p1_b0"].turn_id.as_deref(),
+            Some("message-1")
+        );
+        let resolved = resolve_registered_anchor(
+            &stored,
+            &session.doc_handle,
+            &session.doc_id,
+            session.epoch,
+            "p1_b0",
+        )
+        .unwrap();
+        assert_eq!(resolved["state"], "valid");
+        assert_eq!(resolved["snapshot"]["pageIndex"], 1);
+        assert_eq!(resolved["snapshot"]["anchorId"], "p1_b0");
+        assert_eq!(
+            resolve_registered_anchor(
+                &stored,
+                "other-handle",
+                &session.doc_id,
+                session.epoch,
+                "p1_b0",
+            )
+            .unwrap()["state"],
+            "stale"
+        );
+        assert_eq!(
+            resolve_registered_anchor(
+                &stored,
+                &session.doc_handle,
+                &session.doc_id,
+                session.epoch + 1,
+                "p1_b0",
+            )
+            .unwrap()["state"],
+            "stale"
+        );
     }
 
     #[test]
@@ -2071,11 +2287,18 @@ mod agent_tests {
             &host,
             runtime.handle(),
             &session(),
+            "message-1",
             BTreeMap::new(),
+            None,
             None,
         )
         .unwrap();
         server.join().unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|event| event["type"] == "accepted" && event["data"]["turnId"] == "message-1")
+        );
         assert!(events.iter().any(|event| {
             event["type"] == "tool_pending"
                 && event["data"]["disclosure"]["pageIndices"] == json!([0, 1, 2])
@@ -2457,13 +2680,34 @@ fn resolve_anchor(
 ) -> Result<Value, ErrorCode> {
     authorize(&window)?;
     let document = host.current_document(key.epoch, &doc_handle)?;
-    let record = runtime
+    let registry = runtime
         .evidence_registry
         .lock()
-        .map_err(|_| ErrorCode::Busy)?
-        .grounding_evidence(&anchor_id)
+        .map_err(|_| ErrorCode::Busy)?;
+    resolve_registered_anchor(
+        &registry,
+        &doc_handle,
+        document.doc_id.as_str(),
+        key.epoch,
+        &anchor_id,
+    )
+}
+
+fn resolve_registered_anchor(
+    registry: &EvidenceRegistry,
+    doc_handle: &str,
+    doc_id: &str,
+    epoch: u32,
+    anchor_id: &str,
+) -> Result<Value, ErrorCode> {
+    let stored = registry.records.get(anchor_id).ok_or(ErrorCode::NotFound)?;
+    if stored.doc_handle != doc_handle {
+        return Ok(json!({"state":"stale","reason":"anchor belongs to another document handle"}));
+    }
+    let record = registry
+        .grounding_evidence(anchor_id)
         .ok_or(ErrorCode::NotFound)?;
-    if record.doc_id != document.doc_id.as_str() || record.epoch != key.epoch {
+    if record.doc_id != doc_id || record.epoch != epoch {
         return Ok(json!({"state":"stale","reason":"anchor belongs to another document or epoch"}));
     }
     let snapshot = GroundingSnapshot {

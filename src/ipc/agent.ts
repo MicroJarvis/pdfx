@@ -29,6 +29,7 @@ export interface AgentStreamInput {
   requestId: string;
   streamId: string;
   epoch: number;
+  messageId: string;
 }
 
 export interface AgentStoredMessage {

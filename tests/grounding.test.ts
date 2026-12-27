@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createElement } from "react";
 import golden from "./golden-grounding.json";
 import { CitationStreamParser, groundingTextParts, parseGroundingCitations, type GroundingEvidence } from "../src/ipc/grounding";
+import { MessageText } from "../src/reader/AgentSidebar";
 import { geometryVersion, pageIndex } from "../src/ipc/region";
 
 const evidence: GroundingEvidence = {
@@ -65,5 +68,29 @@ describe("M1 grounding golden samples", () => {
     expect(parsed.citations[0]?.state).toBe("unverified");
     const parts = groundingTextParts(parsed.renderedText, parsed.citations);
     expect(parts.some(part => part.kind === "citation" && part.citation.state === "unverified")).toBe(true);
+  });
+
+  it("skips single and multi-backtick inline code while preserving adjacent citations", () => {
+    const text = "`[[cite:p4_b7]]` [[cite:p4_b7]] ``nested ` [[cite:p4_b7]]`` and [[cite:p4_b7]]";
+    const parsed = parseGroundingCitations(text, new Map([[evidence.evidenceId, evidence]]), evidence.docId, evidence.epoch);
+    expect(parsed.citations).toHaveLength(2);
+    expect(parsed.citations.every(citation => citation.state === "valid")).toBe(true);
+  });
+
+  it("renders only valid citations as actionable buttons", () => {
+    const message = {
+      id: "answer-1",
+      role: "assistant" as const,
+      text: "[[cite:p4_b7]] [[cite:forged]]",
+      createdAt: 1,
+      citations: [
+        parseGroundingCitations("[[cite:p4_b7]] [[cite:forged]]", new Map([[evidence.evidenceId, evidence]]), evidence.docId, evidence.epoch).citations[0]!,
+        parseGroundingCitations("[[cite:p4_b7]] [[cite:forged]]", new Map([[evidence.evidenceId, evidence]]), evidence.docId, evidence.epoch).citations[1]!,
+      ],
+    };
+    const markup = renderToStaticMarkup(createElement(MessageText, { message, onCitation: () => {} }));
+    expect((markup.match(/<button/g) ?? []).length).toBe(1);
+    expect(markup).toContain("grounding-citation unverified");
+    expect(markup).toContain("未核实 forged");
   });
 });

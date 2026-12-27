@@ -336,14 +336,22 @@ fn snapshot(record: &GroundingEvidence, quote: Option<String>) -> GroundingSnaps
 fn scan_markers(text: &str) -> Vec<ParsedMarker> {
     let mut markers = Vec::new();
     let mut cursor = 0;
-    let mut in_code = false;
+    let mut code_delimiter = None;
     while cursor < text.len() {
-        if text[cursor..].starts_with("```") {
-            in_code = !in_code;
-            cursor += 3;
+        if text.as_bytes()[cursor] == b'`' {
+            let run_start = cursor;
+            while cursor < text.len() && text.as_bytes()[cursor] == b'`' {
+                cursor += 1;
+            }
+            let run_length = cursor - run_start;
+            if code_delimiter == Some(run_length) {
+                code_delimiter = None;
+            } else if code_delimiter.is_none() {
+                code_delimiter = Some(run_length);
+            }
             continue;
         }
-        if !in_code && text[cursor..].starts_with("[[cite:") {
+        if code_delimiter.is_none() && text[cursor..].starts_with("[[cite:") {
             let start = cursor;
             let mut end = None;
             let mut scalar_count = 0;
@@ -524,12 +532,13 @@ mod tests {
     #[test]
     fn parses_cross_chunk_markers_and_exact_quotes() {
         let mut stream = CitationStream::default();
-        stream.push("Answer [[cite:p4_");
-        stream.push("b7|\"Decouple view-dependent appearance from geometry\"]].");
+        stream.push("回答：中文 [[cite:p4_");
+        stream.push("b7|\"Decouple view-dependent appearance from geometry\"]]。 ");
         let parsed = stream.finish(&evidence(), "sha256:doc", 7);
         assert_eq!(parsed.citations.len(), 1);
         assert_eq!(parsed.citations[0].state, GroundingState::Valid);
         assert_eq!(parsed.citations[0].tier, Some(1));
+        assert_eq!(parsed.citations[0].start_byte, "回答：中文 ".len());
     }
 
     #[test]
@@ -568,5 +577,22 @@ mod tests {
             7,
         );
         assert_eq!(parsed.citations.len(), 1);
+    }
+
+    #[test]
+    fn inline_code_markers_are_plain_text_for_matching_delimiters() {
+        let parsed = parse_grounding_answer(
+            "`[[cite:p4_b7]]` [[cite:p4_b7]] ``nested ` [[cite:p4_b7]]`` and [[cite:p4_b7]]",
+            &evidence(),
+            "sha256:doc",
+            7,
+        );
+        assert_eq!(parsed.citations.len(), 2);
+        assert!(
+            parsed
+                .citations
+                .iter()
+                .all(|citation| citation.state == GroundingState::Valid)
+        );
     }
 }

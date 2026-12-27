@@ -23,7 +23,7 @@ import {
 } from "../ipc/magpie";
 import type { Document } from "../ipc/pdf";
 import type { EvidencePill } from "../ipc/selection";
-import { groundingTextParts, type GroundedCitation } from "../ipc/grounding";
+import { groundingTextParts, listBacklinks, type GroundedCitation } from "../ipc/grounding";
 
 interface AgentSidebarProps {
   doc: Document;
@@ -67,21 +67,26 @@ function ImageMessage({ bytes }: { bytes: number[] }) {
   return <img className="agent-image" src={url} alt="工具返回的局部 PNG" />;
 }
 
-function MessageText({ message, onCitation }: { message: AgentStoredMessage; onCitation: AgentSidebarProps["onCitation"] }) {
+export function MessageText({ message, onCitation }: { message: AgentStoredMessage; onCitation: AgentSidebarProps["onCitation"] }) {
   if (message.role !== "assistant" || !message.citations?.length) {
     return <p>{message.text}</p>;
   }
-  return <p>{groundingTextParts(message.text, message.citations).map((part, index) =>
-    part.kind === "text"
-      ? <span key={`${message.id}-text-${index}`}>{part.text}</span>
-      : <button
-          key={`${message.id}-citation-${index}`}
-          type="button"
-          className={`grounding-citation ${part.citation.state}`}
-          title={part.citation.reason ?? part.label}
-          onClick={() => onCitation(part.citation, message.id)}
-        >[{part.label}]</button>,
-  )}</p>;
+  return <p>{groundingTextParts(message.text, message.citations).map((part, index) => {
+    if (part.kind === "text") return <span key={`${message.id}-text-${index}`}>{part.text}</span>;
+    const className = `grounding-citation ${part.citation.state}`;
+    if (part.citation.state !== "valid") {
+      return <span key={`${message.id}-citation-${index}`} className={className} title={part.citation.reason ?? part.label}>
+        [{part.label}]
+      </span>;
+    }
+    return <button
+      key={`${message.id}-citation-${index}`}
+      type="button"
+      className={className}
+      title={part.citation.reason ?? part.label}
+      onClick={() => onCitation(part.citation, message.id)}
+    >[{part.label}]</button>;
+  })}</p>;
 }
 
 export function AgentSidebar({
@@ -121,17 +126,29 @@ export function AgentSidebar({
   useEffect(() => {
     saveAgentMessages(doc.docId, messages);
     endRef.current?.scrollIntoView({ block: "nearest" });
-    const backlinks: Record<number, string[]> = {};
+    let active = true;
+    const pages = new Set<number>([currentPage]);
     for (const message of messages) {
       for (const citation of message.citations ?? []) {
-        if (citation.state !== "valid" || citation.snapshot === undefined) continue;
-        const list = backlinks[citation.snapshot.pageIndex] ?? [];
-        if (!list.includes(message.id)) list.push(message.id);
-        backlinks[citation.snapshot.pageIndex] = list;
+        if (citation.state === "valid" && citation.snapshot && citation.snapshot.pageIndex < doc.pageCount) {
+          pages.add(citation.snapshot.pageIndex);
+        }
       }
     }
-    onBacklinks(backlinks);
-  }, [doc.docId, messages]);
+    void Promise.all([...pages].map(async page => [page, await listBacklinks(doc, page)] as const))
+      .then(entries => {
+        if (!active) return;
+        const backlinks: Record<number, string[]> = {};
+        for (const [page, messageIds] of entries) {
+          if (messageIds.length) backlinks[page] = messageIds;
+        }
+        onBacklinks(backlinks);
+      })
+      .catch(error => {
+        if (active) onError(error);
+      });
+    return () => { active = false; };
+  }, [doc, currentPage, messages, busy, onBacklinks, onError]);
 
   useEffect(() => {
     if (!focusMessageId) return;
@@ -264,6 +281,7 @@ export function AgentSidebar({
         requestId,
         streamId: nextStream,
         epoch: doc.epoch,
+        messageId: answerId,
       }, event => consumeEvent(answerId, event));
     } catch (error) {
       updateMessage(answerId, message => ({ ...message, text: `${message.text}\n\n[${errorText(error)}]` }));

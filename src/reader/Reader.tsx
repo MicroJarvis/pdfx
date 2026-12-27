@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { indexViewport, openDocument, renderTile, shortDigest, type Document, type Tile, type View } from "../ipc/pdf";
 import { cropRegion, selectText, type EvidencePill, type TextSelectionRequest } from "../ipc/selection";
 import { geometryVersion } from "../ipc/region";
-import type { GroundedCitation } from "../ipc/grounding";
+import { resolveAnchor, type GroundedCitation } from "../ipc/grounding";
 import { AgentSidebar } from "./AgentSidebar";
 import { layout, pageAt, pointsToCss, project, readingPoint, visible, type Bounds, type Layout } from "./layout";
 import { browseReaderMode, escapeReaderMode, isReaderModePressed, toggleReaderMode, type ReaderMode, type SelectableReaderMode } from "./selectionMode";
@@ -399,17 +399,31 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
       setBox(next);
     }
   };
-  const onCitation = (citation: GroundedCitation, messageId: string) => {
+  const onCitation = async (citation: GroundedCitation, messageId: string) => {
     setAgentOpen(true);
     setFocusMessageId(messageId);
     if (citation.state !== "valid" || !citation.snapshot) {
       setError(citation.reason ?? "引用未核实，已阻止跳转。");
       return;
     }
-    setError("");
-    jump(citation.snapshot.pageIndex);
-    setActiveCitation(citation);
-    window.setTimeout(() => setActiveCitation(current => current === citation ? undefined : current), 900);
+    try {
+      const resolution = await resolveAnchor(doc, citation.snapshot.anchorId);
+      if (resolution.state !== "valid" || !resolution.snapshot) {
+        setError(resolution.reason ?? "引用已失效，已阻止跳转。");
+        return;
+      }
+      if (resolution.snapshot.docId !== doc.docId || resolution.snapshot.epoch !== doc.epoch) {
+        setError("引用属于另一份文档或旧版本，已阻止跳转。");
+        return;
+      }
+      const resolvedCitation = { ...citation, snapshot: resolution.snapshot };
+      setError("");
+      jump(resolution.snapshot.pageIndex);
+      setActiveCitation(resolvedCitation);
+      window.setTimeout(() => setActiveCitation(current => current === resolvedCitation ? undefined : current), 900);
+    } catch (reason) {
+      setError(errorCode(reason) === "NOT_FOUND" ? "引用已失效，已阻止跳转。" : message(reason));
+    }
   };
   const onBacklink = (pageIndex: number) => {
     const messageId = backlinks[pageIndex]?.[0];
