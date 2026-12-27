@@ -6,12 +6,20 @@ use pdfx_assistant::{
     probe_vision as assistant_probe_vision, save_gateway_settings,
 };
 use pdfx_contracts::{
-    CropInput, ErrorCode, IpcError, TextSelectionInput,
+    AgentContextKind, AgentContextPill, AgentToolDisclosure, CropInput, ErrorCode, GeometryVersion,
+    IpcError, TextSelectionInput,
     stream::{Cursor, Envelope},
 };
 use pdfx_pdf_worker::{Action, Outcome, Output, Supervisor, wire::Render};
 use serde_json::{Value, json};
-use std::{sync::Mutex, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 use tauri::{Manager, State, WebviewWindow, ipc::Response, webview::PageLoadEvent};
 
 #[cfg(all(reader_trace, debug_assertions))]
@@ -21,6 +29,20 @@ mod trace;
 struct GatewayRuntime {
     cancelled: Mutex<std::collections::BTreeSet<String>>,
     controls: Mutex<std::collections::BTreeMap<String, StreamControl>>,
+    agent_sessions: Mutex<BTreeMap<String, AgentSession>>,
+}
+
+#[derive(Debug, Clone)]
+struct AgentSession {
+    session_id: String,
+    doc_handle: String,
+    doc_id: String,
+    epoch: u32,
+    page_count: u32,
+    auto_tools: bool,
+    current_page: u32,
+    allowed_pages: BTreeSet<u32>,
+    allowed_regions: BTreeMap<String, (u32, [f64; 4])>,
 }
 
 #[derive(serde::Serialize)]
@@ -54,6 +76,97 @@ struct MagpieStreamInput {
     epoch: u32,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AgentStreamInput {
+    manual: Option<String>,
+    protocol: Protocol,
+    model_id: String,
+    question: String,
+    system: Option<String>,
+    context_pills: Vec<AgentContextPill>,
+    session_id: String,
+    doc_handle: String,
+    current_page: u32,
+    auto_tools: bool,
+    max_tool_steps: Option<u8>,
+    request_id: String,
+    stream_id: String,
+    epoch: u32,
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EmptyToolArgs {}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+struct ReadSectionToolArgs {
+    section_id: String,
+    #[serde(default)]
+    offset_block: Option<u32>,
+    #[serde(default)]
+    limit_blocks: Option<u32>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+struct PageRangeToolArgs {
+    start_page: u32,
+    end_page: u32,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+struct SearchToolArgs {
+    query: String,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    section_filter: Option<String>,
+    #[serde(default)]
+    top_k: Option<u32>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+struct EntityToolArgs {
+    entity_id: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+struct RegionToolArgs {
+    entity_id: String,
+    #[serde(default)]
+    region: Option<RegionToolRegion>,
+    #[serde(default)]
+    preset: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RegionToolRegion {
+    page: u32,
+    rect: [f64; 4],
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+struct CitationToolArgs {
+    ref_ids: Vec<String>,
+    #[serde(default)]
+    include_mentions: Option<bool>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+struct AnnotationToolArgs {
+    scope: String,
+    #[serde(default)]
+    tag: Option<String>,
+}
+
 #[tauri::command]
 async fn magpie_stream(
     window: WebviewWindow,
@@ -75,6 +188,7 @@ async fn magpie_stream(
         system: input.system,
         text: input.text,
         image_png: input.image_png,
+        images: Vec::new(),
         tools,
     };
     let endpoint = discovered.endpoint;
@@ -141,6 +255,1046 @@ async fn magpie_stream(
         .collect()
 }
 
+fn agent_tool_definitions() -> Vec<pdfx_assistant::ToolDefinition> {
+    vec![
+        pdfx_assistant::ToolDefinition {
+            name: "get_document_outline".into(),
+            description: "Read the current document's compact page outline and entity index."
+                .into(),
+            parameters: json!({"type":"object","properties":{"include_entities":{"type":"boolean"}},"additionalProperties":false}),
+        },
+        pdfx_assistant::ToolDefinition {
+            name: "read_section".into(),
+            description: "Read a bounded section from the current document.".into(),
+            parameters: json!({"type":"object","properties":{"section_id":{"type":"string"},"offset_block":{"type":"integer","minimum":0},"limit_blocks":{"type":"integer","minimum":1,"maximum":64}},"required":["section_id"],"additionalProperties":false}),
+        },
+        pdfx_assistant::ToolDefinition {
+            name: "read_page_range".into(),
+            description: "Read at most three authorized zero-based physical pages.".into(),
+            parameters: json!({"type":"object","properties":{"start_page":{"type":"integer","minimum":0},"end_page":{"type":"integer","minimum":0}},"required":["start_page","end_page"],"additionalProperties":false}),
+        },
+        pdfx_assistant::ToolDefinition {
+            name: "search_paper".into(),
+            description: "Search indexed text in the current document only.".into(),
+            parameters: json!({"type":"object","properties":{"query":{"type":"string","maxLength":256},"mode":{"type":"string","enum":["lexical","regex","symbol"]},"section_filter":{"type":"string"},"top_k":{"type":"integer","minimum":1,"maximum":10}},"required":["query"],"additionalProperties":false}),
+        },
+        pdfx_assistant::ToolDefinition {
+            name: "get_entity".into(),
+            description: "Read a known entity or page block from the current document.".into(),
+            parameters: json!({"type":"object","properties":{"entity_id":{"type":"string","maxLength":128}},"required":["entity_id"],"additionalProperties":false}),
+        },
+        pdfx_assistant::ToolDefinition {
+            name: "render_region_image".into(),
+            description: "Render an explicitly authorized region of the current document as PNG."
+                .into(),
+            parameters: json!({
+                "type":"object",
+                "properties":{
+                    "entity_id":{"type":"string"},
+                    "region":{
+                        "type":"object",
+                        "properties":{
+                            "page":{"type":"integer","minimum":0},
+                            "rect":{"type":"array","prefixItems":[{"type":"number"},{"type":"number"},{"type":"number"},{"type":"number"}],"minItems":4,"maxItems":4}
+                        },
+                        "required":["page","rect"],
+                        "additionalProperties":false
+                    },
+                    "preset":{"type":"string","enum":["standard","high"]}
+                },
+                "required":["entity_id","region"],
+                "additionalProperties":false
+            }),
+        },
+        pdfx_assistant::ToolDefinition {
+            name: "resolve_citation".into(),
+            description: "Resolve citation identifiers against the current document's local index."
+                .into(),
+            parameters: json!({"type":"object","properties":{"ref_ids":{"type":"array","items":{"type":"string"},"maxItems":32},"include_mentions":{"type":"boolean"}},"required":["ref_ids"],"additionalProperties":false}),
+        },
+        pdfx_assistant::ToolDefinition {
+            name: "get_user_annotations".into(),
+            description: "Read saved annotations for the current document.".into(),
+            parameters: json!({"type":"object","properties":{"scope":{"type":"string","enum":["current_page","all"]},"tag":{"type":"string"}},"required":["scope"],"additionalProperties":false}),
+        },
+    ]
+}
+
+fn valid_agent_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_:".contains(&byte) || byte == b'.')
+}
+
+type AgentPromptParts = (
+    String,
+    Vec<Vec<u8>>,
+    BTreeSet<u32>,
+    BTreeMap<String, (u32, [f64; 4])>,
+);
+
+fn validate_agent_pills(
+    pills: &[AgentContextPill],
+    doc: &pdfx_pdf_worker::Document,
+    current_page: u32,
+) -> Result<AgentPromptParts, ErrorCode> {
+    if current_page >= doc.page_count as u32 || pills.len() > 32 {
+        return Err(ErrorCode::BadInput);
+    }
+    let mut prompt = String::new();
+    let mut images = Vec::new();
+    let mut pages = BTreeSet::from([current_page]);
+    let mut regions = BTreeMap::new();
+    for pill in pills {
+        if !valid_agent_id(&pill.id)
+            || pill.label.is_empty()
+            || pill.label.len() > 256
+            || pill.doc_id.as_str() != doc.doc_id.as_str()
+        {
+            return Err(ErrorCode::Denied);
+        }
+        if let Some(page) = pill.page_index {
+            if page >= doc.page_count as u32 {
+                return Err(ErrorCode::BadInput);
+            }
+            pages.insert(page);
+        }
+        if let Some(version) = pill.geometry_version
+            && version != GeometryVersion::VisualNormalizedV1
+        {
+            return Err(ErrorCode::GeometryUnsafe);
+        }
+        if let Some(bbox) = pill.bbox {
+            pdfx_contracts::Rect::try_from(bbox).map_err(|_| ErrorCode::GeometryUnsafe)?;
+            if let Some(page) = pill.page_index {
+                regions.insert(pill.id.clone(), (page, bbox));
+            }
+        }
+        match pill.kind {
+            AgentContextKind::Text => {
+                let text = pill.text.as_deref().ok_or(ErrorCode::BadInput)?;
+                if text.is_empty() || text.len() > 64 * 1024 || pill.image_png.is_some() {
+                    return Err(ErrorCode::Limit);
+                }
+                prompt.push_str(&format!(
+                    "\nEvidence {} [{}] {} bbox={:?}\n{}",
+                    pill.id,
+                    pill.label,
+                    page_label(pill.page_index),
+                    pill.bbox,
+                    text
+                ));
+            }
+            AgentContextKind::Image => {
+                let image = pill.image_png.as_ref().ok_or(ErrorCode::BadInput)?;
+                if image.is_empty() || image.len() > 5 * 1024 * 1024 || pill.text.is_some() {
+                    return Err(ErrorCode::Limit);
+                }
+                prompt.push_str(&format!(
+                    "\nEvidence {} [{}] {} bbox={:?} (PNG image attached)",
+                    pill.id,
+                    pill.label,
+                    page_label(pill.page_index),
+                    pill.bbox
+                ));
+                images.push(image.clone());
+            }
+        }
+    }
+    Ok((prompt, images, pages, regions))
+}
+
+fn page_label(page: Option<u32>) -> String {
+    page.map(|value| format!("PageIndex {value} / page {}", value + 1))
+        .unwrap_or_else(|| "document evidence".into())
+}
+
+fn agent_system_prompt(input: &AgentStreamInput, page_count: usize) -> String {
+    let base = input.system.as_deref().unwrap_or(
+        "You are the PDFX reading assistant. Use only evidence returned for the current document. Never invent page coordinates, access another document, write files, execute commands, or use the network. If evidence is insufficient, say so.",
+    );
+    format!(
+        "{base}\nThe current session is limited to one document with {page_count} physical pages. Physical PageIndex values are zero-based and display pages are one-based. Every local read is disclosed to the reader. Tool calls must be complete JSON objects. render_region_image may use only an exact Evidence id and bbox supplied in this turn."
+    )
+}
+
+#[tauri::command]
+async fn agent_stream(
+    window: WebviewWindow,
+    host: State<'_, Supervisor>,
+    runtime: State<'_, GatewayRuntime>,
+    input: AgentStreamInput,
+) -> Result<Vec<Value>, ErrorCode> {
+    authorize(&window)?;
+    if !valid_agent_id(&input.request_id)
+        || !valid_agent_id(&input.stream_id)
+        || !valid_agent_id(&input.session_id)
+        || input.question.len() > 32 * 1024
+        || input.model_id.is_empty()
+        || input.model_id.len() > 512
+        || input
+            .max_tool_steps
+            .is_some_and(|steps| !(1..=6).contains(&steps))
+    {
+        return Err(ErrorCode::BadInput);
+    }
+    let document = host.current_document(input.epoch, &input.doc_handle)?;
+    let (pill_text, images, _, regions) =
+        validate_agent_pills(&input.context_pills, &document, input.current_page)?;
+    let session_state = {
+        let mut sessions = runtime.agent_sessions.lock().map_err(|_| ErrorCode::Busy)?;
+        let state = sessions
+            .entry(input.session_id.clone())
+            .or_insert_with(|| AgentSession {
+                session_id: input.session_id.clone(),
+                doc_handle: input.doc_handle.clone(),
+                doc_id: document.doc_id.as_str().to_owned(),
+                epoch: input.epoch,
+                page_count: document.page_count as u32,
+                auto_tools: input.auto_tools,
+                current_page: input.current_page,
+                allowed_pages: (0..document.page_count as u32).collect(),
+                allowed_regions: regions.clone(),
+            });
+        if state.doc_handle != input.doc_handle
+            || state.doc_id != document.doc_id.as_str()
+            || state.epoch != input.epoch
+        {
+            return Err(ErrorCode::StaleHandle);
+        }
+        state.auto_tools = input.auto_tools;
+        state.current_page = input.current_page;
+        // The grant is scoped to the currently opened document. Context Pills
+        // shape the prompt and disclosure, but they do not silently narrow
+        // reads to only the attached pages.
+        state.allowed_pages = (0..document.page_count as u32).collect();
+        state.allowed_regions = regions;
+        state.clone()
+    };
+
+    let discovered = discover_endpoint(input.manual.as_deref()).map_err(ErrorCode::from)?;
+    let material = pdfx_assistant::PromptMaterial {
+        system: Some(agent_system_prompt(&input, document.page_count)),
+        text: format!(
+            "Question:\n{}\nExplicit evidence:{}",
+            input.question, pill_text
+        ),
+        image_png: None,
+        images,
+        tools: if input.auto_tools {
+            agent_tool_definitions()
+        } else {
+            Vec::new()
+        },
+    };
+    let control = StreamControl::new();
+    runtime
+        .controls
+        .lock()
+        .map_err(|_| ErrorCode::Busy)?
+        .insert(input.stream_id.clone(), control.clone());
+    if runtime
+        .cancelled
+        .lock()
+        .map_err(|_| ErrorCode::Busy)?
+        .remove(&input.stream_id)
+    {
+        control.cancel();
+    }
+    let host = host.inner().clone();
+    let request_id = input.request_id.clone();
+    let stream_id = input.stream_id.clone();
+    let epoch = input.epoch;
+    let model_id = input.model_id.clone();
+    let protocol = input.protocol;
+    let max_tool_steps = input.max_tool_steps.unwrap_or(6);
+    let handle = tokio::runtime::Handle::current();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        run_agent_loop(
+            &discovered.endpoint,
+            protocol,
+            &model_id,
+            &material,
+            &request_id,
+            &stream_id,
+            epoch,
+            max_tool_steps,
+            &control,
+            &host,
+            &handle,
+            &session_state,
+        )
+    })
+    .await
+    .map_err(|_| ErrorCode::Offline)?;
+    runtime
+        .controls
+        .lock()
+        .map_err(|_| ErrorCode::Busy)?
+        .remove(&input.stream_id);
+    result
+}
+
+static AGENT_TOOL_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn push_agent_event(
+    events: &mut Vec<Value>,
+    request_id: &str,
+    stream_id: &str,
+    epoch: u32,
+    seq: &mut u32,
+    kind: &str,
+    data: Value,
+) {
+    events.push(json!({
+        "v": 1,
+        "requestId": request_id,
+        "streamId": stream_id,
+        "epoch": epoch,
+        "seq": *seq,
+        "type": kind,
+        "data": data,
+    }));
+    *seq = seq.saturating_add(1);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_agent_terminal(
+    events: &mut Vec<Value>,
+    request_id: &str,
+    stream_id: &str,
+    epoch: u32,
+    seq: &mut u32,
+    state: &str,
+    code: Option<ErrorCode>,
+    partial: bool,
+) {
+    let mut data = json!({"state":state,"partial":partial});
+    if let Some(code) = code {
+        data["code"] = json!(code);
+    }
+    push_agent_event(events, request_id, stream_id, epoch, seq, "terminal", data);
+}
+
+fn bounded_text(text: &str, max: usize) -> String {
+    let mut out = text.chars().take(max).collect::<String>();
+    if text.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+fn page_payload(page_index: u32, text: &str) -> Value {
+    json!({
+        "pageIndex": page_index,
+        "blocks": [{"blockId": format!("p{page_index}_b0"), "text": bounded_text(text, 8 * 1024)}]
+    })
+}
+
+fn parse_tool_args<T: serde::de::DeserializeOwned>(
+    call: &pdfx_assistant::ToolCall,
+) -> Result<T, ErrorCode> {
+    if call.id.is_empty() || call.id.len() > 256 || call.name.is_empty() || call.name.len() > 128 {
+        return Err(ErrorCode::ToolInvalid);
+    }
+    pdfx_assistant::reject_duplicate_json_keys(call.arguments.as_bytes())
+        .map_err(ErrorCode::from)?;
+    serde_json::from_str(&call.arguments).map_err(|_| ErrorCode::ToolInvalid)
+}
+
+fn authorized_page(session: &AgentSession, page: u32) -> Result<(), ErrorCode> {
+    if page >= session.page_count || !session.allowed_pages.contains(&page) {
+        return Err(ErrorCode::ToolDenied);
+    }
+    Ok(())
+}
+
+fn read_page(host: &Supervisor, session: &AgentSession, page: u32) -> Result<Value, ErrorCode> {
+    authorized_page(session, page)?;
+    let text = host.text_page(session.epoch, &session.doc_handle, page)?;
+    Ok(page_payload(page, &text.text))
+}
+
+fn disclosure(
+    call: &pdfx_assistant::ToolCall,
+    pages: Vec<u32>,
+    regions: Vec<[f64; 4]>,
+) -> AgentToolDisclosure {
+    AgentToolDisclosure {
+        call_id: call.id.clone(),
+        tool_name: call.name.clone(),
+        page_indices: pages,
+        regions,
+    }
+}
+
+fn all_session_pages(session: &AgentSession) -> Vec<u32> {
+    (0..session.page_count).collect()
+}
+
+fn page_from_identifier(value: &str) -> Option<u32> {
+    value
+        .strip_prefix("page_")
+        .or_else(|| value.strip_prefix("page:"))
+        .and_then(|page| page.parse::<u32>().ok())
+}
+
+fn authorized_region(
+    session: &AgentSession,
+    entity_id: &str,
+    page: u32,
+    rect: [f64; 4],
+) -> Result<(), ErrorCode> {
+    let Some((authorized_page, authorized_rect)) = session.allowed_regions.get(entity_id) else {
+        return Err(ErrorCode::ToolDenied);
+    };
+    if *authorized_page != page || *authorized_rect != rect {
+        return Err(ErrorCode::ToolDenied);
+    }
+    Ok(())
+}
+
+fn plan_agent_tool(
+    session: &AgentSession,
+    call: &pdfx_assistant::ToolCall,
+) -> Result<AgentToolDisclosure, ErrorCode> {
+    if !session.auto_tools {
+        return Err(ErrorCode::ToolDenied);
+    }
+    match call.name.as_str() {
+        "get_document_outline" => {
+            let _: EmptyToolArgs = parse_tool_args(call)?;
+            Ok(disclosure(call, all_session_pages(session), Vec::new()))
+        }
+        "read_page_range" => {
+            let args: PageRangeToolArgs = parse_tool_args(call)?;
+            if args.start_page > args.end_page || args.end_page - args.start_page > 2 {
+                return Err(ErrorCode::ToolLimit);
+            }
+            let pages = (args.start_page..=args.end_page).collect::<Vec<_>>();
+            for page in &pages {
+                authorized_page(session, *page)?;
+            }
+            Ok(disclosure(call, pages, Vec::new()))
+        }
+        "read_section" => {
+            let args: ReadSectionToolArgs = parse_tool_args(call)?;
+            let page = page_from_identifier(&args.section_id).ok_or(ErrorCode::NotFound)?;
+            authorized_page(session, page)?;
+            Ok(disclosure(call, vec![page], Vec::new()))
+        }
+        "search_paper" => {
+            let args: SearchToolArgs = parse_tool_args(call)?;
+            let query = args.query.trim();
+            if query.is_empty() || query.chars().count() > 256 {
+                return Err(ErrorCode::ToolInvalid);
+            }
+            if let Some(mode) = args.mode.as_deref()
+                && !matches!(mode, "lexical" | "regex" | "symbol")
+            {
+                return Err(ErrorCode::ToolInvalid);
+            }
+            Ok(disclosure(call, all_session_pages(session), Vec::new()))
+        }
+        "get_entity" => {
+            let args: EntityToolArgs = parse_tool_args(call)?;
+            let page = page_from_identifier(&args.entity_id).ok_or(ErrorCode::NotFound)?;
+            authorized_page(session, page)?;
+            Ok(disclosure(call, vec![page], Vec::new()))
+        }
+        "render_region_image" => {
+            let args: RegionToolArgs = parse_tool_args(call)?;
+            let entity_id = args.entity_id.as_str();
+            let region = args.region.ok_or(ErrorCode::ToolDenied)?;
+            authorized_page(session, region.page)?;
+            authorized_region(session, entity_id, region.page, region.rect)?;
+            pdfx_contracts::Rect::try_from(region.rect).map_err(|_| ErrorCode::GeometryUnsafe)?;
+            Ok(disclosure(call, vec![region.page], vec![region.rect]))
+        }
+        "resolve_citation" => {
+            let args: CitationToolArgs = parse_tool_args(call)?;
+            if args.ref_ids.len() > 32 || args.ref_ids.iter().any(|id| id.len() > 128) {
+                return Err(ErrorCode::ToolLimit);
+            }
+            Ok(disclosure(call, Vec::new(), Vec::new()))
+        }
+        "get_user_annotations" => {
+            let args: AnnotationToolArgs = parse_tool_args(call)?;
+            if !matches!(args.scope.as_str(), "current_page" | "all") {
+                return Err(ErrorCode::ToolInvalid);
+            }
+            let pages = if args.scope == "current_page" {
+                authorized_page(session, session.current_page)?;
+                vec![session.current_page]
+            } else {
+                all_session_pages(session)
+            };
+            Ok(disclosure(call, pages, Vec::new()))
+        }
+        _ => Err(ErrorCode::ToolDenied),
+    }
+}
+
+fn execute_agent_tool(
+    host: &Supervisor,
+    handle: &tokio::runtime::Handle,
+    session: &AgentSession,
+    call: &pdfx_assistant::ToolCall,
+    control: &StreamControl,
+) -> Result<(pdfx_assistant::ToolResult, AgentToolDisclosure), ErrorCode> {
+    if !session.auto_tools || control.is_cancelled() {
+        return Err(if control.is_cancelled() {
+            ErrorCode::Cancelled
+        } else {
+            ErrorCode::ToolDenied
+        });
+    }
+    match call.name.as_str() {
+        "get_document_outline" => {
+            let _: EmptyToolArgs = parse_tool_args(call)?;
+            let pages = (0..session.page_count).collect::<Vec<_>>();
+            let output = json!({
+                "docId": session.doc_id,
+                "pageCount": session.page_count,
+                "pages": pages.iter().map(|page| json!({"pageIndex":page,"displayPage":page + 1})).collect::<Vec<_>>(),
+                "sections": [],
+                "entities": []
+            });
+            Ok((
+                pdfx_assistant::ToolResult {
+                    call_id: call.id.clone(),
+                    output: output.to_string(),
+                    image_png: None,
+                },
+                disclosure(call, pages, Vec::new()),
+            ))
+        }
+        "read_page_range" => {
+            let args: PageRangeToolArgs = parse_tool_args(call)?;
+            if args.start_page > args.end_page || args.end_page - args.start_page > 2 {
+                return Err(ErrorCode::ToolLimit);
+            }
+            let mut result = Vec::new();
+            let mut pages = Vec::new();
+            for page in args.start_page..=args.end_page {
+                pages.push(page);
+                result.push(read_page(host, session, page)?);
+            }
+            let output = json!({"pages":result});
+            Ok((
+                pdfx_assistant::ToolResult {
+                    call_id: call.id.clone(),
+                    output: output.to_string(),
+                    image_png: None,
+                },
+                disclosure(call, pages, Vec::new()),
+            ))
+        }
+        "read_section" => {
+            let args: ReadSectionToolArgs = parse_tool_args(call)?;
+            let page = args
+                .section_id
+                .strip_prefix("page_")
+                .or_else(|| args.section_id.strip_prefix("page:"))
+                .and_then(|value| value.parse::<u32>().ok())
+                .ok_or(ErrorCode::NotFound)?;
+            let payload = read_page(host, session, page)?;
+            let blocks = payload
+                .get("blocks")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let offset = args.offset_block.unwrap_or(0) as usize;
+            let limit = args.limit_blocks.unwrap_or(16).min(64) as usize;
+            let selected = blocks
+                .into_iter()
+                .skip(offset)
+                .take(limit)
+                .collect::<Vec<_>>();
+            let output = json!({"sectionId":args.section_id,"pageIndex":page,"blocks":selected});
+            Ok((
+                pdfx_assistant::ToolResult {
+                    call_id: call.id.clone(),
+                    output: output.to_string(),
+                    image_png: None,
+                },
+                disclosure(call, vec![page], Vec::new()),
+            ))
+        }
+        "search_paper" => {
+            let args: SearchToolArgs = parse_tool_args(call)?;
+            let query = args.query.trim();
+            if query.is_empty() || query.chars().count() > 256 {
+                return Err(ErrorCode::ToolInvalid);
+            }
+            if let Some(mode) = args.mode.as_deref()
+                && !matches!(mode, "lexical" | "regex" | "symbol")
+            {
+                return Err(ErrorCode::ToolInvalid);
+            }
+            let top_k = args.top_k.unwrap_or(5).clamp(1, 10) as usize;
+            let needle = query.to_ascii_lowercase();
+            let mut hits = Vec::new();
+            let mut pages = Vec::new();
+            for page in 0..session.page_count {
+                if !session.allowed_pages.contains(&page) {
+                    continue;
+                }
+                let Ok(text) = host.text_page(session.epoch, &session.doc_handle, page) else {
+                    continue;
+                };
+                if let Some(offset) = text.text.to_ascii_lowercase().find(&needle) {
+                    let start = offset.saturating_sub(160);
+                    let snippet = text.text.get(start..).unwrap_or(&text.text);
+                    pages.push(page);
+                    hits.push(json!({
+                        "pageIndex": page,
+                        "anchorId": format!("search_{page}_{offset}"),
+                        "blockId": format!("p{page}_b0"),
+                        "snippet": bounded_text(snippet, 320)
+                    }));
+                    if hits.len() >= top_k {
+                        break;
+                    }
+                }
+            }
+            let output = json!({"query":query,"mode":args.mode,"sectionFilter":args.section_filter,"hits":hits,"nextCursor":Value::Null});
+            Ok((
+                pdfx_assistant::ToolResult {
+                    call_id: call.id.clone(),
+                    output: output.to_string(),
+                    image_png: None,
+                },
+                disclosure(call, pages, Vec::new()),
+            ))
+        }
+        "get_entity" => {
+            let args: EntityToolArgs = parse_tool_args(call)?;
+            let page = page_from_identifier(&args.entity_id).ok_or(ErrorCode::NotFound)?;
+            let payload = read_page(host, session, page)?;
+            let output = json!({"entityId":args.entity_id,"pageIndex":page,"content":payload});
+            Ok((
+                pdfx_assistant::ToolResult {
+                    call_id: call.id.clone(),
+                    output: output.to_string(),
+                    image_png: None,
+                },
+                disclosure(call, vec![page], Vec::new()),
+            ))
+        }
+        "render_region_image" => {
+            let args: RegionToolArgs = parse_tool_args(call)?;
+            let entity_id = args.entity_id.as_str();
+            let region = args.region.ok_or(ErrorCode::ToolDenied)?;
+            authorized_page(session, region.page)?;
+            authorized_region(session, entity_id, region.page, region.rect)?;
+            let bbox = pdfx_contracts::Rect::try_from(region.rect)
+                .map_err(|_| ErrorCode::GeometryUnsafe)?
+                .bounds();
+            let dpi = match args.preset.as_deref() {
+                None | Some("standard") => 216,
+                Some("high") => 288,
+                Some(_) => return Err(ErrorCode::ToolInvalid),
+            };
+            let id = AGENT_TOOL_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let key = Envelope {
+                v: 1,
+                request_id: format!("agent-tool-{id}"),
+                stream_id: format!("agent-tool-stream-{id}"),
+                epoch: session.epoch,
+                seq: 0,
+            };
+            let outcome = handle.block_on(host.execute(
+                key,
+                Action::Crop {
+                    doc_handle: session.doc_handle.clone(),
+                    input: CropInput {
+                        page_index: region.page,
+                        geometry_version: GeometryVersion::VisualNormalizedV1,
+                        bbox,
+                        dpi,
+                    },
+                },
+                Duration::from_secs(10),
+            ))?;
+            let (crop, png) = match outcome.result {
+                Ok(Output::Cropped(crop, png)) => (crop, png),
+                Ok(_) => return Err(ErrorCode::ProtocolError),
+                Err(error) => return Err(error),
+            };
+            let output = json!({
+                "pageIndex":crop.page_index,
+                "bbox":crop.bbox,
+                "entityId":args.entity_id,
+                "width":crop.width,
+                "height":crop.height,
+                "mime":"image/png",
+                "byteLength":png.len()
+            });
+            Ok((
+                pdfx_assistant::ToolResult {
+                    call_id: call.id.clone(),
+                    output: output.to_string(),
+                    image_png: Some(png),
+                },
+                disclosure(call, vec![region.page], vec![region.rect]),
+            ))
+        }
+        "resolve_citation" => {
+            let args: CitationToolArgs = parse_tool_args(call)?;
+            if args.ref_ids.len() > 32 || args.ref_ids.iter().any(|id| id.len() > 128) {
+                return Err(ErrorCode::ToolLimit);
+            }
+            let output = json!({"references":[],"mentions":if args.include_mentions.unwrap_or(true) { json!([]) } else { Value::Null },"unresolved":args.ref_ids});
+            Ok((
+                pdfx_assistant::ToolResult {
+                    call_id: call.id.clone(),
+                    output: output.to_string(),
+                    image_png: None,
+                },
+                disclosure(call, Vec::new(), Vec::new()),
+            ))
+        }
+        "get_user_annotations" => {
+            let args: AnnotationToolArgs = parse_tool_args(call)?;
+            if !matches!(args.scope.as_str(), "current_page" | "all") {
+                return Err(ErrorCode::ToolInvalid);
+            }
+            let pages = if args.scope == "current_page" {
+                vec![session.current_page]
+            } else {
+                Vec::new()
+            };
+            let output = json!({"annotations":[],"pinned":[],"tag":args.tag});
+            Ok((
+                pdfx_assistant::ToolResult {
+                    call_id: call.id.clone(),
+                    output: output.to_string(),
+                    image_png: None,
+                },
+                disclosure(call, pages, Vec::new()),
+            ))
+        }
+        _ => Err(ErrorCode::ToolDenied),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_agent_loop(
+    endpoint: &pdfx_assistant::MagpieEndpoint,
+    protocol: Protocol,
+    model: &str,
+    material: &pdfx_assistant::PromptMaterial,
+    request_id: &str,
+    stream_id: &str,
+    epoch: u32,
+    max_tool_steps: u8,
+    control: &StreamControl,
+    host: &Supervisor,
+    handle: &tokio::runtime::Handle,
+    session: &AgentSession,
+) -> Result<Vec<Value>, ErrorCode> {
+    let mut events = Vec::new();
+    let mut seq = 0;
+    let turn_id = format!("turn-{request_id}");
+    push_agent_event(
+        &mut events,
+        request_id,
+        stream_id,
+        epoch,
+        &mut seq,
+        "accepted",
+        json!({"turnId":turn_id,"sessionId":session.session_id,"maxToolSteps":max_tool_steps}),
+    );
+    let mut history = Vec::<pdfx_assistant::ConversationMessage>::new();
+    let mut executed = BTreeMap::<
+        String,
+        (
+            String,
+            String,
+            pdfx_assistant::ToolResult,
+            AgentToolDisclosure,
+        ),
+    >::new();
+    for step in 0..=max_tool_steps {
+        if control.is_cancelled() {
+            push_agent_terminal(
+                &mut events,
+                request_id,
+                stream_id,
+                epoch,
+                &mut seq,
+                "cancelled",
+                Some(ErrorCode::Cancelled),
+                !history.is_empty(),
+            );
+            return Ok(events);
+        }
+        let step_events = match pdfx_assistant::stream_protocol_with_history(
+            endpoint, protocol, model, material, &history, request_id, stream_id, epoch, control,
+        ) {
+            Ok(events) => events,
+            Err(error) => {
+                let code = ErrorCode::from(error);
+                push_agent_terminal(
+                    &mut events,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    if code == ErrorCode::Cancelled {
+                        "cancelled"
+                    } else {
+                        "failed"
+                    },
+                    Some(code),
+                    !history.is_empty(),
+                );
+                return Ok(events);
+            }
+        };
+        let mut assistant_text = String::new();
+        let mut calls = Vec::new();
+        let mut completed = false;
+        for event in step_events {
+            match event.kind {
+                pdfx_assistant::StreamEventKind::Text(text) => {
+                    assistant_text.push_str(&text);
+                    push_agent_event(
+                        &mut events,
+                        request_id,
+                        stream_id,
+                        epoch,
+                        &mut seq,
+                        "delta",
+                        json!({"text":text}),
+                    );
+                }
+                pdfx_assistant::StreamEventKind::Image(bytes) => {
+                    push_agent_event(
+                        &mut events,
+                        request_id,
+                        stream_id,
+                        epoch,
+                        &mut seq,
+                        "image",
+                        json!({"bytes":bytes}),
+                    );
+                }
+                pdfx_assistant::StreamEventKind::Tool(call) => calls.push(call),
+                pdfx_assistant::StreamEventKind::Completed => completed = true,
+                pdfx_assistant::StreamEventKind::Cancelled => {
+                    push_agent_terminal(
+                        &mut events,
+                        request_id,
+                        stream_id,
+                        epoch,
+                        &mut seq,
+                        "cancelled",
+                        Some(ErrorCode::Cancelled),
+                        !assistant_text.is_empty(),
+                    );
+                    return Ok(events);
+                }
+                pdfx_assistant::StreamEventKind::Failed(error) => {
+                    let code = ErrorCode::from(error);
+                    push_agent_terminal(
+                        &mut events,
+                        request_id,
+                        stream_id,
+                        epoch,
+                        &mut seq,
+                        "failed",
+                        Some(code),
+                        !assistant_text.is_empty(),
+                    );
+                    return Ok(events);
+                }
+            }
+        }
+        if calls.is_empty() {
+            if completed {
+                push_agent_terminal(
+                    &mut events,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    "completed",
+                    None,
+                    false,
+                );
+            } else {
+                push_agent_terminal(
+                    &mut events,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    "failed",
+                    Some(ErrorCode::StreamBroken),
+                    !assistant_text.is_empty(),
+                );
+            }
+            return Ok(events);
+        }
+        let mut unique_calls = BTreeSet::new();
+        for call in &calls {
+            if !unique_calls.insert(call.id.clone()) {
+                push_agent_terminal(
+                    &mut events,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    "failed",
+                    Some(ErrorCode::ToolInvalid),
+                    !assistant_text.is_empty(),
+                );
+                return Ok(events);
+            }
+        }
+        history.push(pdfx_assistant::ConversationMessage::Assistant {
+            text: assistant_text,
+            tool_calls: calls.clone(),
+        });
+        if step >= max_tool_steps {
+            push_agent_terminal(
+                &mut events,
+                request_id,
+                stream_id,
+                epoch,
+                &mut seq,
+                "failed",
+                Some(ErrorCode::ToolLimit),
+                true,
+            );
+            return Ok(events);
+        }
+        for call in calls {
+            if control.is_cancelled() {
+                push_agent_terminal(
+                    &mut events,
+                    request_id,
+                    stream_id,
+                    epoch,
+                    &mut seq,
+                    "cancelled",
+                    Some(ErrorCode::Cancelled),
+                    true,
+                );
+                return Ok(events);
+            }
+            let planned_disclosure = match plan_agent_tool(session, &call) {
+                Ok(disclosure) => disclosure,
+                Err(code) => {
+                    push_agent_terminal(
+                        &mut events,
+                        request_id,
+                        stream_id,
+                        epoch,
+                        &mut seq,
+                        if code == ErrorCode::Cancelled {
+                            "cancelled"
+                        } else {
+                            "failed"
+                        },
+                        Some(code),
+                        true,
+                    );
+                    return Ok(events);
+                }
+            };
+            push_agent_event(
+                &mut events,
+                request_id,
+                stream_id,
+                epoch,
+                &mut seq,
+                "tool_pending",
+                json!({"callId":call.id,"name":call.name,"arguments":call.arguments,"disclosure":planned_disclosure}),
+            );
+            let result = if let Some((name, arguments, old, old_disclosure)) =
+                executed.get(&call.id)
+            {
+                if name != &call.name || arguments != &call.arguments {
+                    push_agent_terminal(
+                        &mut events,
+                        request_id,
+                        stream_id,
+                        epoch,
+                        &mut seq,
+                        "failed",
+                        Some(ErrorCode::ToolInvalid),
+                        true,
+                    );
+                    return Ok(events);
+                }
+                (old.clone(), old_disclosure.clone())
+            } else {
+                let disclosure_or_error = execute_agent_tool(host, handle, session, &call, control);
+                let (result, _execution_disclosure) = match disclosure_or_error {
+                    Ok(result) => result,
+                    Err(code) => {
+                        push_agent_terminal(
+                            &mut events,
+                            request_id,
+                            stream_id,
+                            epoch,
+                            &mut seq,
+                            if code == ErrorCode::Cancelled {
+                                "cancelled"
+                            } else {
+                                "failed"
+                            },
+                            Some(code),
+                            true,
+                        );
+                        return Ok(events);
+                    }
+                };
+                executed.insert(
+                    call.id.clone(),
+                    (
+                        call.name.clone(),
+                        call.arguments.clone(),
+                        result.clone(),
+                        planned_disclosure.clone(),
+                    ),
+                );
+                (result, planned_disclosure.clone())
+            };
+            push_agent_event(
+                &mut events,
+                request_id,
+                stream_id,
+                epoch,
+                &mut seq,
+                "tool_result",
+                json!({"callId":call.id,"name":call.name,"output":result.0.output,"imageBytes":result.0.image_png,"disclosure":result.1}),
+            );
+            history.push(pdfx_assistant::ConversationMessage::Tool {
+                call_id: result.0.call_id,
+                output: result.0.output,
+                image_png: result.0.image_png,
+            });
+        }
+    }
+    push_agent_terminal(
+        &mut events,
+        request_id,
+        stream_id,
+        epoch,
+        &mut seq,
+        "failed",
+        Some(ErrorCode::ToolLimit),
+        true,
+    );
+    Ok(events)
+}
+
 #[tauri::command]
 async fn magpie_probe(
     window: WebviewWindow,
@@ -158,6 +1312,217 @@ async fn magpie_probe(
         source: format!("{:?}", discovered.source),
         hello,
     })
+}
+
+#[cfg(test)]
+mod agent_tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    fn session() -> AgentSession {
+        AgentSession {
+            session_id: "session-1".into(),
+            doc_handle: "doc-1".into(),
+            doc_id: "sha256:doc-1".parse().unwrap(),
+            epoch: 4,
+            page_count: 3,
+            auto_tools: true,
+            current_page: 1,
+            allowed_pages: BTreeSet::from([0, 1, 2]),
+            allowed_regions: BTreeMap::from([("figure-1".into(), (2, [0.1, 0.2, 0.8, 0.9]))]),
+        }
+    }
+
+    fn call(name: &str, arguments: &str) -> pdfx_assistant::ToolCall {
+        pdfx_assistant::ToolCall {
+            id: "call-1".into(),
+            name: name.into(),
+            arguments: arguments.into(),
+        }
+    }
+
+    fn read_request_headers(stream: &mut std::net::TcpStream) -> String {
+        let mut request = Vec::new();
+        let mut part = [0_u8; 4096];
+        loop {
+            let count = stream.read(&mut part).unwrap();
+            request.extend_from_slice(&part[..count]);
+            let Some(marker) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
+                continue;
+            };
+            let headers = String::from_utf8_lossy(&request[..marker]);
+            let content_length = headers
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("Content-Length:")
+                        .or_else(|| line.strip_prefix("content-length:"))
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                })
+                .unwrap_or(0);
+            if request.len() >= marker + 4 + content_length {
+                return String::from_utf8_lossy(&request).into_owned();
+            }
+        }
+    }
+
+    fn write_response(stream: &mut std::net::TcpStream, content_type: &str, body: &[u8]) {
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        stream.write_all(body).unwrap();
+        stream.flush().unwrap();
+    }
+
+    #[test]
+    fn tool_planner_discloses_page_ranges_and_regions_before_execution() {
+        let session = session();
+        let pages = plan_agent_tool(
+            &session,
+            &call("read_page_range", r#"{"start_page":1,"end_page":2}"#),
+        )
+        .unwrap();
+        assert_eq!(pages.page_indices, vec![1, 2]);
+        assert!(pages.regions.is_empty());
+
+        let region = plan_agent_tool(
+            &session,
+            &call(
+                "render_region_image",
+                r#"{"entity_id":"figure-1","region":{"page":2,"rect":[0.1,0.2,0.8,0.9]},"preset":"standard"}"#,
+            ),
+        )
+        .unwrap();
+        assert_eq!(region.page_indices, vec![2]);
+        assert_eq!(region.regions, vec![[0.1, 0.2, 0.8, 0.9]]);
+        assert_eq!(
+            plan_agent_tool(
+                &session,
+                &call(
+                    "render_region_image",
+                    r#"{"entity_id":"figure-1","region":{"page":2,"rect":[0.0,0.2,0.8,0.9]}}"#,
+                ),
+            ),
+            Err(ErrorCode::ToolDenied)
+        );
+    }
+
+    #[test]
+    fn tool_planner_scopes_search_to_the_current_document_and_rejects_ungranted_pages() {
+        let session = session();
+        let search =
+            plan_agent_tool(&session, &call("search_paper", r#"{"query":"needle"}"#)).unwrap();
+        assert_eq!(search.page_indices, vec![0, 1, 2]);
+
+        let mut restricted = session;
+        restricted.allowed_pages = BTreeSet::from([0]);
+        assert_eq!(
+            plan_agent_tool(
+                &restricted,
+                &call("read_page_range", r#"{"start_page":1,"end_page":1}"#),
+            ),
+            Err(ErrorCode::ToolDenied)
+        );
+    }
+
+    #[test]
+    fn tool_planner_rejects_duplicate_json_arguments() {
+        assert_eq!(
+            plan_agent_tool(
+                &session(),
+                &call(
+                    "read_page_range",
+                    r#"{"start_page":1,"start_page":2,"end_page":2}"#,
+                ),
+            ),
+            Err(ErrorCode::BadInput)
+        );
+    }
+
+    #[test]
+    fn controlled_loop_completes_a_mock_tool_turn_with_one_terminal() {
+        let first_body = b"event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call-1\",\"name\":\"get_document_outline\",\"input\":{}}}\n\nevent: content_block_stop\ndata: {\"index\":0}\n\nevent: message_stop\ndata: {}\n\n";
+        let mut parser = pdfx_assistant::SseParser::default();
+        let frames = parser.feed(first_body).unwrap();
+        assert!(matches!(
+            pdfx_assistant::decode_sse(Protocol::AnthropicMessages, &frames),
+            Ok(items) if items.iter().any(|item| matches!(item, pdfx_assistant::StreamItem::Done))
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            for round in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                assert!(read_request_headers(&mut stream).starts_with("GET /api/hello "));
+                let hello = br#"{"name":"magpie","version":"mock"}"#;
+                write_response(&mut stream, "application/json", hello);
+                let request = read_request_headers(&mut stream);
+                assert!(request.starts_with("POST /v1/messages "));
+                let body = if round == 0 {
+                    first_body.to_vec()
+                } else {
+                    b"event: content_block_delta\ndata: {\"delta\":{\"text\":\"done\"}}\n\nevent: message_stop\ndata: {}\n\n".to_vec()
+                };
+                write_response(&mut stream, "text/event-stream", &body);
+            }
+        });
+
+        let endpoint = pdfx_assistant::MagpieEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap();
+        let material = pdfx_assistant::PromptMaterial {
+            system: Some("system".into()),
+            text: "question".into(),
+            tools: agent_tool_definitions(),
+            ..Default::default()
+        };
+        let host = Supervisor::new(std::path::PathBuf::from("/bin/false"));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let events = run_agent_loop(
+            &endpoint,
+            Protocol::AnthropicMessages,
+            "mock-model",
+            &material,
+            "request-1",
+            "stream-1",
+            4,
+            2,
+            &StreamControl::new(),
+            &host,
+            runtime.handle(),
+            &session(),
+        )
+        .unwrap();
+        server.join().unwrap();
+        assert!(events.iter().any(|event| {
+            event["type"] == "tool_pending"
+                && event["data"]["disclosure"]["pageIndices"] == json!([0, 1, 2])
+        }));
+        assert!(events.iter().any(|event| {
+            event["type"] == "tool_result"
+                && event["data"]["disclosure"]["pageIndices"] == json!([0, 1, 2])
+        }));
+        assert!(
+            events
+                .iter()
+                .any(|event| { event["type"] == "delta" && event["data"]["text"] == "done" })
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["type"] == "terminal")
+                .count(),
+            1
+        );
+        assert_eq!(events.last().unwrap()["data"]["state"], "completed");
+    }
 }
 
 #[tauri::command]
@@ -616,6 +1981,7 @@ fn main() {
         magpie_save_settings,
         magpie_probe_vision,
         magpie_stream,
+        agent_stream,
         magpie_cancel_stream,
         open_document,
         render_page,
@@ -634,6 +2000,7 @@ fn main() {
         magpie_save_settings,
         magpie_probe_vision,
         magpie_stream,
+        agent_stream,
         magpie_cancel_stream,
         index_viewport,
         open_document,

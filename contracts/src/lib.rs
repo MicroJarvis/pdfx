@@ -1,10 +1,12 @@
 //! Wire contracts shared by the native host, worker-side adapters and WebView.
+pub mod agent;
 mod identity;
 pub mod magpie;
 mod region;
 mod selection;
 pub mod stream;
 
+pub use agent::{AgentContextKind, AgentContextPill, AgentToolDisclosure};
 pub use identity::DocId;
 pub use magpie::{
     MagpieHello, MagpieModel, MagpieModels, MagpieProtocol, MagpieSettings, MagpieSlot,
@@ -114,6 +116,9 @@ fn typescript_bindings() {
         MagpieHello::decl(&cfg),
         MagpieModel::decl(&cfg),
         MagpieModels::decl(&cfg),
+        AgentContextKind::decl(&cfg),
+        AgentContextPill::decl(&cfg),
+        AgentToolDisclosure::decl(&cfg),
     ] {
         source.push_str(&format!("export {decl}\n"));
     }

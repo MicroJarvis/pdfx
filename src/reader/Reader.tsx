@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { indexViewport, openDocument, renderTile, shortDigest, type Document, type Tile, type View } from "../ipc/pdf";
 import { cropRegion, selectText, type EvidencePill, type SelectionMode, type TextSelectionRequest } from "../ipc/selection";
 import { geometryVersion } from "../ipc/region";
+import { AgentSidebar } from "./AgentSidebar";
 import { layout, pageAt, pointsToCss, project, readingPoint, visible, type Bounds, type Layout } from "./layout";
 
 const errorCode = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -256,6 +257,7 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
   const [error, setError] = useState("");
   const [mode, setMode] = useState<SelectionMode>("text");
   const [pills, setPills] = useState<EvidencePill[]>([]);
+  const [agentOpen, setAgentOpen] = useState(false);
   const fail = useCallback((reason: unknown) => {
     const code = errorCode(reason);
     if (code === "PDF_LOCKED" || code === "DENIED") revoke(reason);
@@ -433,6 +435,7 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
       <button aria-pressed={manual === null} onClick={() => changeZoom(null)}>适应页宽</button>
       <button aria-pressed={mode === "text"} onClick={() => setMode("text")}>划词</button>
       <button aria-pressed={mode === "region"} onClick={() => setMode("region")}>框选</button>
+      <button aria-pressed={agentOpen} onClick={() => setAgentOpen(open => !open)}>Agent</button>
     </nav>
     <main ref={ref} className="viewport" data-view={view.viewRev} data-zoom={zoom} data-render-zoom={view.zoom} data-height={pages.height} tabIndex={0} aria-label="PDF 原版页面">
       <div className="strip" style={{ width: pages.width, height: pages.track }}>
@@ -451,6 +454,8 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
       <header><strong>Context Pills</strong><button onClick={() => setPills([])}>清空</button></header>
       {pills.map(pill => <PillPreview key={pill.id} pill={pill} remove={() => setPills(old => old.filter(item => item.id !== pill.id))} />)}
     </aside>}
+    {agentOpen && <AgentSidebar doc={doc} currentPage={current} pills={pills}
+      removePill={id => setPills(old => old.filter(pill => pill.id !== id))} onError={fail} />}
     <footer><span>只读 · {dpr}×</span><span data-index={index}>{index}</span><code title={doc.docId}>SHA-256　{shortDigest(doc.docId)}…</code></footer>
   </>;
 }

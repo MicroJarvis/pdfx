@@ -245,6 +245,7 @@ pub enum GatewayError {
     IoFailed,
     Limit,
     Denied,
+    ToolInvalid,
 }
 
 impl From<ErrorCode> for GatewayError {
@@ -263,6 +264,7 @@ impl From<ErrorCode> for GatewayError {
             ErrorCode::Cancelled => Self::Cancelled,
             ErrorCode::Limit => Self::Limit,
             ErrorCode::Denied => Self::Denied,
+            ErrorCode::ToolInvalid => Self::ToolInvalid,
             _ => Self::ProtocolError,
         }
     }
@@ -283,6 +285,7 @@ impl From<GatewayError> for ErrorCode {
             GatewayError::IoFailed => Self::IoFailed,
             GatewayError::Limit => Self::Limit,
             GatewayError::Denied => Self::Denied,
+            GatewayError::ToolInvalid => Self::ToolInvalid,
         }
     }
 }
@@ -475,7 +478,7 @@ pub fn save_gateway_settings(path: &Path, settings: &GatewaySettings) -> Result<
 /// Reject duplicate object names before serde_json can silently overwrite them.
 /// The scanner is deliberately lexical and recursively tracks objects and arrays,
 /// while decoding each object key with serde_json so escaped names compare by value.
-fn reject_duplicate_json_keys(bytes: &[u8]) -> Result<(), GatewayError> {
+pub fn reject_duplicate_json_keys(bytes: &[u8]) -> Result<(), GatewayError> {
     struct Scanner<'a> {
         bytes: &'a [u8],
         pos: usize,
@@ -610,22 +613,174 @@ struct HttpResponse {
     headers: BTreeMap<String, String>,
     body: Vec<u8>,
 }
-fn request(
+fn parse_response_head(head: &[u8]) -> Result<(u16, BTreeMap<String, String>), GatewayError> {
+    let text = std::str::from_utf8(head).map_err(|_| GatewayError::ProtocolError)?;
+    let mut lines = text.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|value| value.parse::<u16>().ok())
+        .ok_or(GatewayError::ProtocolError)?;
+    let mut headers = BTreeMap::new();
+    for line in lines {
+        let (key, value) = line.split_once(':').ok_or(GatewayError::ProtocolError)?;
+        let key = key.trim().to_ascii_lowercase();
+        if key.is_empty() || headers.contains_key(&key) {
+            return Err(GatewayError::ProtocolError);
+        }
+        headers.insert(key, value.trim().to_owned());
+    }
+    Ok((status, headers))
+}
+
+fn read_http_response_stream(
+    stream: &mut TcpStream,
+    max: usize,
+    control: &StreamControl,
+) -> Result<HttpResponse, GatewayError> {
+    let mut bytes = Vec::new();
+    let marker = loop {
+        if control.is_cancelled() {
+            return Err(GatewayError::Cancelled);
+        }
+        let mut chunk = [0_u8; 8192];
+        match stream.read(&mut chunk) {
+            Ok(0) => return Err(GatewayError::StreamBroken),
+            Ok(count) => {
+                bytes.extend_from_slice(&chunk[..count]);
+                if bytes.len() > max + 64 * 1024 {
+                    return Err(GatewayError::Limit);
+                }
+                if let Some(marker) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                    break marker;
+                }
+            }
+            Err(error) if is_stalled_read(&error) => {
+                return if control.is_cancelled() {
+                    Err(GatewayError::Cancelled)
+                } else {
+                    Err(GatewayError::Timeout)
+                };
+            }
+            Err(_) => return Err(GatewayError::StreamBroken),
+        }
+    };
+    let (status, headers) = parse_response_head(&bytes[..marker])?;
+    let mut body = bytes[marker + 4..].to_vec();
+    if let Some(length) = headers
+        .get("content-length")
+        .map(|value| {
+            value
+                .parse::<usize>()
+                .map_err(|_| GatewayError::ProtocolError)
+        })
+        .transpose()?
+    {
+        while body.len() < length {
+            if control.is_cancelled() {
+                return Err(GatewayError::Cancelled);
+            }
+            let mut chunk = [0_u8; 8192];
+            match stream.read(&mut chunk) {
+                Ok(0) => return Err(GatewayError::StreamBroken),
+                Ok(count) => {
+                    body.extend_from_slice(&chunk[..count]);
+                    if body.len() > length + 64 * 1024 {
+                        return Err(GatewayError::Limit);
+                    }
+                }
+                Err(error) if is_stalled_read(&error) => {
+                    return if control.is_cancelled() {
+                        Err(GatewayError::Cancelled)
+                    } else {
+                        Err(GatewayError::Timeout)
+                    };
+                }
+                Err(_) => return Err(GatewayError::StreamBroken),
+            }
+        }
+        body.truncate(length);
+    } else if headers
+        .get("transfer-encoding")
+        .is_some_and(|value| value.eq_ignore_ascii_case("chunked"))
+    {
+        loop {
+            if body.windows(5).any(|window| window == b"0\r\n\r\n") {
+                break;
+            }
+            let mut chunk = [0_u8; 8192];
+            match stream.read(&mut chunk) {
+                Ok(0) => return Err(GatewayError::StreamBroken),
+                Ok(count) => body.extend_from_slice(&chunk[..count]),
+                Err(error) if is_stalled_read(&error) => return Err(GatewayError::Timeout),
+                Err(_) => return Err(GatewayError::StreamBroken),
+            }
+            if body.len() > max + 64 * 1024 {
+                return Err(GatewayError::Limit);
+            }
+        }
+        body = decode_chunked(&body, max)?;
+    } else {
+        loop {
+            let mut chunk = [0_u8; 8192];
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(count) => body.extend_from_slice(&chunk[..count]),
+                Err(error) if is_stalled_read(&error) => return Err(GatewayError::Timeout),
+                Err(_) => return Err(GatewayError::StreamBroken),
+            }
+            if body.len() > max {
+                return Err(GatewayError::Limit);
+            }
+        }
+    }
+    if body.len() > max {
+        return Err(GatewayError::Limit);
+    }
+    Ok(HttpResponse {
+        status,
+        headers,
+        body,
+    })
+}
+
+fn hello_from_value(value: Value) -> Result<Hello, GatewayError> {
+    let object = value.as_object().ok_or(GatewayError::WrongService)?;
+    if object.len() < 2 || object.get("name").and_then(Value::as_str) != Some("magpie") {
+        return Err(GatewayError::WrongService);
+    }
+    let version = object
+        .get("version")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|version| {
+            !version.is_empty()
+                && version.len() <= 128
+                && version.chars().all(|c| c.is_ascii_graphic() || c == ' ')
+        })
+        .ok_or(GatewayError::WrongService)?;
+    Ok(Hello {
+        name: "magpie".into(),
+        version: version.into(),
+    })
+}
+
+fn write_http_request(
+    stream: &mut TcpStream,
     endpoint: &MagpieEndpoint,
     method: &str,
     path: &str,
     headers: &[(&str, &str)],
     body: &[u8],
-    max: usize,
-) -> Result<HttpResponse, GatewayError> {
-    let mut stream = endpoint.connect(Duration::from_secs(2))?;
+    connection: &str,
+) -> Result<(), GatewayError> {
     let host = if endpoint.host.contains(':') {
         format!("[{}]:{}", endpoint.host, endpoint.port)
     } else {
         format!("{}:{}", endpoint.host, endpoint.port)
     };
     let mut request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {USER_AGENT}\r\nConnection: close\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {USER_AGENT}\r\nConnection: {connection}\r\n"
     );
     for (name, value) in headers {
         request.push_str(&format!("{name}: {value}\r\n"));
@@ -633,26 +788,27 @@ fn request(
     request.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
     stream
         .write_all(request.as_bytes())
-        .map_err(|_| GatewayError::Offline)?;
-    stream.write_all(body).map_err(|_| GatewayError::Offline)?;
-    let mut bytes = Vec::new();
-    let mut buf = [0_u8; 8192];
-    loop {
-        match stream.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                bytes.extend_from_slice(&buf[..n]);
-                if bytes.len() > max + 64 * 1024 {
-                    return Err(GatewayError::Limit);
-                }
-            }
-            Err(e) if is_stalled_read(&e) => {
-                return Err(GatewayError::Timeout);
-            }
-            Err(_) => return Err(GatewayError::StreamBroken),
-        }
-    }
-    parse_http_response(&bytes, max)
+        .and_then(|_| stream.write_all(body))
+        .map_err(|_| GatewayError::Offline)
+}
+
+fn open_verified_connection(
+    endpoint: &MagpieEndpoint,
+    control: &StreamControl,
+) -> Result<(TcpStream, Hello), GatewayError> {
+    let mut stream = endpoint.connect(Duration::from_secs(2))?;
+    write_http_request(
+        &mut stream,
+        endpoint,
+        "GET",
+        "/api/hello",
+        &[("Accept", "application/json")],
+        &[],
+        "keep-alive",
+    )?;
+    let response = read_http_response_stream(&mut stream, MAX_HELLO, control)?;
+    let hello = hello_from_value(parse_json_response(response, MAX_HELLO)?)?;
+    Ok((stream, hello))
 }
 
 struct HttpStream {
@@ -773,30 +929,27 @@ fn open_stream(
     control: &StreamControl,
 ) -> Result<HttpStream, GatewayError> {
     // A fresh connection is always authenticated as Magpie before model data is sent.
-    probe(endpoint)?;
+    // The POST stays on this same verified TCP connection.
+    let (mut stream, _) = open_verified_connection(endpoint, control)?;
     if control.is_cancelled() {
         return Err(GatewayError::Cancelled);
     }
-    let mut stream = endpoint.connect(Duration::from_secs(2))?;
     stream
         .set_read_timeout(Some(STREAM_READ_SLICE))
         .map_err(|_| GatewayError::Offline)?;
-    let host = if endpoint.host.contains(':') {
-        format!("[{}]:{}", endpoint.host, endpoint.port)
-    } else {
-        format!("{}:{}", endpoint.host, endpoint.port)
-    };
-    let request = format!(
-        "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: text/event-stream\r\nContent-Type: application/json\r\nAuthorization: Bearer magpie-pdfx\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+    write_http_request(
+        &mut stream,
+        endpoint,
+        "POST",
         protocol.path(),
-        host,
-        USER_AGENT,
-        body.len()
-    );
-    stream
-        .write_all(request.as_bytes())
-        .and_then(|_| stream.write_all(body))
-        .map_err(|_| GatewayError::Offline)?;
+        &[
+            ("Accept", "text/event-stream"),
+            ("Content-Type", "application/json"),
+            ("Authorization", "Bearer magpie-pdfx"),
+        ],
+        body,
+        "close",
+    )?;
     let mut head = Vec::new();
     let mut initial = [0_u8; 8192];
     loop {
@@ -804,7 +957,9 @@ fn open_stream(
             return Err(GatewayError::Cancelled);
         }
         match stream.read(&mut initial) {
-            Ok(0) => return Err(GatewayError::StreamBroken),
+            Ok(0) => {
+                return Err(GatewayError::StreamBroken);
+            }
             Ok(n) => {
                 head.extend_from_slice(&initial[..n]);
                 if let Some(marker) = head.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -876,10 +1031,13 @@ fn open_stream(
                 }
                 return Err(GatewayError::Timeout);
             }
-            Err(_) => return Err(GatewayError::StreamBroken),
+            Err(_) => {
+                return Err(GatewayError::StreamBroken);
+            }
         }
     }
 }
+#[cfg(test)]
 fn parse_http_response(bytes: &[u8], max: usize) -> Result<HttpResponse, GatewayError> {
     let marker = bytes
         .windows(4)
@@ -1022,35 +1180,15 @@ fn retry_after(headers: &BTreeMap<String, String>) -> Option<u32> {
 }
 
 pub fn probe(endpoint: &MagpieEndpoint) -> Result<Hello, GatewayError> {
-    let response = request(
-        endpoint,
-        "GET",
-        "/api/hello",
-        &[("Accept", "application/json")],
-        &[],
-        MAX_HELLO,
-    )?;
-    let value = parse_json_response(response, MAX_HELLO)?;
-    let object = value.as_object().ok_or(GatewayError::WrongService)?;
-    if object.len() < 2 || object.get("name").and_then(Value::as_str) != Some("magpie") {
-        return Err(GatewayError::WrongService);
-    }
-    let version = object
-        .get("version")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|v| {
-            !v.is_empty() && v.len() <= 128 && v.chars().all(|c| c.is_ascii_graphic() || c == ' ')
-        })
-        .ok_or(GatewayError::WrongService)?;
-    Ok(Hello {
-        name: "magpie".into(),
-        version: version.into(),
-    })
+    let control = StreamControl::new();
+    let (_, hello) = open_verified_connection(endpoint, &control)?;
+    Ok(hello)
 }
 pub fn models(endpoint: &MagpieEndpoint) -> Result<ModelCatalogue, GatewayError> {
-    probe(endpoint)?;
-    let response = request(
+    let control = StreamControl::new();
+    let (mut stream, _) = open_verified_connection(endpoint, &control)?;
+    write_http_request(
+        &mut stream,
         endpoint,
         "GET",
         "/v1/models",
@@ -1059,8 +1197,9 @@ pub fn models(endpoint: &MagpieEndpoint) -> Result<ModelCatalogue, GatewayError>
             ("Authorization", "Bearer magpie-pdfx"),
         ],
         &[],
-        MAX_MODELS,
+        "keep-alive",
     )?;
+    let response = read_http_response_stream(&mut stream, MAX_MODELS, &control)?;
     let value = parse_json_response(response, MAX_MODELS)?;
     serde_json::from_value(value).map_err(|_| GatewayError::ProtocolError)
 }
@@ -1250,6 +1389,50 @@ pub fn stream_protocol(
     epoch: u32,
     control: &StreamControl,
 ) -> Result<Vec<StreamEvent>, GatewayError> {
+    stream_protocol_with_history(
+        endpoint,
+        protocol,
+        model,
+        material,
+        &[],
+        request_id,
+        stream_id,
+        epoch,
+        control,
+    )
+}
+
+/// Execute one streaming model step using the supplied conversation history.
+/// Each call is still exactly one POST. The caller decides whether a returned
+/// tool call should start another step.
+#[allow(clippy::too_many_arguments)]
+pub fn stream_protocol_with_history(
+    endpoint: &MagpieEndpoint,
+    protocol: Protocol,
+    model: &str,
+    material: &PromptMaterial,
+    history: &[ConversationMessage],
+    request_id: &str,
+    stream_id: &str,
+    epoch: u32,
+    control: &StreamControl,
+) -> Result<Vec<StreamEvent>, GatewayError> {
+    let body = build_protocol_request_with_history(protocol, model, material, history)?;
+    stream_protocol_body(
+        endpoint, protocol, &body, request_id, stream_id, epoch, control,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_protocol_body(
+    endpoint: &MagpieEndpoint,
+    protocol: Protocol,
+    body: &[u8],
+    request_id: &str,
+    stream_id: &str,
+    epoch: u32,
+    control: &StreamControl,
+) -> Result<Vec<StreamEvent>, GatewayError> {
     if request_id.is_empty()
         || stream_id.is_empty()
         || request_id.len() > 128
@@ -1257,10 +1440,9 @@ pub fn stream_protocol(
     {
         return Err(GatewayError::BadInput);
     }
-    let body = build_protocol_request(protocol, model, material)?;
     let mut events = Vec::new();
     let mut seq = 0;
-    let mut http = match open_stream(endpoint, protocol, &body, control) {
+    let mut http = match open_stream(endpoint, protocol, body, control) {
         Ok(stream) => stream,
         Err(error) => {
             let terminal = if error == GatewayError::Cancelled {
@@ -1624,11 +1806,11 @@ mod tests {
         }
     }
 
-    fn write_hello_response(mut stream: std::net::TcpStream) {
+    fn write_hello_response(stream: &mut std::net::TcpStream) {
         let body = br#"{"name":"magpie","version":"mock"}"#;
         write!(
             stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
             body.len()
         )
         .unwrap();
@@ -1679,7 +1861,14 @@ mod tests {
             let mut b = [0; 1024];
             let n = stream.read(&mut b).unwrap();
             *copy.lock().unwrap() = String::from_utf8_lossy(&b[..n]).into();
-            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 34\r\nConnection: close\r\n\r\n{\"name\":\"other\",\"version\":\"x\"}").unwrap();
+            let body = br#"{"name":"other","version":"x"}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(body).unwrap();
         });
         let endpoint = MagpieEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap();
         assert_eq!(probe(&endpoint), Err(GatewayError::WrongService));
@@ -1704,23 +1893,59 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         thread::spawn(move || {
-            let (mut hello, _) = listener.accept().unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0; 4096];
-            let n = hello.read(&mut request).unwrap();
+            let n = stream.read(&mut request).unwrap();
             assert!(String::from_utf8_lossy(&request[..n]).starts_with("GET /api/hello "));
-            hello.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 34\r\nConnection: close\r\n\r\n{\"name\":\"magpie\",\"version\":\"mock\"}").unwrap();
-            drop(hello);
-            let (mut models, _) = listener.accept().unwrap();
-            let n = models.read(&mut request).unwrap();
+            write_hello_response(&mut stream);
+            let n = stream.read(&mut request).unwrap();
             assert!(String::from_utf8_lossy(&request[..n]).starts_with("GET /v1/models "));
             let body = b"{\"data\":[{\"id\":\"group/model\",\"tool_call\":true}]}";
-            write!(models, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
-            models.write_all(body).unwrap();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n", body.len()).unwrap();
+            stream.write_all(body).unwrap();
         });
         let endpoint = MagpieEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap();
         let catalogue = models(&endpoint).unwrap();
         assert_eq!(catalogue.data[0].id, "group/model");
         assert_eq!(catalogue.data[0].tool_call, Some(true));
+    }
+
+    #[test]
+    fn models_do_not_reconnect_without_a_fresh_hello_after_verification() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let second_connection = std::sync::mpsc::channel();
+        let second_connection_server = second_connection.0;
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request_headers(&mut stream);
+            write_hello_response(&mut stream);
+            drop(stream);
+
+            listener.set_nonblocking(true).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_millis(250);
+            let mut accepted = false;
+            while std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut impostor, _)) => {
+                        accepted = true;
+                        let _ = impostor.set_read_timeout(Some(Duration::from_millis(50)));
+                        let mut request = [0_u8; 4096];
+                        let _ = impostor.read(&mut request);
+                        break;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            second_connection_server.send(accepted).unwrap();
+        });
+
+        let endpoint = MagpieEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap();
+        assert!(models(&endpoint).is_err());
+        assert!(!second_connection.1.recv().unwrap());
     }
 
     #[test]
@@ -1940,51 +2165,56 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             thread::spawn(move || {
-                for connection in 0..2 {
-                    let (mut stream, _) = listener.accept().unwrap();
-                    let mut request = Vec::new();
-                    let mut part = [0_u8; 4096];
-                    loop {
-                        let count = stream.read(&mut part).unwrap();
-                        request.extend_from_slice(&part[..count]);
-                        if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                            break;
-                        }
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut part = [0_u8; 4096];
+                loop {
+                    let count = stream.read(&mut part).unwrap();
+                    request.extend_from_slice(&part[..count]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
                     }
-                    let request_text = String::from_utf8_lossy(&request);
-                    if connection == 0 {
-                        assert!(request_text.starts_with("GET /api/hello "));
-                        let body = br#"{"name":"magpie","version":"mock"}"#;
-                        write!(
-                            stream,
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            body.len()
-                        )
-                        .unwrap();
-                        stream.write_all(body).unwrap();
-                    } else {
-                        assert!(request_text.starts_with(&format!("POST {} ", protocol.path())));
-                        let body = match protocol {
-                            Protocol::AnthropicMessages => {
-                                "event: content_block_delta\ndata: {\"delta\":{\"text\":\"你\"}}\n\nevent: message_stop\ndata: {}\n\n".as_bytes().to_vec()
-                            }
-                            Protocol::OpenAiResponses => {
-                                "event: response.output_text.delta\ndata: {\"delta\":\"你\"}\n\nevent: response.completed\ndata: {}\n\n".as_bytes().to_vec()
-                            }
-                            Protocol::OpenAiChatCompletions => {
-                                "data: {\"choices\":[{\"delta\":{\"content\":\"你\"}}]}\n\ndata: [DONE]\n\n".as_bytes().to_vec()
-                            }
-                        };
-                        write!(
-                            stream,
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            body.len()
-                        )
-                        .unwrap();
-                        for byte in body {
-                            stream.write_all(&[byte]).unwrap();
-                        }
+                }
+                let request_text = String::from_utf8_lossy(&request);
+                assert!(request_text.starts_with("GET /api/hello "));
+                let hello = br#"{"name":"magpie","version":"mock"}"#;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                    hello.len()
+                )
+                .unwrap();
+                stream.write_all(hello).unwrap();
+
+                let mut request = Vec::new();
+                loop {
+                    let count = stream.read(&mut part).unwrap();
+                    request.extend_from_slice(&part[..count]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
                     }
+                }
+                let request_text = String::from_utf8_lossy(&request);
+                assert!(request_text.starts_with(&format!("POST {} ", protocol.path())));
+                let body = match protocol {
+                    Protocol::AnthropicMessages => {
+                        "event: content_block_delta\ndata: {\"delta\":{\"text\":\"你\"}}\n\nevent: message_stop\ndata: {}\n\n".as_bytes().to_vec()
+                    }
+                    Protocol::OpenAiResponses => {
+                        "event: response.output_text.delta\ndata: {\"delta\":\"你\"}\n\nevent: response.completed\ndata: {}\n\n".as_bytes().to_vec()
+                    }
+                    Protocol::OpenAiChatCompletions => {
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"你\"}}]}\n\ndata: [DONE]\n\n".as_bytes().to_vec()
+                    }
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                for byte in body {
+                    stream.write_all(&[byte]).unwrap();
                 }
             });
             let endpoint = MagpieEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap();
@@ -2030,8 +2260,8 @@ mod tests {
         thread::spawn(move || {
             let (mut hello, _) = listener.accept().unwrap();
             read_request_headers(&mut hello);
-            write_hello_response(hello);
-            let (mut stream, _) = listener.accept().unwrap();
+            write_hello_response(&mut hello);
+            let mut stream = hello;
             read_request_headers(&mut stream);
             let first_partial =
                 serde_json::json!({"index": 0, "delta": {"partial_json": "{\"q\":"}}).to_string();
@@ -2100,8 +2330,8 @@ event: content_block_stop\ndata: {stop}\n\n\
         thread::spawn(move || {
             let (mut hello, _) = listener.accept().unwrap();
             read_request_headers(&mut hello);
-            write_hello_response(hello);
-            let (mut stream, _) = listener.accept().unwrap();
+            write_hello_response(&mut hello);
+            let mut stream = hello;
             read_request_headers(&mut stream);
             stream
                 .write_all(
@@ -2148,8 +2378,8 @@ event: content_block_stop\ndata: {stop}\n\n\
         thread::spawn(move || {
             let (mut hello, _) = listener.accept().unwrap();
             read_request_headers(&mut hello);
-            write_hello_response(hello);
-            let (mut stream, _) = listener.accept().unwrap();
+            write_hello_response(&mut hello);
+            let mut stream = hello;
             read_request_headers(&mut stream);
             stream
                 .write_all(
@@ -2209,8 +2439,8 @@ event: content_block_stop\ndata: {stop}\n\n\
         thread::spawn(move || {
             let (mut hello, _) = listener.accept().unwrap();
             read_request_headers(&mut hello);
-            write_hello_response(hello);
-            let (mut stream, _) = listener.accept().unwrap();
+            write_hello_response(&mut hello);
+            let mut stream = hello;
             read_request_headers(&mut stream);
             stream
                 .write_all(
@@ -2257,28 +2487,17 @@ event: content_block_stop\ndata: {stop}\n\n\
         let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen_server = seen.clone();
         thread::spawn(move || {
-            for request_number in 0..2 {
-                let (mut stream, _) = listener.accept().unwrap();
-                seen_server.fetch_add(1, Ordering::SeqCst);
-                let mut request = [0_u8; 4096];
-                let _ = stream.read(&mut request).unwrap();
-                if request_number == 0 {
-                    let body = br#"{"name":"magpie","version":"mock"}"#;
-                    write!(
-                        stream,
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    )
-                    .unwrap();
-                    stream.write_all(body).unwrap();
-                } else {
-                    stream
-                        .write_all(
-                            b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                        )
-                        .unwrap();
-                }
-            }
+            let (mut stream, _) = listener.accept().unwrap();
+            seen_server.fetch_add(1, Ordering::SeqCst);
+            read_request_headers(&mut stream);
+            write_hello_response(&mut stream);
+            seen_server.fetch_add(1, Ordering::SeqCst);
+            read_request_headers(&mut stream);
+            stream
+                .write_all(
+                    b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
         });
         let endpoint = MagpieEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap();
         let events = stream_protocol(
@@ -2311,6 +2530,10 @@ pub struct PromptMaterial {
     pub system: Option<String>,
     pub text: String,
     pub image_png: Option<Vec<u8>>,
+    /// Additional user-attached images. `image_png` remains for callers that
+    /// predate multi-pill turns and is folded into this list by the request
+    /// builder.
+    pub images: Vec<Vec<u8>>,
     pub tools: Vec<ToolDefinition>,
 }
 
@@ -2319,6 +2542,23 @@ pub struct ToolDefinition {
     pub name: String,
     pub description: String,
     pub parameters: Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConversationMessage {
+    User {
+        text: String,
+        images: Vec<Vec<u8>>,
+    },
+    Assistant {
+        text: String,
+        tool_calls: Vec<ToolCall>,
+    },
+    Tool {
+        call_id: String,
+        output: String,
+        image_png: Option<Vec<u8>>,
+    },
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -2456,6 +2696,205 @@ pub fn build_protocol_request(
         }
     };
     serde_json::to_vec(&bytes).map_err(|_| GatewayError::ProtocolError)
+}
+
+/// Build a request for a complete conversation. This is used by the native
+/// controlled tool loop. The legacy single-prompt builder above remains
+/// stable for callers that only need one request.
+pub fn build_protocol_request_with_history(
+    protocol: Protocol,
+    model: &str,
+    material: &PromptMaterial,
+    history: &[ConversationMessage],
+) -> Result<Vec<u8>, GatewayError> {
+    if model.is_empty() || model.len() > 512 || material.text.len() > 32 * 1024 {
+        return Err(GatewayError::Limit);
+    }
+    let mut initial_images = material.images.clone();
+    if let Some(image) = &material.image_png {
+        initial_images.insert(0, image.clone());
+    }
+    if initial_images
+        .iter()
+        .any(|image| image.len() > 5 * 1024 * 1024)
+        || initial_images.len() > 8
+    {
+        return Err(GatewayError::Limit);
+    }
+    let messages = if history.is_empty() {
+        vec![ConversationMessage::User {
+            text: material.text.clone(),
+            images: initial_images,
+        }]
+    } else {
+        history.to_vec()
+    };
+    let tools = material
+        .tools
+        .iter()
+        .map(|tool| match protocol {
+            Protocol::AnthropicMessages => json!({
+                "name": tool.name,
+                "description": tool.description,
+                "input_schema": tool.parameters
+            }),
+            Protocol::OpenAiResponses => json!({
+                "type": "function",
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.parameters
+            }),
+            Protocol::OpenAiChatCompletions => json!({
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parameters
+                }
+            }),
+        })
+        .collect::<Vec<_>>();
+    let body = match protocol {
+        Protocol::AnthropicMessages => {
+            let wire = messages
+                .iter()
+                .map(|message| match message {
+                    ConversationMessage::User { text, images } => {
+                        let mut content = vec![json!({"type":"text","text":text})];
+                        content.extend(images.iter().map(|image| {
+                            json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":base64(image)}})
+                        }));
+                        Ok(json!({"role":"user","content":content}))
+                    }
+                    ConversationMessage::Assistant { text, tool_calls } => {
+                        let mut content = Vec::new();
+                        if !text.is_empty() {
+                            content.push(json!({"type":"text","text":text}));
+                        }
+                        for call in tool_calls {
+                            let input = serde_json::from_str::<Value>(&call.arguments)
+                                .map_err(|_| GatewayError::ToolInvalid)?;
+                            content.push(json!({"type":"tool_use","id":call.id,"name":call.name,"input":input}));
+                        }
+                        Ok(json!({"role":"assistant","content":content}))
+                    }
+                    ConversationMessage::Tool {
+                        call_id,
+                        output,
+                        image_png,
+                    } => {
+                        let mut content = vec![json!({"type":"text","text":output})];
+                        if let Some(image) = image_png {
+                            content.push(json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":base64(image)}}));
+                        }
+                        Ok(json!({"role":"user","content":[{"type":"tool_result","tool_use_id":call_id,"content":content}]}))
+                    }
+                })
+                .collect::<Result<Vec<_>, GatewayError>>()?;
+            let mut body = json!({
+                "model": model,
+                "max_tokens": 4096,
+                "stream": true,
+                "messages": wire
+            });
+            if let Some(system) = &material.system {
+                body["system"] = Value::String(system.clone());
+            }
+            if !tools.is_empty() {
+                body["tools"] = Value::Array(tools);
+            }
+            body
+        }
+        Protocol::OpenAiResponses => {
+            let mut input = Vec::new();
+            for message in &messages {
+                match message {
+                    ConversationMessage::User { text, images } => {
+                        let mut content = vec![json!({"type":"input_text","text":text})];
+                        content.extend(images.iter().map(|image| {
+                            json!({"type":"input_image","image_url":format!("data:image/png;base64,{}",base64(image))})
+                        }));
+                        input.push(json!({"role":"user","content":content}));
+                    }
+                    ConversationMessage::Assistant { text, tool_calls } => {
+                        if !text.is_empty() {
+                            input.push(json!({"role":"assistant","content":[{"type":"output_text","text":text}]}));
+                        }
+                        input.extend(tool_calls.iter().map(|call| {
+                            json!({"type":"function_call","call_id":call.id,"name":call.name,"arguments":call.arguments})
+                        }));
+                    }
+                    ConversationMessage::Tool {
+                        call_id,
+                        output,
+                        image_png,
+                    } => {
+                        let value = if let Some(image) = image_png {
+                            json!([{"type":"input_text","text":output},{"type":"input_image","image_url":format!("data:image/png;base64,{}",base64(image))}])
+                        } else {
+                            Value::String(output.clone())
+                        };
+                        input.push(
+                            json!({"type":"function_call_output","call_id":call_id,"output":value}),
+                        );
+                    }
+                }
+            }
+            let mut body = json!({"model":model,"store":false,"stream":true,"input":input});
+            if let Some(system) = &material.system {
+                body["instructions"] = Value::String(system.clone());
+            }
+            if !tools.is_empty() {
+                body["tools"] = Value::Array(tools);
+            }
+            body
+        }
+        Protocol::OpenAiChatCompletions => {
+            let mut wire = Vec::new();
+            for message in &messages {
+                match message {
+                    ConversationMessage::User { text, images } => {
+                        let mut content = vec![json!({"type":"text","text":text})];
+                        content.extend(images.iter().map(|image| {
+                            json!({"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}",base64(image))}})
+                        }));
+                        wire.push(json!({"role":"user","content":content}));
+                    }
+                    ConversationMessage::Assistant { text, tool_calls } => {
+                        let mut message = json!({"role":"assistant","content":if text.is_empty() { Value::Null } else { Value::String(text.clone()) }});
+                        if !tool_calls.is_empty() {
+                            message["tool_calls"] = Value::Array(tool_calls.iter().map(|call| {
+                                json!({"id":call.id,"type":"function","function":{"name":call.name,"arguments":call.arguments}})
+                            }).collect());
+                        }
+                        wire.push(message);
+                    }
+                    ConversationMessage::Tool {
+                        call_id,
+                        output,
+                        image_png,
+                    } => {
+                        wire.push(json!({"role":"tool","tool_call_id":call_id,"content":output}));
+                        if let Some(image) = image_png {
+                            wire.push(json!({"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}",base64(image))}}]}));
+                        }
+                    }
+                }
+            }
+            let mut body = json!({"model":model,"stream":true,"messages":wire});
+            if let Some(system) = &material.system {
+                body["messages"]
+                    .as_array_mut()
+                    .expect("messages array")
+                    .insert(0, json!({"role":"system","content":system}));
+            }
+            if !tools.is_empty() {
+                body["tools"] = Value::Array(tools);
+            }
+            body
+        }
+    };
+    serde_json::to_vec(&body).map_err(|_| GatewayError::ProtocolError)
 }
 
 fn emit_tool_once(

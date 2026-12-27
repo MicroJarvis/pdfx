@@ -15,6 +15,7 @@ serde_json.workspace = true
 serde.workspace = true
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

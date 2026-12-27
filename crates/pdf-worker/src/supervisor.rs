@@ -263,6 +263,18 @@ impl Supervisor {
         self.session.lock().unwrap().epoch
     }
 
+    /// Return a cloned, access-checked snapshot descriptor for the live
+    /// document. The PDF bytes and PDFium handle remain private to the worker.
+    pub fn current_document(&self, epoch: u32, handle: &str) -> Result<Document, ErrorCode> {
+        let session = self.session.lock().unwrap();
+        session.authorize(epoch, handle)?;
+        session
+            .snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.data.clone())
+            .ok_or(ErrorCode::StaleHandle)
+    }
+
     pub fn cancel(&self, key: &Envelope) -> bool {
         self.session
             .lock()

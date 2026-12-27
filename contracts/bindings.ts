@@ -22,3 +22,6 @@ export type MagpieSettings = { primary: MagpieSlot, translation: MagpieSlot, };
 export type MagpieHello = { name: string, version: string, };
 export type MagpieModel = { id: string, name?: string, display_name?: string, modalities?: unknown, };
 export type MagpieModels = { data: Array<MagpieModel>, };
+export type AgentContextKind = "text" | "image";
+export type AgentContextPill = { id: string, label: string, kind: AgentContextKind, docId: DocId, pageIndex?: number, geometryVersion?: GeometryVersion, bbox?: [number, number, number, number], text?: string, imagePng?: Array<number>, };
+export type AgentToolDisclosure = { callId: string, toolName: string, pageIndices: Array<number>, regions: Array<[number, number, number, number]>, };
