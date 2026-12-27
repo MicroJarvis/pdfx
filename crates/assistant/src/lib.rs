@@ -29,6 +29,13 @@ const MAX_SSE_EVENT: usize = 128 * 1024;
 const USER_AGENT: &str = "PDFX/0.1.0";
 const STREAM_READ_SLICE: Duration = Duration::from_millis(100);
 
+fn is_stalled_read(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MagpieEndpoint {
     origin: String,
@@ -639,7 +646,7 @@ fn request(
                     return Err(GatewayError::Limit);
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+            Err(e) if is_stalled_read(&e) => {
                 return Err(GatewayError::Timeout);
             }
             Err(_) => return Err(GatewayError::StreamBroken),
@@ -655,6 +662,7 @@ struct HttpStream {
     consumed: usize,
     chunked: bool,
     finished: bool,
+    eof: bool,
 }
 
 impl HttpStream {
@@ -694,6 +702,9 @@ impl HttpStream {
                     }
                 }
                 self.read_more(control)?;
+                if self.eof {
+                    return Err(GatewayError::StreamBroken);
+                }
             }
         }
         if let Some(length) = self.content_length {
@@ -719,8 +730,11 @@ impl HttpStream {
         if self.buffer.is_empty() {
             self.read_more(control)?;
             if self.buffer.is_empty() {
-                self.finished = true;
-                return Ok(None);
+                if self.eof {
+                    self.finished = true;
+                    return Ok(None);
+                }
+                return Err(GatewayError::StreamBroken);
             }
         }
         Ok(Some(mem::take(&mut self.buffer)))
@@ -732,12 +746,15 @@ impl HttpStream {
         }
         let mut bytes = [0_u8; 8192];
         match self.stream.read(&mut bytes) {
-            Ok(0) => Ok(()),
+            Ok(0) => {
+                self.eof = true;
+                Ok(())
+            }
             Ok(count) => {
                 self.buffer.extend_from_slice(&bytes[..count]);
                 Ok(())
             }
-            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            Err(error) if is_stalled_read(&error) => {
                 if control.is_cancelled() {
                     Err(GatewayError::Cancelled)
                 } else {
@@ -846,13 +863,14 @@ fn open_stream(
                             .get("transfer-encoding")
                             .is_some_and(|value| value.eq_ignore_ascii_case("chunked")),
                         finished: false,
+                        eof: false,
                     });
                 }
                 if head.len() > MAX_SSE_EVENT {
                     return Err(GatewayError::Limit);
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            Err(error) if is_stalled_read(&error) => {
                 if control.is_cancelled() {
                     return Err(GatewayError::Cancelled);
                 }
@@ -1594,6 +1612,29 @@ mod tests {
     use super::*;
     use std::{net::TcpListener, thread};
 
+    fn read_request_headers(stream: &mut std::net::TcpStream) {
+        let mut request = Vec::new();
+        let mut part = [0_u8; 4096];
+        loop {
+            let count = stream.read(&mut part).unwrap();
+            request.extend_from_slice(&part[..count]);
+            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                return;
+            }
+        }
+    }
+
+    fn write_hello_response(mut stream: std::net::TcpStream) {
+        let body = br#"{"name":"magpie","version":"mock"}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        stream.write_all(body).unwrap();
+    }
+
     #[test]
     fn literal_loopback_and_custom_ports() {
         for input in [
@@ -1983,6 +2024,233 @@ mod tests {
     }
 
     #[test]
+    fn loopback_anthropic_partial_json_fragments_emit_complete_tool_once() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let (mut hello, _) = listener.accept().unwrap();
+            read_request_headers(&mut hello);
+            write_hello_response(hello);
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request_headers(&mut stream);
+            let first_partial =
+                serde_json::json!({"index": 0, "delta": {"partial_json": "{\"q\":\""}}).to_string();
+            let second_partial =
+                serde_json::json!({"index": 0, "delta": {"partial_json": "你\"}"}}).to_string();
+            let body = format!(
+                "event: content_block_start\ndata: {{\"index\":0,\"content_block\":{{\"type\":\"tool_use\",\"id\":\"call-1\",\"name\":\"search\",\"input\":{{}}}}}}\n\n\
+event: content_block_delta\ndata: {first_partial}\n\n\
+event: content_block_delta\ndata: {second_partial}\n\n\
+event: message_stop\n\ndata: {{}}\n\n"
+            );
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            let bytes = body.as_bytes();
+            let split = bytes
+                .windows("你".len())
+                .position(|window| window == "你".as_bytes())
+                .unwrap();
+            for segment in [&bytes[..split + 1], &bytes[split + 1..]] {
+                for part in segment.chunks(7) {
+                    stream.write_all(part).unwrap();
+                    thread::sleep(Duration::from_millis(2));
+                }
+            }
+        });
+        let endpoint = MagpieEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap();
+        let events = stream_protocol(
+            &endpoint,
+            Protocol::AnthropicMessages,
+            "m",
+            &PromptMaterial::default(),
+            "req",
+            "stream",
+            1,
+            &StreamControl::new(),
+        )
+        .unwrap();
+        let tools = events
+            .iter()
+            .filter_map(|event| match &event.kind {
+                StreamEventKind::Tool(call) => Some(call),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].id, "call-1");
+        assert_eq!(tools[0].name, "search");
+        assert_eq!(tools[0].arguments, r#"{"q":"你"}"#);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    &event.kind,
+                    StreamEventKind::Completed
+                        | StreamEventKind::Cancelled
+                        | StreamEventKind::Failed(_)
+                ))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn loopback_stalled_read_maps_would_block_to_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let (mut hello, _) = listener.accept().unwrap();
+            read_request_headers(&mut hello);
+            write_hello_response(hello);
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request_headers(&mut stream);
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            thread::sleep(Duration::from_millis(250));
+        });
+        let endpoint = MagpieEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap();
+        let events = stream_protocol(
+            &endpoint,
+            Protocol::OpenAiResponses,
+            "m",
+            &PromptMaterial::default(),
+            "req",
+            "stream",
+            1,
+            &StreamControl::new(),
+        )
+        .unwrap();
+        assert!(events.iter().any(|event| {
+            matches!(&event.kind, StreamEventKind::Failed(GatewayError::Timeout))
+        }));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    &event.kind,
+                    StreamEventKind::Completed
+                        | StreamEventKind::Cancelled
+                        | StreamEventKind::Failed(_)
+                ))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn loopback_stalled_read_cancel_is_single_cancelled_terminal() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let headers_sent = std::sync::mpsc::channel();
+        let headers_sent_server = headers_sent.0;
+        thread::spawn(move || {
+            let (mut hello, _) = listener.accept().unwrap();
+            read_request_headers(&mut hello);
+            write_hello_response(hello);
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request_headers(&mut stream);
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            headers_sent_server.send(()).unwrap();
+            thread::sleep(Duration::from_millis(250));
+        });
+        let endpoint = MagpieEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap();
+        let control = StreamControl::new();
+        let control_for_stream = control.clone();
+        let stream_thread = thread::spawn(move || {
+            stream_protocol(
+                &endpoint,
+                Protocol::OpenAiResponses,
+                "m",
+                &PromptMaterial::default(),
+                "req",
+                "stream",
+                1,
+                &control_for_stream,
+            )
+            .unwrap()
+        });
+        headers_sent.1.recv().unwrap();
+        control.cancel();
+        let events = stream_thread.join().unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|event| { matches!(&event.kind, StreamEventKind::Cancelled) })
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    &event.kind,
+                    StreamEventKind::Completed
+                        | StreamEventKind::Cancelled
+                        | StreamEventKind::Failed(_)
+                ))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn loopback_chunked_eof_is_stream_broken_once() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let (mut hello, _) = listener.accept().unwrap();
+            read_request_headers(&mut hello);
+            write_hello_response(hello);
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request_headers(&mut stream);
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\ndata\r\n",
+                )
+                .unwrap();
+        });
+        let endpoint = MagpieEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap();
+        let events = stream_protocol(
+            &endpoint,
+            Protocol::OpenAiResponses,
+            "m",
+            &PromptMaterial::default(),
+            "req",
+            "stream",
+            1,
+            &StreamControl::new(),
+        )
+        .unwrap();
+        assert!(events.iter().any(|event| {
+            matches!(
+                &event.kind,
+                StreamEventKind::Failed(GatewayError::StreamBroken)
+            )
+        }));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    &event.kind,
+                    StreamEventKind::Completed
+                        | StreamEventKind::Cancelled
+                        | StreamEventKind::Failed(_)
+                ))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn stream_http_errors_map_without_retry() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -2190,14 +2458,33 @@ pub fn build_protocol_request(
     serde_json::to_vec(&bytes).map_err(|_| GatewayError::ProtocolError)
 }
 
+fn emit_tool_once(
+    result: &mut Vec<StreamItem>,
+    tool_buffers: &BTreeMap<String, ToolCall>,
+    emitted: &mut BTreeSet<String>,
+    key: &str,
+) {
+    if emitted.insert(key.to_owned())
+        && let Some(call) = tool_buffers.get(key)
+    {
+        result.push(StreamItem::Tool(call.clone()));
+    }
+}
+
 pub fn decode_sse(
     protocol: Protocol,
     events: &[SseEvent],
 ) -> Result<Vec<StreamItem>, GatewayError> {
     let mut result = Vec::new();
     let mut tool_buffers: BTreeMap<String, ToolCall> = BTreeMap::new();
+    let mut partial_started = BTreeSet::new();
+    let mut emitted_tools = BTreeSet::new();
+
     for event in events {
         if event.data == "[DONE]" {
+            for key in tool_buffers.keys().cloned().collect::<Vec<_>>() {
+                emit_tool_once(&mut result, &tool_buffers, &mut emitted_tools, &key);
+            }
             result.push(StreamItem::Done);
             continue;
         }
@@ -2220,49 +2507,66 @@ pub fn decode_sse(
                             .and_then(Value::as_u64)
                             .unwrap_or(0)
                             .to_string();
-                        tool_buffers
+                        let call = tool_buffers
                             .entry(index.clone())
                             .or_insert_with(|| ToolCall {
                                 id: index.clone(),
                                 name: String::new(),
                                 arguments: String::new(),
-                            })
-                            .arguments
-                            .push_str(part);
+                            });
+                        if partial_started.insert(index) {
+                            call.arguments = part.to_owned();
+                        } else {
+                            call.arguments.push_str(part);
+                        }
                     }
                 }
                 "content_block_start" => {
                     if let Some(block) = value.pointer("/content_block")
                         && block.get("type").and_then(Value::as_str) == Some("tool_use")
                     {
-                        let id = block
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_owned();
                         let index = value
                             .get("index")
                             .and_then(Value::as_u64)
                             .unwrap_or(0)
                             .to_string();
-                        tool_buffers.insert(
-                            index,
-                            ToolCall {
-                                id,
-                                name: block
-                                    .get("name")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_owned(),
-                                arguments: block
-                                    .get("input")
-                                    .map(Value::to_string)
-                                    .unwrap_or_default(),
-                            },
-                        );
+                        let call = tool_buffers.entry(index).or_insert_with(|| ToolCall {
+                            id: String::new(),
+                            name: String::new(),
+                            arguments: String::new(),
+                        });
+                        if let Some(id) = block.get("id").and_then(Value::as_str) {
+                            call.id = id.to_owned();
+                        }
+                        if let Some(name) = block.get("name").and_then(Value::as_str) {
+                            call.name = name.to_owned();
+                        }
+                        if !partial_started.contains(
+                            &value
+                                .get("index")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0)
+                                .to_string(),
+                        ) {
+                            call.arguments =
+                                block.get("input").map(Value::to_string).unwrap_or_default();
+                        }
                     }
                 }
-                "message_stop" => result.push(StreamItem::Done),
+                "content_block_stop" => {
+                    let index = value
+                        .get("index")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        .to_string();
+                    emit_tool_once(&mut result, &tool_buffers, &mut emitted_tools, &index);
+                }
+                "message_stop" => {
+                    for key in tool_buffers.keys().cloned().collect::<Vec<_>>() {
+                        emit_tool_once(&mut result, &tool_buffers, &mut emitted_tools, &key);
+                    }
+                    result.push(StreamItem::Done);
+                }
                 _ => {}
             },
             Protocol::OpenAiResponses => match event.event.as_deref().unwrap_or("") {
@@ -2307,8 +2611,14 @@ pub fn decode_sse(
                     {
                         call.arguments = arguments.to_owned();
                     }
+                    emit_tool_once(&mut result, &tool_buffers, &mut emitted_tools, key);
                 }
-                "response.completed" => result.push(StreamItem::Done),
+                "response.completed" => {
+                    for key in tool_buffers.keys().cloned().collect::<Vec<_>>() {
+                        emit_tool_once(&mut result, &tool_buffers, &mut emitted_tools, &key);
+                    }
+                    result.push(StreamItem::Done);
+                }
                 "response.failed" | "response.incomplete" | "error" => {
                     return Err(GatewayError::ProtocolError);
                 }
@@ -2346,7 +2656,12 @@ pub fn decode_sse(
                 let finish = value
                     .pointer("/choices/0/finish_reason")
                     .and_then(Value::as_str);
-                if matches!(finish, Some("stop" | "tool_calls")) {
+                if finish == Some("tool_calls") {
+                    for key in tool_buffers.keys().cloned().collect::<Vec<_>>() {
+                        emit_tool_once(&mut result, &tool_buffers, &mut emitted_tools, &key);
+                    }
+                    result.push(StreamItem::Done);
+                } else if finish == Some("stop") {
                     result.push(StreamItem::Done);
                 } else if matches!(finish, Some("length" | "content_filter")) {
                     return Err(GatewayError::ProtocolError);
@@ -2354,7 +2669,6 @@ pub fn decode_sse(
             }
         }
     }
-    result.extend(tool_buffers.into_values().map(StreamItem::Tool));
     Ok(result)
 }
 
