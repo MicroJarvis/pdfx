@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { activitySummary, contextPillInputs, formatPageRanges, loadAgentMessages, parseAgentEvents, saveAgentMessages, type AgentStoredMessage } from "../src/ipc/agent";
-import { ActivityLog, AgentSidebar, toggleAgentView } from "../src/reader/AgentSidebar";
+import { ActivityLog, AgentSidebar, isToolCapabilityUnconfirmed, resetToolCapabilityOnSelectionChange, toggleAgentView, toolCapabilityNotice } from "../src/reader/AgentSidebar";
 import type { Document } from "../src/ipc/pdf";
 import type { EvidencePill } from "../src/ipc/selection";
 
@@ -91,6 +91,21 @@ it("opens in the conversation view without exposing model configuration controls
   expect(markup).not.toContain("<select");
   expect(toggleAgentView("conversation")).toBe("settings");
   expect(toggleAgentView("settings")).toBe("conversation");
+});
+
+describe("Agent tool capability state", () => {
+  it("treats an absent or unknown capability as unconfirmed", () => {
+    expect(isToolCapabilityUnconfirmed(undefined)).toBe(true);
+    expect(isToolCapabilityUnconfirmed("unknown")).toBe(true);
+    expect(isToolCapabilityUnconfirmed("supported")).toBe(false);
+    expect(isToolCapabilityUnconfirmed("unsupported")).toBe(false);
+    expect(toolCapabilityNotice(undefined, true)).toContain("工具能力尚未确认");
+    expect(toolCapabilityNotice("unknown", true)).toContain("工具能力尚未确认");
+  });
+
+  it.each(["slot", "model", "protocol"] as const)("clears the previous supported state after %s changes", change => {
+    expect(resetToolCapabilityOnSelectionChange("supported", change)).toBeUndefined();
+  });
 });
 
 it("keeps user image pills local until vision is supported", () => {

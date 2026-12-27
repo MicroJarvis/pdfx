@@ -69,6 +69,26 @@ export function toggleAgentView(view: AgentView): AgentView {
   return view === "conversation" ? "settings" : "conversation";
 }
 
+export function isToolCapabilityUnconfirmed(capability: Capability | undefined): boolean {
+  return capability === undefined || capability === "unknown";
+}
+
+type ToolCapabilitySelectionChange = "slot" | "model" | "protocol";
+
+export function resetToolCapabilityOnSelectionChange(
+  _previous: Capability | undefined,
+  _change: ToolCapabilitySelectionChange,
+): undefined {
+  return undefined;
+}
+
+export function toolCapabilityNotice(capability: Capability | undefined, autoTools: boolean): string {
+  if (!autoTools) return "当前已关闭文档读取，仅使用文档卡片与已附材料。";
+  if (capability === "unsupported") return "当前模型未启用文档工具，回答仅使用已披露上下文。";
+  if (isToolCapabilityUnconfirmed(capability)) return "当前模型的工具能力尚未确认，可在配置中重新检测。";
+  return "";
+}
+
 const emptySettings: MagpieSettings = {
   primary: { modelId: null, protocol: null },
   translation: { modelId: null, protocol: null },
@@ -305,6 +325,7 @@ export function AgentSidebar({
     const nextModel = settings[next].modelId ?? models[0]?.id ?? "";
     setModelId(nextModel);
     setProtocol(settings[next].protocol ?? "anthropic-messages");
+    setToolCapability(resetToolCapabilityOnSelectionChange(toolCapability, "slot"));
     const nextModelInfo = models.find(model => model.id === nextModel);
     setVisionCapability(nextModelInfo ? visualCapability(nextModelInfo) : "unknown");
   }
@@ -497,18 +518,13 @@ export function AgentSidebar({
   const selectedModel = models.find(model => model.id === modelId);
   const modelSummary = selectedModel ? modelLabel(selectedModel) : modelId || "未配置模型";
   const permissionSummary = autoTools ? "仅当前文档" : "工具读取关闭";
-  const configurationNotice = !settingsReady || magpieAvailable === false || !modelId || !autoTools || toolCapability === "unknown" || toolCapability === "unsupported";
+  const toolCapabilityUnconfirmed = isToolCapabilityUnconfirmed(toolCapability);
+  const configurationNotice = !settingsReady || magpieAvailable === false || !modelId || !autoTools || toolCapabilityUnconfirmed || toolCapability === "unsupported";
   const noticeText = !settingsReady || magpieAvailable === false
     ? "请在配置中检测 Magpie 并选择模型。"
     : !modelId
       ? "尚未选择模型，无法发送问题。"
-      : !autoTools
-        ? "当前已关闭文档读取，仅使用文档卡片与已附材料。"
-        : toolCapability === "unsupported"
-          ? "当前模型未启用文档工具，回答仅使用已披露上下文。"
-          : toolCapability === "unknown"
-            ? "当前模型的工具能力尚未确认，可在配置中重新检测。"
-            : "";
+      : toolCapabilityNotice(toolCapability, autoTools);
   const capabilityText = (capability: Capability) => capability === "supported" ? "已支持" : capability === "unsupported" ? "不支持" : "未知";
 
   const settingsView = <div className="agent-settings-panel">
@@ -524,6 +540,7 @@ export function AgentSidebar({
         <select value={modelId} onChange={event => {
           const value = event.target.value;
           setModelId(value);
+          setToolCapability(resetToolCapabilityOnSelectionChange(toolCapability, "model"));
           setVisionForModel(value);
           persistSlot({ modelId: value || null });
         }} disabled={busy || !settingsReady}>
@@ -535,6 +552,7 @@ export function AgentSidebar({
         <select value={protocol} onChange={event => {
           const value = event.target.value as Protocol;
           setProtocol(value);
+          setToolCapability(resetToolCapabilityOnSelectionChange(toolCapability, "protocol"));
           setVisionForModel(modelId);
           persistSlot({ protocol: value });
         }} disabled={busy || !settingsReady}>
