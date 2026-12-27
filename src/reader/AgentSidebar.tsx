@@ -1,4 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { cloneElement, createElement, isValidElement, useEffect, useMemo, useRef, useState } from "react";
+import type { AnchorHTMLAttributes, ReactNode } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
+import rehypeSanitize from "rehype-sanitize";
+import remarkGfm from "remark-gfm";
 import {
   cancelAgent,
   contextPillInputs,
@@ -27,6 +31,7 @@ import { groundingTextParts, listBacklinks, type GroundedCitation } from "../ipc
 
 interface AgentSidebarProps {
   doc: Document;
+  documentTitle: string;
   currentPage: number;
   pills: EvidencePill[];
   removePill: (id: string) => void;
@@ -68,29 +73,98 @@ function ImageMessage({ bytes }: { bytes: number[] }) {
 }
 
 export function MessageText({ message, onCitation }: { message: AgentStoredMessage; onCitation: AgentSidebarProps["onCitation"] }) {
-  if (message.role !== "assistant" || !message.citations?.length) {
+  if (message.role !== "assistant") {
     return <p>{message.text}</p>;
   }
-  return <p>{groundingTextParts(message.text, message.citations).map((part, index) => {
-    if (part.kind === "text") return <span key={`${message.id}-text-${index}`}>{part.text}</span>;
-    const className = `grounding-citation ${part.citation.state}`;
-    if (part.citation.state !== "valid") {
-      return <span key={`${message.id}-citation-${index}`} className={className} title={part.citation.reason ?? part.label}>
-        [{part.label}]
-      </span>;
+  const citations = message.citations ?? [];
+  let citationSourceIndex = 0;
+  const source = citations.length
+    ? groundingTextParts(message.text, citations).map(part => part.kind === "text"
+      ? part.text
+      : `\uE000PDFXCITE${citationSourceIndex++}\uE001`).join("")
+    : message.text;
+  const marker = /\uE000PDFXCITE(\d+)\uE001/g;
+  const renderChildren = (children: ReactNode): ReactNode => {
+    if (Array.isArray(children)) {
+      const rendered = children.map(child => renderChildren(child));
+      return rendered.length === 1 ? rendered[0] : rendered;
     }
-    return <button
-      key={`${message.id}-citation-${index}`}
-      type="button"
-      className={className}
-      title={part.citation.reason ?? part.label}
-      onClick={() => onCitation(part.citation, message.id)}
-    >[{part.label}]</button>;
-  })}</p>;
+    if (typeof children === "string") {
+      const nodes: ReactNode[] = [];
+      let cursor = 0;
+      for (const match of children.matchAll(marker)) {
+        if (match.index === undefined) continue;
+        if (match.index > cursor) nodes.push(children.slice(cursor, match.index));
+        const index = Number(match[1]);
+        const citation = citations[index];
+        if (citation) {
+          const className = `grounding-citation ${citation.state}`;
+          const label = citation.state === "valid" ? `引用 ${citation.evidenceId}` : `未核实 ${citation.evidenceId}`;
+          nodes.push(citation.state === "valid"
+            ? <button key={`citation-${index}`} type="button" className={className}
+                title={citation.reason ?? label} onClick={() => onCitation(citation, message.id)}>[{label}]</button>
+            : <span key={`citation-${index}`} className={className} title={citation.reason ?? label}>[{label}]</span>);
+        } else {
+          nodes.push(match[0]);
+        }
+        cursor = match.index + match[0].length;
+      }
+      if (cursor < children.length) nodes.push(children.slice(cursor));
+      return nodes.length ? nodes : children;
+    }
+    if (isValidElement(children)) {
+      if (children.type === "code" || children.type === "pre") return children;
+      const props = children.props as { children?: ReactNode };
+      if (props.children === undefined) return children;
+      return cloneElement(children, {}, renderChildren(props.children));
+    }
+    return children;
+  };
+  type MarkdownTag = "p" | "li" | "blockquote" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "strong" | "em" | "del" | "td" | "th";
+  const withCitations = (Tag: MarkdownTag) => (props: { children?: ReactNode; [key: string]: unknown }) => {
+    const { children, node: _node, ...rest } = props;
+    return createElement(Tag, rest, renderChildren(children));
+  };
+  const components = {
+    p: withCitations("p"),
+    li: withCitations("li"),
+    blockquote: withCitations("blockquote"),
+    h1: withCitations("h1"),
+    h2: withCitations("h2"),
+    h3: withCitations("h3"),
+    h4: withCitations("h4"),
+    h5: withCitations("h5"),
+    h6: withCitations("h6"),
+    strong: withCitations("strong"),
+    em: withCitations("em"),
+    del: withCitations("del"),
+    td: withCitations("td"),
+    th: withCitations("th"),
+    img: () => null,
+    a: ({ href, children, node: _node, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & { node?: unknown }) => {
+      const safe = safeMarkdownUrl(href ?? "", "href");
+      return safe ? <a {...props} href={safe} rel="noreferrer" target="_blank">{children}</a> : <>{children}</>;
+    },
+  } as unknown as Components;
+  return <div className="agent-markdown">
+    <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]} skipHtml
+      urlTransform={safeMarkdownUrl} components={components}>{source}</ReactMarkdown>
+  </div>;
+}
+
+function safeMarkdownUrl(value: string, key: string) {
+  try {
+    const url = new URL(value, "https://pdfx.invalid");
+    if (key === "src") return url.protocol === "https:" ? value : "";
+    return ["http:", "https:", "mailto:"].includes(url.protocol) || value.startsWith("#") ? value : "";
+  } catch {
+    return "";
+  }
 }
 
 export function AgentSidebar({
   doc,
+  documentTitle,
   currentPage,
   pills,
   removePill,
@@ -112,7 +186,9 @@ export function AgentSidebar({
   const [visionCapability, setVisionCapability] = useState<Capability>("unknown");
   const [autoTools, setAutoTools] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [contextStatus, setContextStatus] = useState<"ready" | "building" | "unavailable">("ready");
   const streamId = useRef<string | undefined>(undefined);
+  const pendingRender = useRef<{ answerId: string; text: string; citations?: GroundedCitation[]; timer?: number } | undefined>(undefined);
   const sessionId = useMemo(() => `session-${doc.docId}`, [doc.docId]);
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -122,6 +198,10 @@ export function AgentSidebar({
     setStatus("未检测");
     setSettingsReady(false);
   }, [doc.docId]);
+
+  useEffect(() => () => {
+    if (pendingRender.current?.timer !== undefined) window.clearTimeout(pendingRender.current.timer);
+  }, []);
 
   useEffect(() => {
     saveAgentMessages(doc.docId, messages);
@@ -205,6 +285,32 @@ export function AgentSidebar({
     setMessages(old => old.map(message => message.id === id ? update(message) : message));
   }
 
+  function flushPendingRender() {
+    const pending = pendingRender.current;
+    if (!pending) return;
+    if (pending.timer !== undefined) window.clearTimeout(pending.timer);
+    pendingRender.current = undefined;
+    updateMessage(pending.answerId, message => ({
+      ...message,
+      text: message.text + pending.text,
+      ...(pending.citations ? { citations: pending.citations } : {}),
+    }));
+  }
+
+  function scheduleRender(answerId: string, text = "", citations?: GroundedCitation[]) {
+    const pending = pendingRender.current;
+    if (pending && pending.answerId === answerId) {
+      pending.text += text;
+      if (citations) pending.citations = citations;
+    } else {
+      pendingRender.current = citations ? { answerId, text, citations } : { answerId, text };
+    }
+    const current = pendingRender.current;
+    if (current && current.timer === undefined) {
+      current.timer = window.setTimeout(() => flushPendingRender(), 70);
+    }
+  }
+
   async function probeVision() {
     if (!modelId) return;
     setStatus("合成 PNG 探测中…");
@@ -222,9 +328,13 @@ export function AgentSidebar({
   function consumeEvent(answerId: string, event: AgentEvent) {
     if (event.type === "accepted") {
       setVisionCapability(event.data.visionCapability);
-      setStatus(event.data.toolCapability === "supported" ? "生成中 · 工具已启用" : "生成中 · 工具已关闭");
+      const nextContextStatus = event.data.documentContext?.indexStatus ?? "ready";
+      setContextStatus(nextContextStatus === "building" ? "building" : nextContextStatus === "unavailable" ? "unavailable" : "ready");
+      setStatus(nextContextStatus === "building"
+        ? "正在建立文档上下文…"
+        : event.data.toolCapability === "supported" && autoTools ? "生成中 · 工具已启用" : "生成中 · 仅使用已披露上下文");
     } else if (event.type === "delta") {
-      updateMessage(answerId, message => ({ ...message, text: message.text + event.data.text }));
+      scheduleRender(answerId, event.data.text);
     } else if (event.type === "tool_pending") {
       setMessages(old => [...old, {
         id: messageId(),
@@ -245,8 +355,9 @@ export function AgentSidebar({
         ...(event.data.imageBytes ? { imageBytes: event.data.imageBytes } : {}),
       }]);
     } else if (event.type === "grounding") {
-      updateMessage(answerId, message => ({ ...message, citations: event.data.citations }));
+      scheduleRender(answerId, "", event.data.citations);
     } else if (event.type === "terminal") {
+      flushPendingRender();
       setStatus(event.data.state === "completed" ? "已完成" : errorText(event.data.code ?? event.data.state));
       if (event.data.state === "failed" && event.data.code) {
         updateMessage(answerId, message => ({ ...message, text: `${message.text}\n\n[${event.data.code}]` }));
@@ -302,7 +413,7 @@ export function AgentSidebar({
 
   return <div className="agent-sidebar" aria-label="Agent 侧栏">
     <header className="agent-header">
-      <div><strong>Agent</strong><small>{status}</small></div>
+      <div><strong>Agent</strong><small>{documentTitle} · {status}</small></div>
       <button type="button" onClick={onClose}>收起</button>
       <button onClick={() => void refresh()} disabled={busy}>检测</button>
     </header>
@@ -336,7 +447,12 @@ export function AgentSidebar({
           <option value="open-ai-chat-completions">OpenAI Chat</option>
         </select>
       </label>
-      <label className="agent-toggle"><input type="checkbox" checked={autoTools} onChange={event => setAutoTools(event.target.checked)} disabled={busy} />允许本轮自动只读取证</label>
+      <label className="agent-toggle"><input type="checkbox" checked={autoTools} onChange={event => setAutoTools(event.target.checked)} disabled={busy} />允许 Agent 读取当前文档（仅限当前文档）</label>
+      <small className={`agent-permission-note ${contextStatus}`}>
+        {autoTools
+          ? `已授权「${documentTitle}」的只读工具`
+          : "已关闭工具读取，仅依据文档卡片与用户已附材料"}
+      </small>
       <div className="agent-vision">
         <span>视觉能力 · {visionCapability === "supported" ? "已支持" : visionCapability === "unsupported" ? "不支持" : "未知"}</span>
         {visionCapability === "unknown" && pills.some(pill => Boolean(pill.image)) && <button type="button" onClick={() => void probeVision()} disabled={busy}>仅探测合成 PNG</button>}

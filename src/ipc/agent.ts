@@ -6,7 +6,7 @@ import { cancelMagpieStream, type Capability, type Protocol } from "./magpie";
 import type { GroundedCitation } from "./grounding";
 
 export type AgentEvent =
-  | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "accepted"; data: { turnId: string; sessionId: string; maxToolSteps: number; toolCapability: "supported" | "unsupported" | "unknown"; visionCapability: "supported" | "unsupported" | "unknown" } }
+  | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "accepted"; data: { turnId: string; sessionId: string; maxToolSteps: number; toolCapability: "supported" | "unsupported" | "unknown"; visionCapability: "supported" | "unsupported" | "unknown"; documentContext?: AgentDocumentContext } }
   | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "delta"; data: { text: string } }
   | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "image"; data: { bytes: number[] } }
   | { v: 1; requestId: string; streamId: string; epoch: number; seq: number; type: "tool_pending"; data: { callId: string; name: string; arguments: string; disclosure: AgentToolDisclosure } }
@@ -30,6 +30,19 @@ export interface AgentStreamInput {
   streamId: string;
   epoch: number;
   messageId: string;
+}
+
+export interface AgentDocumentContext {
+  title: string;
+  docIdFingerprint: string;
+  pageCount: number;
+  currentPageIndex: number;
+  currentPageNumber: number;
+  indexStatus: "ready" | "building" | "unavailable";
+  homeSummary: string;
+  currentSummary: string;
+  structure: string[];
+  evidenceIds: string[];
 }
 
 export interface AgentStoredMessage {
@@ -60,6 +73,17 @@ function isDisclosure(value: unknown): value is AgentToolDisclosure {
     (item.evidenceIds === undefined || (Array.isArray(item.evidenceIds) && item.evidenceIds.every(id => isIdentifier(id))));
 }
 
+function isDocumentContext(value: unknown): value is AgentDocumentContext {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  return typeof item.title === "string" && typeof item.docIdFingerprint === "string" &&
+    Number.isInteger(item.pageCount) && Number.isInteger(item.currentPageIndex) && Number.isInteger(item.currentPageNumber) &&
+    ["ready", "building", "unavailable"].includes(item.indexStatus as string) &&
+    typeof item.homeSummary === "string" && typeof item.currentSummary === "string" &&
+    Array.isArray(item.structure) && item.structure.every(value => typeof value === "string") &&
+    Array.isArray(item.evidenceIds) && item.evidenceIds.every(id => isIdentifier(id));
+}
+
 function parseDisclosure(value: unknown): AgentToolDisclosure {
   protocol(isDisclosure(value));
   const item = value as AgentToolDisclosure;
@@ -75,7 +99,8 @@ function parseEvent(value: unknown): AgentEvent {
     case "accepted": {
       const data = item.data as Record<string, unknown>;
       protocol(data && isIdentifier(data.turnId) && isIdentifier(data.sessionId) && Number.isInteger(data.maxToolSteps) && ["supported", "unsupported", "unknown"].includes(data.toolCapability as string) && ["supported", "unsupported", "unknown"].includes(data.visionCapability as string));
-      return { ...base, type: "accepted", data: { turnId: data.turnId as string, sessionId: data.sessionId as string, maxToolSteps: data.maxToolSteps as number, toolCapability: data.toolCapability as "supported" | "unsupported" | "unknown", visionCapability: data.visionCapability as "supported" | "unsupported" | "unknown" } };
+      if (data.documentContext !== undefined) protocol(isDocumentContext(data.documentContext));
+      return { ...base, type: "accepted", data: { turnId: data.turnId as string, sessionId: data.sessionId as string, maxToolSteps: data.maxToolSteps as number, toolCapability: data.toolCapability as "supported" | "unsupported" | "unknown", visionCapability: data.visionCapability as "supported" | "unsupported" | "unknown", ...(data.documentContext ? { documentContext: data.documentContext as AgentDocumentContext } : {}) } };
     }
     case "delta": {
       const data = item.data as Record<string, unknown>;

@@ -224,6 +224,9 @@ aside {
 .agent-header small { color: #50655f; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-controls { display: grid; gap: 7px; padding: 10px 12px; border-bottom: 1px solid #e7ece9; }
 .agent-controls label { display: grid; gap: 3px; color: #50655f; font-size: 12px; }
+.agent-permission-note { color: #50655f; font-size: 11px; }
+.agent-permission-note.building { color: #916b16; }
+.agent-permission-note.unavailable { color: #913921; }
 .agent-controls select, .agent-compose textarea { font: inherit; color: #203832; border: 1px solid #cbd9d2; border-radius: 6px; background: white; padding: 7px; }
 .agent-toggle { display: flex !important; grid-template-columns: none !important; align-items: center; gap: 7px !important; }
 .agent-toggle input { accent-color: #155949; }
@@ -236,6 +239,25 @@ aside {
 .agent-message.tool { background: #f5f7f5; border-style: dashed; }
 .agent-message-label { font-size: 11px; color: #50655f; font-weight: 600; }
 .agent-message p { white-space: pre-wrap; color: #203832; margin: 4px 0 0; font-size: 13px; }
+.agent-markdown { color: #203832; margin-top: 4px; font-size: 13px; overflow-wrap: anywhere; }
+.agent-markdown p { white-space: normal; margin: 6px 0 10px; color: inherit; }
+.agent-markdown p:first-child { margin-top: 0; }
+.agent-markdown p:last-child { margin-bottom: 0; }
+.agent-markdown h1, .agent-markdown h2, .agent-markdown h3,
+.agent-markdown h4, .agent-markdown h5, .agent-markdown h6 { margin: 10px 0 5px; color: #155949; line-height: 1.25; }
+.agent-markdown h1 { font-size: 1.25em; }
+.agent-markdown h2 { font-size: 1.15em; }
+.agent-markdown h3, .agent-markdown h4, .agent-markdown h5, .agent-markdown h6 { font-size: 1em; }
+.agent-markdown ul, .agent-markdown ol { margin: 5px 0 10px; padding-left: 22px; }
+.agent-markdown li { margin: 3px 0; }
+.agent-markdown blockquote { margin: 7px 0; padding: 3px 10px; border-left: 3px solid #a8cdb9; color: #50655f; background: #f5fbf6; }
+.agent-markdown code { padding: 1px 4px; border-radius: 4px; background: #eef2ef; font: .92em ui-monospace, SFMono-Regular, Menlo, monospace; }
+.agent-markdown pre { margin: 8px 0; padding: 9px 10px; overflow: auto; border-radius: 6px; background: #203832; color: #f4faf6; }
+.agent-markdown pre code { padding: 0; background: transparent; color: inherit; }
+.agent-markdown table { width: 100%; margin: 8px 0; border-collapse: collapse; font-size: .92em; }
+.agent-markdown th, .agent-markdown td { padding: 4px 6px; border: 1px solid #cbd9d2; text-align: left; vertical-align: top; }
+.agent-markdown th { background: #e7f1eb; }
+.agent-markdown a { color: #155949; text-decoration: underline; }
 .grounding-citation { padding: 1px 4px; margin: 0 2px; border-radius: 4px; font-size: 11px; font-weight: 600; vertical-align: baseline; }
 .grounding-citation.valid { color: #155949; background: #d9f0e3; border: 1px solid #91c9a9; }
 .grounding-citation.unverified, .grounding-citation.ambiguous, .grounding-citation.missing, .grounding-citation.stale { color: #6d6d6d; background: #ececec; border: 1px dashed #9d9d9d; }

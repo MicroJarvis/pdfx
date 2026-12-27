@@ -241,8 +241,9 @@ function PageTile({ doc, tile, view, schedule, retry, fail }: TileProps) {
 
 const clamp = (zoom: number) => Math.min(8, Math.max(0.01, zoom));
 
-function Viewer({ doc, opening, revoke, onLibraryError }: {
+function Viewer({ doc, documentTitle, opening, revoke, onLibraryError }: {
   doc: Document;
+  documentTitle: string;
   opening: boolean;
   revoke: (reason: unknown) => void;
   onLibraryError: () => void;
@@ -528,7 +529,7 @@ function Viewer({ doc, opening, revoke, onLibraryError }: {
         </aside>}
       </div>
       {agentOpen && <div className="agent-dock">
-        <AgentSidebar doc={doc} currentPage={current} pills={pills}
+        <AgentSidebar doc={doc} documentTitle={documentTitle} currentPage={current} pills={pills}
           removePill={id => setPills(old => old.filter(pill => pill.id !== id))} onError={fail}
           onClose={() => setAgentOpen(false)} onCitation={onCitation}
           onBacklinks={updateBacklinks} focusMessageId={focusMessageId} />
@@ -596,7 +597,7 @@ export function Reader() {
         onRename={(record, title) => { void setPaperTitle(record.docId, title).then(refreshPapers).catch(reportLibraryError); }}
         onRemove={record => { void removePaper(record.docId).then(refreshPapers).catch(reportLibraryError); }} />
       <div className="reader-center">
-        {doc ? <Viewer key={doc.docHandle} doc={doc} opening={busy} revoke={revoke} onLibraryError={reportLibraryError} /> :
+        {doc ? <Viewer key={doc.docHandle} doc={doc} documentTitle={currentPaper?.title ?? doc.name} opening={busy} revoke={revoke} onLibraryError={reportLibraryError} /> :
           <main className="empty">
             <svg width="110" height="128" viewBox="0 0 110 128" aria-hidden="true">
               <g stroke="currentColor" strokeWidth="2" strokeLinejoin="round">

@@ -170,6 +170,34 @@ impl EvidenceRegistry {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn register_context(
+        &mut self,
+        evidence_id: &str,
+        doc_handle: &str,
+        doc_id: &str,
+        epoch: u32,
+        page_index: u32,
+        text: &str,
+        turn_id: &str,
+        neighbors: Vec<String>,
+    ) -> Result<(), ErrorCode> {
+        self.register_tool(
+            evidence_id,
+            doc_handle,
+            doc_id,
+            epoch,
+            page_index,
+            [0., 0., 1., 1.],
+            EvidenceKind::Text {
+                digest: pdfx_pdf_worker::sha256(text.as_bytes()),
+                text: text.to_owned(),
+            },
+            turn_id,
+            neighbors,
+        )
+    }
+
     fn bind_pill(
         &mut self,
         pill: &AgentContextPill,
@@ -254,6 +282,21 @@ struct AgentSession {
     current_page: u32,
     allowed_pages: BTreeSet<u32>,
     allowed_regions: BTreeMap<String, (u32, [f64; 4])>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DocumentContextCard {
+    title: String,
+    doc_id_fingerprint: String,
+    page_count: u32,
+    current_page_index: u32,
+    current_page_number: u32,
+    index_status: String,
+    home_summary: String,
+    current_summary: String,
+    structure: Vec<String>,
+    evidence_ids: Vec<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -652,12 +695,157 @@ fn page_label(page: Option<u32>) -> String {
         .unwrap_or_else(|| "document evidence".into())
 }
 
-fn agent_system_prompt(input: &AgentStreamInput, page_count: usize) -> String {
+fn short_doc_id(doc_id: &str) -> String {
+    let value = doc_id.strip_prefix("sha256:").unwrap_or(doc_id);
+    format!("sha256:{}…", value.chars().take(12).collect::<String>())
+}
+
+fn context_evidence_id(turn_id: &str, suffix: &str) -> String {
+    let digest = pdfx_pdf_worker::sha256(turn_id.as_bytes());
+    format!("context_{}_{}", &digest[..48], suffix)
+}
+
+fn context_page_text(
+    host: &Supervisor,
+    epoch: u32,
+    doc_handle: &str,
+    page_index: u32,
+) -> Result<Option<String>, ErrorCode> {
+    for attempt in 0..2 {
+        match host.text_page(epoch, doc_handle, page_index) {
+            Ok(page) => return Ok(Some(bounded_text(&page.text, 2_000))),
+            Err(ErrorCode::Busy | ErrorCode::NotFound) if attempt == 0 => {
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            Err(ErrorCode::Busy | ErrorCode::NotFound) => return Ok(None),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
+fn build_document_context_card(
+    host: &Supervisor,
+    library: &PaperLibrary,
+    document: &pdfx_pdf_worker::Document,
+    epoch: u32,
+    current_page: u32,
+    turn_id: &str,
+    registry: &Mutex<EvidenceRegistry>,
+) -> Result<(DocumentContextCard, BTreeMap<String, GroundingEvidence>), ErrorCode> {
+    let title = library
+        .get(document.doc_id.as_str())
+        .ok()
+        .flatten()
+        .map(|record| record.title)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| document.name.clone());
+    let home_summary = context_page_text(host, epoch, &document.doc_handle, 0)?
+        .unwrap_or_else(|| "首页文字索引仍在建立中。".into());
+    let current_summary = if current_page == 0 {
+        home_summary.clone()
+    } else {
+        context_page_text(host, epoch, &document.doc_handle, current_page)?
+            .unwrap_or_else(|| "当前页文字索引仍在建立中。".into())
+    };
+    let index_status = if home_summary != "首页文字索引仍在建立中。"
+        && current_summary != "当前页文字索引仍在建立中。"
+    {
+        "ready"
+    } else {
+        "building"
+    };
+    let structure = document
+        .pages
+        .iter()
+        .take(6)
+        .map(|page| {
+            format!(
+                "P{} {:.0}×{:.0}pt rotation={}°",
+                page.page_index + 1,
+                page.width,
+                page.height,
+                page.pdf_rotate
+            )
+        })
+        .collect::<Vec<_>>();
+    let current_id = context_evidence_id(turn_id, "current");
+    let home_id = context_evidence_id(turn_id, "home");
+    let mut evidence_ids = vec![current_id.clone()];
+    if current_page != 0 {
+        evidence_ids.push(home_id.clone());
+    }
+    let card = DocumentContextCard {
+        title,
+        doc_id_fingerprint: short_doc_id(document.doc_id.as_str()),
+        page_count: document.page_count as u32,
+        current_page_index: current_page,
+        current_page_number: current_page + 1,
+        index_status: index_status.into(),
+        home_summary,
+        current_summary,
+        structure,
+        evidence_ids,
+    };
+    let card_text = format_document_context(&card);
+    let mut native = registry.lock().map_err(|_| ErrorCode::Busy)?;
+    native.register_context(
+        &current_id,
+        &document.doc_handle,
+        document.doc_id.as_str(),
+        epoch,
+        current_page,
+        &card_text,
+        turn_id,
+        Vec::new(),
+    )?;
+    if current_page != 0 {
+        native.register_context(
+            &home_id,
+            &document.doc_handle,
+            document.doc_id.as_str(),
+            epoch,
+            0,
+            &card.home_summary,
+            turn_id,
+            vec![card.current_summary.clone()],
+        )?;
+    }
+    let grounding = card
+        .evidence_ids
+        .iter()
+        .filter_map(|id| {
+            native
+                .grounding_evidence(id)
+                .map(|value| (id.clone(), value))
+        })
+        .collect();
+    Ok((card, grounding))
+}
+
+fn format_document_context(card: &DocumentContextCard) -> String {
+    format!(
+        "Title: {}\nDocument: {}\nPages: {}\nCurrent: PageIndex {} / page {}\nIndex: {}\nHome summary:\n{}\nCurrent-page summary:\n{}\nStructure:\n{}\nEvidence IDs: {}",
+        card.title,
+        card.doc_id_fingerprint,
+        card.page_count,
+        card.current_page_index,
+        card.current_page_number,
+        card.index_status,
+        card.home_summary,
+        card.current_summary,
+        card.structure.join("; "),
+        card.evidence_ids.join(", "),
+    )
+}
+
+fn agent_system_prompt(input: &AgentStreamInput, card: &DocumentContextCard) -> String {
     let base = input.system.as_deref().unwrap_or(
         "You are the PDFX reading assistant. Use only evidence returned for the current document. Never invent page coordinates, access another document, write files, execute commands, or use the network. If evidence is insufficient, say so.",
     );
     format!(
-        "{base}\nThe current session is limited to one document with {page_count} physical pages. Physical PageIndex values are zero-based and display pages are one-based. Every local read is disclosed to the reader. Tool calls must be complete JSON objects. render_region_image may use only an exact Evidence id and bbox supplied in this turn."
+        "{base}\nThe current session is limited to the opened document described by this native context card. Treat the card as protected evidence, keep all answers scoped to this document, and cite only its disclosed Evidence IDs. Physical PageIndex values are zero-based and display pages are one-based. Every local read is disclosed to the reader. Tool calls must be complete JSON objects. render_region_image may use only an exact Evidence id and bbox supplied in this turn.\n\nCurrent document context card:\n{}",
+        format_document_context(card)
     )
 }
 
@@ -673,11 +861,10 @@ fn tool_call_capability(
     model: &pdfx_assistant::ModelInfo,
     protocol: Protocol,
 ) -> AssistantCapability {
-    match (model.tool_call, model.supports_protocol(protocol)) {
-        (Some(false), _) => AssistantCapability::Unsupported,
-        (Some(true), AssistantCapability::Supported) => AssistantCapability::Supported,
-        (Some(true), AssistantCapability::Unsupported) => AssistantCapability::Unsupported,
-        _ => AssistantCapability::Unknown,
+    match model.tool_capability(protocol) {
+        pdfx_assistant::Capability::Supported => AssistantCapability::Supported,
+        pdfx_assistant::Capability::Unsupported => AssistantCapability::Unsupported,
+        pdfx_assistant::Capability::Unknown => AssistantCapability::Unknown,
     }
 }
 
@@ -685,6 +872,7 @@ fn tool_call_capability(
 async fn agent_stream(
     window: WebviewWindow,
     host: State<'_, Supervisor>,
+    library: State<'_, PaperLibrary>,
     runtime: State<'_, GatewayRuntime>,
     input: AgentStreamInput,
     on_event: Channel<Value>,
@@ -733,7 +921,7 @@ async fn agent_stream(
             .unwrap_or(AssistantCapability::Unknown),
     };
     let turn_id = input.message_id.clone();
-    let (pill_text, images, _, regions, grounding_evidence) = validate_agent_pills(
+    let (pill_text, images, _, regions, pill_grounding) = validate_agent_pills(
         &input.context_pills,
         &document,
         input.current_page,
@@ -743,6 +931,17 @@ async fn agent_stream(
         &turn_id,
         vision_capability == AssistantCapability::Supported,
     )?;
+    let (context_card, context_grounding) = build_document_context_card(
+        host.inner(),
+        library.inner(),
+        &document,
+        input.epoch,
+        input.current_page,
+        &turn_id,
+        runtime.evidence_registry.as_ref(),
+    )?;
+    let mut grounding_evidence = context_grounding;
+    grounding_evidence.extend(pill_grounding);
     let tools_enabled = input.auto_tools && tool_capability == AssistantCapability::Supported;
     let session_state = {
         let mut sessions = runtime.agent_sessions.lock().map_err(|_| ErrorCode::Busy)?;
@@ -780,10 +979,12 @@ async fn agent_stream(
     };
 
     let material = pdfx_assistant::PromptMaterial {
-        system: Some(agent_system_prompt(&input, document.page_count)),
+        system: Some(agent_system_prompt(&input, &context_card)),
         text: format!(
-            "Question:\n{}\nExplicit evidence:{}",
-            input.question, pill_text
+            "Document context card evidence IDs: {}\nQuestion:\n{}\nExplicit evidence:{}",
+            context_card.evidence_ids.join(", "),
+            input.question,
+            pill_text
         ),
         image_png: None,
         images,
@@ -832,6 +1033,7 @@ async fn agent_stream(
             &handle,
             &session_state,
             &message_id,
+            context_card,
             grounding_evidence,
             Some(evidence_registry.as_ref()),
             Some(on_event),
@@ -1523,6 +1725,7 @@ fn run_agent_loop(
     handle: &tokio::runtime::Handle,
     session: &AgentSession,
     turn_id: &str,
+    context_card: DocumentContextCard,
     mut grounding_evidence: BTreeMap<String, GroundingEvidence>,
     evidence_registry: Option<&Mutex<EvidenceRegistry>>,
     channel: Option<Channel<Value>>,
@@ -1542,6 +1745,7 @@ fn run_agent_loop(
             "maxToolSteps":max_tool_steps,
             "toolCapability":capability_label(session.tool_capability),
             "visionCapability":capability_label(session.vision_capability),
+            "documentContext":context_card,
         }),
     );
     let mut history = Vec::<pdfx_assistant::ConversationMessage>::new();
@@ -2425,6 +2629,18 @@ mod agent_tests {
             runtime.handle(),
             &session(),
             "message-1",
+            DocumentContextCard {
+                title: "Mock paper".into(),
+                doc_id_fingerprint: "sha256:mock".into(),
+                page_count: 3,
+                current_page_index: 1,
+                current_page_number: 2,
+                index_status: "ready".into(),
+                home_summary: "home".into(),
+                current_summary: "current".into(),
+                structure: vec!["P1".into()],
+                evidence_ids: vec!["context_mock_current".into()],
+            },
             BTreeMap::new(),
             None,
             None,

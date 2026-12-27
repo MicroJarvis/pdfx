@@ -360,6 +360,34 @@ impl ModelInfo {
             Capability::Unsupported
         }
     }
+
+    /// Magpie may omit `native_endpoints` while still declaring the generic
+    /// OpenAI-compatible tool parameters in `/v1/models`. Treat that metadata
+    /// as sufficient for the controlled tool loop, while keeping genuinely
+    /// incomplete metadata unknown.
+    pub fn tool_capability(&self, protocol: Protocol) -> Capability {
+        if self.tool_call == Some(false) {
+            return Capability::Unsupported;
+        }
+        let supported_parameters = self
+            .extra
+            .get("supported_parameters")
+            .map(Value::to_string)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if self.tool_call == Some(true)
+            && supported_parameters.contains("tools")
+            && supported_parameters.contains("tool_choice")
+            && self.native_endpoints.is_none()
+        {
+            return Capability::Supported;
+        }
+        match (self.tool_call, self.supports_protocol(protocol)) {
+            (Some(true), Capability::Supported) => Capability::Supported,
+            (Some(true), Capability::Unsupported) => Capability::Unsupported,
+            _ => Capability::Unknown,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -2097,6 +2125,11 @@ mod tests {
                 id: None,
             },
             SseEvent {
+                event: Some("response.output_item.added".into()),
+                data: r#"{"item":{"type":"function_call","id":"item-1","call_id":"c2","name":"search"}}"#.into(),
+                id: None,
+            },
+            SseEvent {
                 event: Some("response.function_call_arguments.delta".into()),
                 data: r#"{"item_id":"i1","call_id":"c2","name":"search","delta":"{\"x\":"}"#.into(),
                 id: None,
@@ -2409,6 +2442,43 @@ mod tests {
         assert_eq!(text_only.visual_capability(), Capability::Unsupported);
         assert_eq!(image.visual_capability(), Capability::Supported);
         assert_eq!(synthetic_probe_png()[0], 137);
+    }
+
+    #[test]
+    fn tool_capability_uses_declared_parameters_when_native_routes_are_omitted() {
+        let model = ModelInfo {
+            id: "group/gpt-6.1-terra".into(),
+            tool_call: Some(true),
+            extra: serde_json::Map::from_iter([(
+                "supported_parameters".into(),
+                serde_json::json!(["tools", "tool_choice"]),
+            )]),
+            ..ModelInfo {
+                id: "model".into(),
+                name: None,
+                display_name: None,
+                tool_call: None,
+                modalities: None,
+                context_window: None,
+                native_endpoints: None,
+                extra: serde_json::Map::new(),
+            }
+        };
+        assert_eq!(
+            model.tool_capability(Protocol::OpenAiResponses),
+            Capability::Supported
+        );
+        let incomplete = ModelInfo {
+            extra: serde_json::Map::from_iter([(
+                "supported_parameters".into(),
+                serde_json::json!(["tools"]),
+            )]),
+            ..model
+        };
+        assert_eq!(
+            incomplete.tool_capability(Protocol::OpenAiResponses),
+            Capability::Unknown
+        );
     }
 
     #[test]
@@ -3370,6 +3440,39 @@ pub fn decode_sse(
                 _ => {}
             },
             Protocol::OpenAiResponses => match event.event.as_deref().unwrap_or("") {
+                "response.output_item.added" => {
+                    let item = value
+                        .get("item")
+                        .or_else(|| value.get("output_item"))
+                        .filter(|item| {
+                            item.get("type").and_then(Value::as_str) == Some("function_call")
+                        });
+                    if let Some(item) = item {
+                        let key = item
+                            .get("id")
+                            .or_else(|| item.get("call_id"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool")
+                            .to_owned();
+                        let entry = tool_buffers.entry(key).or_insert_with(|| ToolCall {
+                            id: item
+                                .get("call_id")
+                                .or_else(|| item.get("id"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                            name: item
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                            arguments: String::new(),
+                        });
+                        if let Some(arguments) = item.get("arguments").and_then(Value::as_str) {
+                            entry.arguments = arguments.to_owned();
+                        }
+                    }
+                }
                 "response.output_text.delta" => {
                     if let Some(text) = value.get("delta").and_then(Value::as_str) {
                         result.push(StreamItem::Text(text.into()));

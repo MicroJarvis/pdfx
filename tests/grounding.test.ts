@@ -114,4 +114,33 @@ describe("M1 grounding golden samples", () => {
     expect(markup).toContain(cropId);
     expect(markup).toContain("figure-1");
   });
+
+  it("renders assistant Markdown while dropping raw HTML and unsafe URLs", () => {
+    const markup = renderToStaticMarkup(createElement(MessageText, {
+      message: {
+        id: "markdown-answer",
+        role: "assistant",
+        text: "# Heading\n\n**bold**\n\n- one\n- two\n\n<script>alert(1)</script> [bad](javascript:alert(1)) ![image](data:image/png;base64,AAAA)",
+        createdAt: 1,
+      },
+      onCitation: () => {},
+    }));
+    expect(markup).toContain("<h1>Heading</h1>");
+    expect(markup).toContain("<strong>bold</strong>");
+    expect(markup).toContain("<li>one</li>");
+    expect(markup).not.toContain("<script");
+    expect(markup).not.toContain("javascript:");
+    expect(markup).not.toContain("data:image");
+  });
+
+  it("keeps citation markers inside inline code inert while rendering adjacent citations", () => {
+    const text = "`[[cite:p4_b7]]` [[cite:p4_b7]]";
+    const parsed = parseGroundingCitations(text, new Map([[evidence.evidenceId, evidence]]), evidence.docId, evidence.epoch);
+    const markup = renderToStaticMarkup(createElement(MessageText, {
+      message: { id: "markdown-citation", role: "assistant", text, createdAt: 1, citations: parsed.citations },
+      onCitation: () => {},
+    }));
+    expect((markup.match(/<button/g) ?? []).length).toBe(1);
+    expect(markup).toContain("<code>[[cite:p4_b7]]</code>");
+  });
 });
