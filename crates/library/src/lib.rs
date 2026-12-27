@@ -402,6 +402,27 @@ fn parse_hex_string(input: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+fn line_text(page: &PageText, range: &std::ops::Range<u32>) -> String {
+    let offsets = page
+        .source
+        .iter()
+        .enumerate()
+        .filter_map(|(offset, glyph)| range.contains(glyph.as_ref()?).then_some(offset))
+        .collect::<Vec<_>>();
+    if let (Some(&first), Some(&last)) = (offsets.first(), offsets.last()) {
+        return page
+            .text
+            .chars()
+            .skip(first)
+            .take(last - first + 1)
+            .collect();
+    }
+    page.glyphs[range.start as usize..range.end as usize]
+        .iter()
+        .map(|glyph| glyph.ch)
+        .collect()
+}
+
 pub fn extract_title(page: &PageText, metadata: Option<&str>, fallback: &str) -> String {
     let lines = page
         .lines
@@ -409,7 +430,7 @@ pub fn extract_title(page: &PageText, metadata: Option<&str>, fallback: &str) ->
         .filter(|line| line.role == Role::Body)
         .filter_map(|line| {
             let glyphs = &page.glyphs[line.glyphs.start as usize..line.glyphs.end as usize];
-            let text = glyphs.iter().map(|glyph| glyph.ch).collect::<String>();
+            let text = line_text(page, &line.glyphs);
             let text = clean_title(&text)?;
             let em = glyphs.iter().map(|glyph| glyph.em).sum::<f64>() / glyphs.len() as f64;
             let top = glyphs.iter().map(|glyph| glyph.bbox[1]).fold(1.0, f64::min);
@@ -578,6 +599,30 @@ mod tests {
             extract_metadata_title(b"/Title <FEFF0055006E00690063006F00640065>"),
             Some("Unicode".into())
         );
+    }
+
+    #[test]
+    fn preserves_layout_spaces_when_extracting_glyph_title() {
+        let raw = "Atlas:AutoregressiveViewSynthesisfromReconstructiontoGeneration";
+        let rendered = "Atlas: Autoregressive View Synthesis from Reconstruction to Generation";
+        let mut title = page(&[(raw, 20., 0.08)]);
+        title.text = rendered.into();
+        let mut next = 0_u32;
+        title.source = title
+            .text
+            .chars()
+            .map(|character| {
+                if character.is_whitespace() {
+                    None
+                } else {
+                    let index = next;
+                    next += 1;
+                    Some(index)
+                }
+            })
+            .collect();
+
+        assert_eq!(extract_title(&title, None, "fallback.pdf"), rendered);
     }
 
     #[test]

@@ -11,7 +11,20 @@ body {
 }
 .reader-body { min-height: 0; display: flex; overflow: hidden; }
 .reader-center { position: relative; min-width: 0; min-height: 0; flex: 1 1 auto; display: flex; flex-direction: column; }
-.reader-center > .viewport { flex: 1 1 auto; min-height: 0; }
+.reader-center > nav {
+  position: relative;
+  top: auto;
+  left: auto;
+  transform: none;
+  z-index: 10;
+  flex: 0 0 auto;
+  min-height: 44px;
+  justify-content: center;
+  overflow-x: auto;
+  border-bottom: 1px solid #d9e2dd;
+  box-shadow: 0 1px 3px #20383212;
+  white-space: nowrap;
+}
 header, footer, nav {
   display: flex;
   align-items: center;
@@ -62,7 +75,7 @@ svg { color: #155949; }
 h1 { margin: 18px 0 6px; font-size: 22px; font-weight: 600; }
 p { margin: 8px 0 22px; color: #50655f; }
 .viewport { overflow: auto; overscroll-behavior: contain; overflow-anchor: none; }
-.viewer-workspace { min-height: 0; display: flex; overflow: hidden; }
+.viewer-workspace { flex: 1 1 auto; min-height: 0; display: flex; overflow: hidden; }
 .pdf-pane { position: relative; display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; flex-direction: column; }
 .pdf-pane > .viewport { flex: 1 1 auto; min-height: 0; }
 .strip { position: relative; overflow: hidden; }
