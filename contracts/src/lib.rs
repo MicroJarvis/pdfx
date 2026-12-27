@@ -6,7 +6,9 @@ pub mod stream;
 
 pub use identity::DocId;
 pub use region::{GeometryVersion, PageIndex, Point, Rect, Region, RegionInput};
-pub use selection::{CropInput, CropPreview, Quad, TextEvidence, TextSelection};
+pub use selection::{
+    CropInput, CropPreview, Quad, TextEvidence, TextSelection, TextSelectionInput,
+};
 use serde::{Deserialize, Serialize};
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -94,6 +96,7 @@ fn typescript_bindings() {
         Quad::decl(&cfg),
         TextEvidence::decl(&cfg),
         TextSelection::decl(&cfg),
+        TextSelectionInput::decl(&cfg),
         CropPreview::decl(&cfg),
         CropInput::decl(&cfg),
         ErrorCode::decl(&cfg),

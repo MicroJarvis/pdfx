@@ -4,9 +4,10 @@ use crate::{process::Process, sha256, wire::*};
 pub use index::IndexStatus;
 use pdfx_contracts::{
     CropInput, DocId, ErrorCode, GeometryVersion, PageIndex, Quad, Rect, TextEvidence,
-    TextSelection,
+    TextSelection, TextSelectionInput,
     stream::{Cursor, Envelope, Stream, Terminal},
 };
+use pdfx_paper::PageText;
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -57,6 +58,10 @@ pub enum Action {
         doc_handle: String,
         input: CropInput,
     },
+    SelectText {
+        doc_handle: String,
+        input: TextSelectionInput,
+    },
 }
 
 #[derive(Debug)]
@@ -65,6 +70,7 @@ pub enum Output {
     Opened(Document),
     Rendered(Bitmap, Vec<u8>),
     Cropped(Crop, Vec<u8>),
+    Selected(TextSelection),
 }
 
 #[derive(Debug)]
@@ -154,6 +160,13 @@ impl Session {
             }
         }
         if let Action::Crop { doc_handle, input } = action {
+            let snap = self.snapshot.as_ref().ok_or(ErrorCode::StaleHandle)?;
+            if *doc_handle != snap.data.doc_handle {
+                return Err(ErrorCode::StaleHandle);
+            }
+            input.validate(snap.data.page_count as u32)?;
+        }
+        if let Action::SelectText { doc_handle, input } = action {
             let snap = self.snapshot.as_ref().ok_or(ErrorCode::StaleHandle)?;
             if *doc_handle != snap.data.doc_handle {
                 return Err(ErrorCode::StaleHandle);
@@ -335,6 +348,10 @@ impl Supervisor {
         key: &Envelope,
         action: Action,
     ) -> Result<(Output, Option<Arc<Snapshot>>), ErrorCode> {
+        if let Action::SelectText { doc_handle, input } = action {
+            let selection = self.select_text_cached(key.epoch, &doc_handle, input)?;
+            return Ok((Output::Selected(selection), None));
+        }
         let mut slot = self.process.lock().await;
         // A cancelled or timed-out future drops the child with both pipes.
         // Never return a half-read process to the next request.
@@ -405,6 +422,7 @@ impl Supervisor {
                     .await?;
                 (Output::Cropped(info, png), None)
             }
+            Action::SelectText { .. } => unreachable!("selected text handled before worker access"),
         };
         *slot = Some(active);
         Ok(result)
@@ -416,109 +434,160 @@ impl Supervisor {
         &self,
         epoch: u32,
         handle: &str,
-        page_index: u32,
-        bbox: [f64; 4],
+        input: TextSelectionInput,
     ) -> Result<TextSelection, ErrorCode> {
-        let count = self.session.lock().unwrap().authorize(epoch, handle)?;
-        let page = PageIndex::new(page_index, count)?;
-        let rect = Rect::try_from(bbox).map_err(|_| ErrorCode::GeometryUnsafe)?;
-        let text = self.text_page(epoch, handle, page.get())?;
-        let mut selected = vec![false; text.glyphs.len()];
-        let [u0, v0, u1, v1] = rect.bounds();
-        for (i, glyph) in text.glyphs.iter().enumerate() {
-            let [l, t, r, b] = glyph.bbox;
-            let cx = (l + r) * 0.5;
-            let cy = (t + b) * 0.5;
-            selected[i] = cx >= u0 && cx <= u1 && cy >= v0 && cy <= v1;
-        }
-        let mut quads = Vec::new();
-        let mut spans = Vec::new();
-        for line in &text.lines {
-            if line.role != pdfx_paper::Role::Body {
+        self.select_text_cached(epoch, handle, input)
+    }
+
+    fn select_text_cached(
+        &self,
+        epoch: u32,
+        handle: &str,
+        input: TextSelectionInput,
+    ) -> Result<TextSelection, ErrorCode> {
+        let (start, start_uv, end, end_uv, pages) = {
+            let session = self.session.lock().unwrap();
+            let count = session.authorize(epoch, handle)?;
+            let (start, start_uv, end, end_uv) = input.validate(count)?;
+            // A document can be open before the text-index job is published,
+            // and cache-less supervisors never publish one. Selection must
+            // keep the same retryable contract in both cases.
+            let job = session.index.as_ref().ok_or(ErrorCode::Busy)?;
+            if let Some(error) = job.status.error {
+                return Err(error);
+            }
+            let first = start.get().min(end.get());
+            let last = start.get().max(end.get());
+            let pages = (first..=last)
+                .map(|index| job.visible.get(&index).cloned().ok_or(ErrorCode::Busy))
+                .collect::<Result<Vec<_>, _>>()?;
+            (start, start_uv, end, end_uv, pages)
+        };
+
+        let (start, start_uv, end, end_uv) = if start.get() <= end.get() {
+            (start, start_uv, end, end_uv)
+        } else {
+            (end, end_uv, start, start_uv)
+        };
+        let start_position = nearest_body_position(&pages[0], start_uv).unwrap_or(0);
+        let end_position = nearest_body_position(pages.last().unwrap(), end_uv).unwrap_or(0);
+        let group_id = Uuid::new_v4().to_string();
+        let mut evidence = Vec::new();
+        for (offset, page) in pages.iter().enumerate() {
+            let page_index = PageIndex::new(start.get() + offset as u32, u32::MAX)?;
+            let body = body_glyphs(page);
+            if body.is_empty() {
                 continue;
             }
-            let mut run: Vec<usize> = Vec::new();
-            let mut flush = |run: &mut Vec<usize>| {
-                if run.is_empty() {
-                    return;
-                }
-                let mut left: f64 = 1.;
-                let mut top: f64 = 1.;
-                let mut right: f64 = 0.;
-                let mut bottom: f64 = 0.;
-                for &i in run.iter() {
-                    let [l, t, r, b] = text.glyphs[i].bbox;
-                    left = left.min(l);
-                    top = top.min(t);
-                    right = right.max(r);
-                    bottom = bottom.max(b);
-                }
-                if let Ok(r) = Rect::try_from([left, top, right, bottom]) {
-                    quads.extend(run.iter().map(|&i| Quad(text.glyphs[i].quad())));
-                    spans.push((r, run.clone()));
-                }
-                run.clear();
-            };
-            for i in line.glyphs.clone() {
-                let i = i as usize;
-                if selected[i] {
-                    run.push(i);
+            let (lo, hi) = if start.get() == end.get() {
+                let (lo, hi) = if start_position <= end_position {
+                    (start_position, end_position)
                 } else {
-                    flush(&mut run);
-                }
-            }
-            flush(&mut run);
+                    (end_position, start_position)
+                };
+                (lo, hi)
+            } else if page_index == start {
+                (start_position, body.len() - 1)
+            } else if page_index == end {
+                (0, end_position)
+            } else {
+                (0, body.len() - 1)
+            };
+            let glyphs = &body[lo..=hi];
+            let Some(anchor) =
+                make_evidence(page, page_index, glyphs, evidence.len() as u32, &group_id)?
+            else {
+                continue;
+            };
+            evidence.push(anchor);
         }
-        if spans.is_empty() {
-            return Ok(TextSelection {
-                group_id: Uuid::new_v4().to_string(),
-                evidence: vec![],
-            });
-        }
-        let mut left: f64 = 1.;
-        let mut top: f64 = 1.;
-        let mut right: f64 = 0.;
-        let mut bottom: f64 = 0.;
-        let mut excerpt = String::new();
-        for (n, (span, glyphs)) in spans.iter().enumerate() {
-            let [l, t, r, b] = span.bounds();
-            left = left.min(l);
-            top = top.min(t);
-            right = right.max(r);
-            bottom = bottom.max(b);
-            let picked: std::collections::HashSet<_> = glyphs.iter().copied().collect();
-            let offsets: Vec<_> = text
-                .source
-                .iter()
-                .enumerate()
-                .filter_map(|(offset, source)| {
-                    source.and_then(|i| picked.contains(&(i as usize)).then_some(offset))
-                })
-                .collect();
-            let mut part = String::new();
-            if let (Some(first), Some(last)) = (offsets.first(), offsets.last()) {
-                part.extend(text.text.chars().skip(*first).take(*last - *first + 1));
-            }
-            let part = part.trim();
-            if !part.is_empty() {
-                if n > 0 {
-                    excerpt.push('\n');
-                }
-                excerpt.push_str(part);
-            }
-        }
-        let bbox =
-            Rect::try_from([left, top, right, bottom]).map_err(|_| ErrorCode::GeometryUnsafe)?;
-        Ok(TextSelection {
-            group_id: Uuid::new_v4().to_string(),
-            evidence: vec![TextEvidence {
-                anchor_id: format!("text_{}", Uuid::new_v4()),
-                page_index: page,
-                geometry_version: GeometryVersion::VisualNormalizedV1,
-                bbox,
-                quads,
-                text: excerpt,
-            }],
-        })
+        Ok(TextSelection { group_id, evidence })
     }
+}
+
+fn body_glyphs(page: &PageText) -> Vec<usize> {
+    page.lines
+        .iter()
+        .filter(|line| line.role == pdfx_paper::Role::Body)
+        .flat_map(|line| line.glyphs.clone().map(|index| index as usize))
+        .collect()
+}
+
+fn nearest_body_position(page: &PageText, uv: [f64; 2]) -> Option<usize> {
+    body_glyphs(page)
+        .into_iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| {
+            glyph_distance(page.glyphs[*a].bbox, uv)
+                .total_cmp(&glyph_distance(page.glyphs[*b].bbox, uv))
+                .then(a.cmp(b))
+        })
+        .map(|(position, _)| position)
+}
+
+fn glyph_distance([left, top, right, bottom]: [f64; 4], [u, v]: [f64; 2]) -> f64 {
+    let dx = if u < left {
+        left - u
+    } else if u > right {
+        u - right
+    } else {
+        0.
+    };
+    let dy = if v < top {
+        top - v
+    } else if v > bottom {
+        v - bottom
+    } else {
+        0.
+    };
+    dx.mul_add(dx, dy * dy)
+}
+
+fn make_evidence(
+    page: &PageText,
+    page_index: PageIndex,
+    glyphs: &[usize],
+    ordinal: u32,
+    group_id: &str,
+) -> Result<Option<TextEvidence>, ErrorCode> {
+    if glyphs.is_empty() {
+        return Ok(None);
+    }
+    let mut left: f64 = 1.;
+    let mut top: f64 = 1.;
+    let mut right: f64 = 0.;
+    let mut bottom: f64 = 0.;
+    for &index in glyphs {
+        let [l, t, r, b] = page.glyphs[index].bbox;
+        left = left.min(l);
+        top = top.min(t);
+        right = right.max(r);
+        bottom = bottom.max(b);
+    }
+    let bbox = Rect::try_from([left, top, right, bottom]).map_err(|_| ErrorCode::GeometryUnsafe)?;
+    let picked: HashSet<_> = glyphs.iter().copied().collect();
+    let offsets: Vec<_> = page
+        .source
+        .iter()
+        .enumerate()
+        .filter_map(|(offset, source)| {
+            source.and_then(|index| picked.contains(&(index as usize)).then_some(offset))
+        })
+        .collect();
+    let mut text = String::new();
+    if let (Some(first), Some(last)) = (offsets.first(), offsets.last()) {
+        text.extend(page.text.chars().skip(*first).take(last - first + 1));
+    }
+    Ok(Some(TextEvidence {
+        ordinal,
+        anchor_id: format!("text_{group_id}_{ordinal}"),
+        page_index,
+        geometry_version: GeometryVersion::VisualNormalizedV1,
+        bbox,
+        quads: glyphs
+            .iter()
+            .map(|&index| Quad(page.glyphs[index].quad()))
+            .collect(),
+        text: text.trim().to_owned(),
+    }))
 }

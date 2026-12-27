@@ -73,6 +73,13 @@ canvas { position: absolute; display: block; }
   touch-action: none;
   cursor: crosshair;
 }
+.selection-strip-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  touch-action: none;
+  cursor: crosshair;
+}
 .selection-draft, .selection-mark {
   position: absolute;
   pointer-events: none;

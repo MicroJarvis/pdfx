@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use pdfx_contracts::{
-    CropInput, ErrorCode, IpcError,
+    CropInput, ErrorCode, IpcError, TextSelectionInput,
     stream::{Cursor, Envelope},
 };
 use pdfx_pdf_worker::{Action, Outcome, Output, Supervisor, wire::Render};
@@ -132,16 +132,22 @@ async fn crop_region(
 }
 
 #[tauri::command]
-fn select_text(
+async fn select_text(
     window: WebviewWindow,
     host: State<'_, Supervisor>,
-    epoch: u32,
+    key: Envelope,
     doc_handle: String,
-    page_index: u32,
-    bbox: [f64; 4],
-) -> Result<pdfx_contracts::TextSelection, ErrorCode> {
+    input: TextSelectionInput,
+) -> Result<Response, ErrorCode> {
     authorize(&window)?;
-    host.select_text(epoch, &doc_handle, page_index, bbox)
+    let outcome = host
+        .execute(
+            key,
+            Action::SelectText { doc_handle, input },
+            Duration::from_secs(5),
+        )
+        .await?;
+    packet(outcome, "select_text")
 }
 
 #[tauri::command]
@@ -195,12 +201,14 @@ fn packet(outcome: Outcome, phase: &str) -> Result<Response, ErrorCode> {
                 "width": crop.width,
                 "height": crop.height,
                 "pixelRect": crop.pixel_rect,
+                "bbox": crop.bbox,
                 "pageIndex": crop.page_index,
                 "geometryVersion": "visual-normalized-v1",
             }),
             png,
             None,
         ),
+        Ok(Output::Selected(selection)) => (json!(selection), Vec::new(), None),
         Ok(Output::Ready(_)) => return Err(ErrorCode::ProtocolError),
         Err(code) => (
             Value::Null,

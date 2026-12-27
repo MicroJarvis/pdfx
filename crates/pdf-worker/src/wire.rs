@@ -40,11 +40,12 @@ pub struct CropRequest {
     pub dpi: u32,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Crop {
     pub page_index: u32,
     pub pixel_rect: [u32; 4],
+    pub bbox: [f64; 4],
     pub width: u32,
     pub height: u32,
     pub byte_length: usize,
@@ -84,12 +85,18 @@ impl CropRequest {
         let y1 = snap(v1, fh).ceil().clamp(0., f64::from(fh)) as u32;
         let width = x1.saturating_sub(x0);
         let height = y1.saturating_sub(y0);
-        if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 8_000_000 {
+        if width == 0
+            || height == 0
+            || width > 4096
+            || height > 4096
+            || u64::from(width) * u64::from(height) > 8_000_000
+        {
             return Err(ErrorCode::Limit);
         }
         Ok(Crop {
             page_index: index.get(),
             pixel_rect: [x0, y0, x1, y1],
+            bbox: self.bbox,
             width,
             height,
             byte_length: 0,
@@ -286,6 +293,29 @@ mod tests {
             .unwrap()
             .width,
             800
+        );
+    }
+
+    #[test]
+    fn crop_rejects_single_side_before_render_allocation() {
+        let p = Page {
+            geometry_version: GeometryVersion::VisualNormalizedV1,
+            page_index: 0,
+            width: 100_000.,
+            height: 1.,
+            user_unit: 1.,
+            pdf_rotate: 0,
+            media_box: [0., 0., 100_000., 1.],
+            crop_box: [0., 0., 100_000., 1.],
+        };
+        assert_eq!(
+            CropRequest {
+                page_index: 0,
+                bbox: [0., 0., 1., 1.],
+                dpi: 288,
+            }
+            .bitmap(&[p]),
+            Err(ErrorCode::Limit)
         );
     }
 }

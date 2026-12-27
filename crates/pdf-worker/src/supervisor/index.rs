@@ -37,8 +37,8 @@ pub(super) struct Job {
     revision: u32,
     window: watch::Sender<Window>,
     _cancel: oneshot::Sender<()>,
-    visible: HashMap<u32, Arc<PageText>>,
-    status: IndexStatus,
+    pub(super) visible: HashMap<u32, Arc<PageText>>,
+    pub(super) status: IndexStatus,
 }
 
 impl Supervisor {
