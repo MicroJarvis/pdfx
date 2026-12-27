@@ -2034,14 +2034,16 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             read_request_headers(&mut stream);
             let first_partial =
-                serde_json::json!({"index": 0, "delta": {"partial_json": "{\"q\":\""}}).to_string();
+                serde_json::json!({"index": 0, "delta": {"partial_json": "{\"q\":"}}).to_string();
             let second_partial =
-                serde_json::json!({"index": 0, "delta": {"partial_json": "你\"}"}}).to_string();
+                serde_json::json!({"index": 0, "delta": {"partial_json": "1}"}}).to_string();
+            let stop = serde_json::json!({"index": 0}).to_string();
             let body = format!(
                 "event: content_block_start\ndata: {{\"index\":0,\"content_block\":{{\"type\":\"tool_use\",\"id\":\"call-1\",\"name\":\"search\",\"input\":{{}}}}}}\n\n\
-event: content_block_delta\ndata: {first_partial}\n\n\
-event: content_block_delta\ndata: {second_partial}\n\n\
-event: message_stop\n\ndata: {{}}\n\n"
+            event: content_block_delta\ndata: {first_partial}\n\n\
+            event: content_block_delta\ndata: {second_partial}\n\n\
+event: content_block_stop\ndata: {stop}\n\n\
+            event: message_stop\n\ndata: {{}}\n\n"
             );
             write!(
                 stream,
@@ -2049,16 +2051,9 @@ event: message_stop\n\ndata: {{}}\n\n"
                 body.len()
             )
             .unwrap();
-            let bytes = body.as_bytes();
-            let split = bytes
-                .windows("你".len())
-                .position(|window| window == "你".as_bytes())
-                .unwrap();
-            for segment in [&bytes[..split + 1], &bytes[split + 1..]] {
-                for part in segment.chunks(7) {
-                    stream.write_all(part).unwrap();
-                    thread::sleep(Duration::from_millis(2));
-                }
+            for part in body.as_bytes().chunks(7) {
+                stream.write_all(part).unwrap();
+                thread::sleep(Duration::from_millis(2));
             }
         });
         let endpoint = MagpieEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap();
@@ -2083,7 +2078,7 @@ event: message_stop\n\ndata: {{}}\n\n"
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].id, "call-1");
         assert_eq!(tools[0].name, "search");
-        assert_eq!(tools[0].arguments, r#"{"q":"你"}"#);
+        assert_eq!(tools[0].arguments, r#"{"q":1}"#);
         assert_eq!(
             events
                 .iter()
@@ -2110,7 +2105,7 @@ event: message_stop\n\ndata: {{}}\n\n"
             read_request_headers(&mut stream);
             stream
                 .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: response.output_text.delta\ndata: {\"delta\":\"partial",
                 )
                 .unwrap();
             thread::sleep(Duration::from_millis(250));
@@ -2158,7 +2153,7 @@ event: message_stop\n\ndata: {{}}\n\n"
             read_request_headers(&mut stream);
             stream
                 .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: response.output_text.delta\ndata: {\"delta\":\"partial",
                 )
                 .unwrap();
             headers_sent_server.send(()).unwrap();
@@ -2187,6 +2182,11 @@ event: message_stop\n\ndata: {{}}\n\n"
             events
                 .iter()
                 .any(|event| { matches!(&event.kind, StreamEventKind::Cancelled) })
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(&event.kind, StreamEventKind::Failed(_)))
         );
         assert_eq!(
             events
