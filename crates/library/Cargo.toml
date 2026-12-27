@@ -6,3 +6,6 @@ publish.workspace = true
 
 [dependencies]
 pdfx-contracts.workspace = true
+pdfx-paper = { path = "../paper" }
+rusqlite = "0.32.1"
+serde.workspace = true

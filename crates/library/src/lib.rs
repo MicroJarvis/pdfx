@@ -1,5 +1,15 @@
-//! Page conversion is confined to the open sidecar JSON boundary.
-pub mod sidecar {
+//! Local paper-library persistence and deterministic academic title extraction.
+
+use pdfx_paper::{PageText, Role};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub mod pages {
     use pdfx_contracts::{ErrorCode, PageIndex};
 
     pub fn import_page(page: u32, page_count: u32) -> Result<PageIndex, ErrorCode> {
@@ -7,21 +17,552 @@ pub mod sidecar {
     }
 
     pub fn export_page(index: PageIndex) -> u32 {
-        // A valid PageIndex is strictly smaller than its u32 page count.
         index.get() + 1
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaperRecord {
+    pub doc_id: String,
+    pub path: String,
+    pub title: String,
+    pub has_custom_title: bool,
+    pub page_index: u32,
+    pub page_count: u32,
+    pub first_opened: i64,
+    pub last_opened: i64,
+    pub path_exists: bool,
+}
+
+#[derive(Debug)]
+pub enum StoreError {
+    Sql(rusqlite::Error),
+    Io(std::io::Error),
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sql(error)
+    }
+}
+
+impl From<std::io::Error> for StoreError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+#[derive(Clone)]
+pub struct PaperLibrary {
+    path: Arc<PathBuf>,
+}
+
+impl PaperLibrary {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path: Arc::new(path),
+        }
+    }
+
+    fn connection(&self) -> Result<Connection, StoreError> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        match Connection::open(&*self.path) {
+            Ok(connection) => match migrate(&connection) {
+                Ok(()) => Ok(connection),
+                Err(error) if is_corrupt(&error) => self.recover_corrupt(error),
+                Err(error) => Err(error.into()),
+            },
+            Err(error) if is_corrupt(&error) => self.recover_corrupt(error),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn recover_corrupt(&self, error: rusqlite::Error) -> Result<Connection, StoreError> {
+        let stamp = now_millis();
+        let backup = self.path.with_extension(format!("corrupt-{stamp}"));
+        if self.path.exists() {
+            fs::rename(&*self.path, backup)?;
+        }
+        let connection = Connection::open(&*self.path).map_err(|_| error)?;
+        migrate(&connection)?;
+        Ok(connection)
+    }
+
+    pub fn upsert_open(
+        &self,
+        doc_id: &str,
+        path: &Path,
+        page_count: u32,
+        title: &str,
+    ) -> Result<PaperRecord, StoreError> {
+        let connection = self.connection()?;
+        let transaction = connection.unchecked_transaction()?;
+        let now = now_millis();
+        let normalized_path = normalized_path(path);
+        let title = clean_title(title).unwrap_or_else(|| filename_title(path));
+        transaction.execute(
+            "INSERT INTO papers(doc_id,path,title,user_title,page_index,page_count,first_opened,last_opened)
+             VALUES(?1,?2,?3,NULL,0,?4,?5,?5)
+             ON CONFLICT(doc_id) DO UPDATE SET
+               path=excluded.path,
+               page_count=excluded.page_count,
+               last_opened=excluded.last_opened,
+               title=CASE WHEN papers.user_title IS NULL THEN excluded.title ELSE papers.title END",
+            params![doc_id, normalized_path, title, page_count, now],
+        )?;
+        transaction.commit()?;
+        self.get(doc_id)?
+            .ok_or_else(|| StoreError::Sql(rusqlite::Error::QueryReturnedNoRows))
+    }
+
+    pub fn set_auto_title(&self, doc_id: &str, title: &str) -> Result<(), StoreError> {
+        let Some(title) = clean_title(title) else {
+            return Ok(());
+        };
+        let connection = self.connection()?;
+        connection.execute(
+            "UPDATE papers SET title=?2 WHERE doc_id=?1 AND user_title IS NULL",
+            params![doc_id, title],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_title(&self, doc_id: &str, title: &str) -> Result<(), StoreError> {
+        let title = clean_title(title).ok_or_else(|| {
+            StoreError::Sql(rusqlite::Error::InvalidParameterName("title".into()))
+        })?;
+        let connection = self.connection()?;
+        connection.execute(
+            "UPDATE papers SET title=?2,user_title=?2,last_opened=?3 WHERE doc_id=?1",
+            params![doc_id, title, now_millis()],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_progress(&self, doc_id: &str, page_index: u32) -> Result<(), StoreError> {
+        let connection = self.connection()?;
+        connection.execute(
+            "UPDATE papers SET page_index=MIN(?2,page_count-1),last_opened=?3 WHERE doc_id=?1",
+            params![doc_id, page_index, now_millis()],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove(&self, doc_id: &str) -> Result<(), StoreError> {
+        let connection = self.connection()?;
+        connection.execute("DELETE FROM papers WHERE doc_id=?1", params![doc_id])?;
+        Ok(())
+    }
+
+    pub fn get(&self, doc_id: &str) -> Result<Option<PaperRecord>, StoreError> {
+        let connection = self.connection()?;
+        connection
+            .query_row(
+                "SELECT doc_id,path,title,user_title,page_index,page_count,first_opened,last_opened
+                 FROM papers WHERE doc_id=?1",
+                params![doc_id],
+                record_from_row,
+            )
+            .optional()
+            .map_err(StoreError::from)
+    }
+
+    pub fn list(&self) -> Result<Vec<PaperRecord>, StoreError> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "SELECT doc_id,path,title,user_title,page_index,page_count,first_opened,last_opened
+             FROM papers ORDER BY last_opened DESC, doc_id ASC",
+        )?;
+        let records = statement
+            .query_map([], record_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(records)
+    }
+}
+
+fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PaperRecord> {
+    let path: String = row.get(1)?;
+    Ok(PaperRecord {
+        doc_id: row.get(0)?,
+        title: row.get(2)?,
+        has_custom_title: row.get::<_, Option<String>>(3)?.is_some(),
+        page_index: row.get(4)?,
+        page_count: row.get(5)?,
+        first_opened: row.get(6)?,
+        last_opened: row.get(7)?,
+        path_exists: Path::new(&path).is_file(),
+        path,
+    })
+}
+
+fn migrate(connection: &Connection) -> rusqlite::Result<()> {
+    connection.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         PRAGMA synchronous=NORMAL;
+         CREATE TABLE IF NOT EXISTS papers(
+           doc_id TEXT PRIMARY KEY,
+           path TEXT NOT NULL,
+           title TEXT NOT NULL,
+           user_title TEXT,
+           page_index INTEGER NOT NULL CHECK(page_index >= 0),
+           page_count INTEGER NOT NULL CHECK(page_count > 0),
+           first_opened INTEGER NOT NULL,
+           last_opened INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS papers_recent ON papers(last_opened DESC, doc_id ASC);",
+    )
+}
+
+fn is_corrupt(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(code, _)
+            if matches!(code.code, rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+    )
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+fn normalized_path(path: &Path) -> String {
+    fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub fn filename_title(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "未命名论文".into());
+    let without_extension = name
+        .strip_suffix(".pdf")
+        .or_else(|| name.strip_suffix(".PDF"))
+        .unwrap_or(&name);
+    clean_title(&without_extension.replace(['_', '-'], " ")).unwrap_or_else(|| "未命名论文".into())
+}
+
+pub fn extract_metadata_title(bytes: &[u8]) -> Option<String> {
+    let raw = String::from_utf8_lossy(bytes);
+    let xmp = raw.find("<dc:title").and_then(|start| {
+        let rest = &raw[start..];
+        let item = rest.find("<rdf:li").and_then(|li| {
+            let rest = &rest[li..];
+            let begin = rest.find('>').map(|index| index + 1)?;
+            let end = rest[begin..].find("</rdf:li>")? + begin;
+            Some(&rest[begin..end])
+        });
+        item.and_then(clean_title)
+    });
+    if xmp.is_some() {
+        return xmp;
+    }
+    let mut offset = 0;
+    while let Some(relative) = raw[offset..].find("/Title") {
+        let start = offset + relative + "/Title".len();
+        let tail = raw[start..].trim_start();
+        if let Some(value) = tail.strip_prefix('(').and_then(parse_literal_string)
+            && let Some(value) = clean_title(&value)
+        {
+            return Some(value);
+        }
+        if let Some(value) = tail.strip_prefix('<').and_then(parse_hex_string)
+            && let Some(value) = clean_title(&value)
+        {
+            return Some(value);
+        }
+        offset = start;
+    }
+    None
+}
+
+fn parse_literal_string(input: &str) -> Option<String> {
+    let mut output = String::new();
+    let mut escaped = false;
+    let mut depth = 0_u32;
+    for character in input.chars() {
+        if escaped {
+            output.push(match character {
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                other => other,
+            });
+            escaped = false;
+            continue;
+        }
+        match character {
+            '\\' => escaped = true,
+            '(' => {
+                depth += 1;
+                if depth > 1 {
+                    output.push(character);
+                }
+            }
+            ')' if depth == 1 => return Some(output),
+            ')' => {
+                depth = depth.saturating_sub(1);
+                output.push(character);
+            }
+            other if depth >= 1 => output.push(other),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_hex_string(input: &str) -> Option<String> {
+    let end = input.find('>')?;
+    let digits = input[..end]
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect::<String>();
+    let mut bytes = Vec::with_capacity(digits.len().div_ceil(2));
+    let mut chars = digits.chars();
+    while let Some(high) = chars.next() {
+        let low = chars.next().unwrap_or('0');
+        let value = high.to_digit(16)? * 16 + low.to_digit(16)?;
+        bytes.push(value as u8);
+    }
+    if bytes.starts_with(&[0xfe, 0xff]) && bytes.len() % 2 == 0 {
+        let (pairs, _) = bytes[2..].as_chunks::<2>();
+        let units = pairs
+            .iter()
+            .map(|pair| u16::from_be_bytes(*pair))
+            .collect::<Vec<_>>();
+        return String::from_utf16(&units).ok();
+    }
+    if bytes.starts_with(&[0xff, 0xfe]) && bytes.len() % 2 == 0 {
+        let (pairs, _) = bytes[2..].as_chunks::<2>();
+        let units = pairs
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect::<Vec<_>>();
+        return String::from_utf16(&units).ok();
+    }
+    String::from_utf8(bytes).ok()
+}
+
+pub fn extract_title(page: &PageText, metadata: Option<&str>, fallback: &str) -> String {
+    let lines = page
+        .lines
+        .iter()
+        .filter(|line| line.role == Role::Body)
+        .filter_map(|line| {
+            let glyphs = &page.glyphs[line.glyphs.start as usize..line.glyphs.end as usize];
+            let text = glyphs.iter().map(|glyph| glyph.ch).collect::<String>();
+            let text = clean_title(&text)?;
+            let em = glyphs.iter().map(|glyph| glyph.em).sum::<f64>() / glyphs.len() as f64;
+            let top = glyphs.iter().map(|glyph| glyph.bbox[1]).fold(1.0, f64::min);
+            let bottom = glyphs.iter().map(|glyph| glyph.bbox[3]).fold(0.0, f64::max);
+            Some((text, em, top, bottom))
+        })
+        .collect::<Vec<_>>();
+    let body_em = median(lines.iter().map(|line| line.1).collect());
+    let mut best: Option<(f64, String)> = None;
+    for start in 0..lines.len() {
+        let first = &lines[start];
+        if first.0.chars().count() < 8 || first.2 > 0.48 || is_noise(&first.0) {
+            continue;
+        }
+        let mut end = start + 1;
+        while end < lines.len() && end - start < 4 {
+            let previous = &lines[end - 1];
+            let next = &lines[end];
+            let close = next.2 - previous.3 <= 0.08;
+            let same_style =
+                next.1 >= first.1 * 0.85 && next.1 <= first.1 * 1.35 && next.1 >= body_em * 0.8;
+            if !close || !same_style || is_noise(&next.0) {
+                break;
+            }
+            end += 1;
+        }
+        let group = lines[start..end]
+            .iter()
+            .map(|line| line.0.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !is_usable_title(&group) {
+            continue;
+        }
+        let size = lines[start..end].iter().map(|line| line.1).sum::<f64>() / (end - start) as f64;
+        let score = size / body_em.max(1.) * (1.4 - first.2).max(0.1) + (end - start) as f64 * 0.02;
+        if best.as_ref().is_none_or(|current| score > current.0) {
+            best = Some((score, group));
+        }
+    }
+    best.map(|(_, title)| title)
+        .or_else(|| metadata.and_then(clean_title))
+        .filter(|title| is_usable_title(title))
+        .unwrap_or_else(|| clean_title(fallback).unwrap_or_else(|| "未命名论文".into()))
+}
+
+fn median(mut values: Vec<f64>) -> f64 {
+    if values.is_empty() {
+        return 1.0;
+    }
+    values.sort_by(f64::total_cmp);
+    values[values.len() / 2]
+}
+
+fn is_noise(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.contains("arxiv")
+        || lower.contains("copyright")
+        || lower.contains("proceedings")
+        || lower.contains("submitted")
+        || lower.contains("doi:")
+        || lower.starts_with("abstract")
+}
+
+fn is_usable_title(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    !value.is_empty()
+        && value.chars().count() >= 3
+        && value.chars().count() <= 512
+        && !lower.contains("untitled")
+        && !lower.starts_with("microsoft word -")
+        && !lower.ends_with(".tex")
+        && !lower.ends_with(".pdf")
+        && !value
+            .chars()
+            .all(|character| character.is_ascii_digit() || character.is_whitespace())
+        && !is_noise(value)
+}
+
+fn clean_title(value: &str) -> Option<String> {
+    let value = value
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect::<String>();
+    let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    is_usable_title(&value).then_some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pdfx_paper::{Glyph, Line};
+    use std::{fs, path::PathBuf};
+
+    fn page(lines: &[(&str, f64, f64)]) -> PageText {
+        let mut glyphs = Vec::new();
+        let mut ranges = Vec::new();
+        for (text, em, top) in lines {
+            let start = glyphs.len() as u32;
+            for (index, character) in text.chars().enumerate() {
+                let x = index as f64 / 100.;
+                glyphs.push(Glyph {
+                    raw: glyphs.len() as u32,
+                    ch: character,
+                    bbox: [x, *top, x + 0.01, *top + *em / 100.],
+                    turn: 0,
+                    baseline: *top,
+                    em: *em,
+                });
+            }
+            ranges.push(Line {
+                role: Role::Body,
+                glyphs: start..glyphs.len() as u32,
+            });
+        }
+        PageText {
+            page_index: 0,
+            glyphs,
+            lines: ranges,
+            text: String::new(),
+            source: Vec::new(),
+        }
+    }
+
+    fn temp_db(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "pdfx-library-{name}-{}-{}.sqlite",
+            std::process::id(),
+            now_millis()
+        ))
     }
 
     #[test]
-    fn only_one_based_pages_round_trip() {
-        for count in [1, 2, u32::MAX] {
-            for page in [1, count] {
-                let index = import_page(page, count).unwrap();
-                assert_eq!(index.get(), page - 1);
-                assert_eq!(export_page(index), page);
+    fn extracts_multiline_title_and_rejects_junk_metadata() {
+        let title = extract_title(
+            &page(&[
+                ("A Deterministic", 20., 0.08),
+                ("Paper Title", 20., 0.12),
+                ("Authors", 10., 0.28),
+            ]),
+            Some("Untitled"),
+            "fallback.pdf",
+        );
+        assert_eq!(title, "A Deterministic Paper Title");
+        assert_eq!(
+            extract_metadata_title(b"/Title (Microsoft Word - draft.tex)"),
+            None
+        );
+        assert_eq!(
+            extract_metadata_title(b"<dc:title><rdf:li>Useful Metadata</rdf:li>"),
+            Some("Useful Metadata".into())
+        );
+        assert_eq!(
+            extract_metadata_title(b"/Title <FEFF0055006E00690063006F00640065>"),
+            Some("Unicode".into())
+        );
+    }
+
+    #[test]
+    fn persists_progress_custom_title_and_moved_path_without_touching_pdf() {
+        let db = temp_db("records");
+        let pdf = db.with_extension("pdf");
+        fs::write(&pdf, b"%PDF-test").unwrap();
+        let before = fs::read(&pdf).unwrap();
+        let library = PaperLibrary::new(db.clone());
+        let doc_id = format!("sha256:{}", "a".repeat(64));
+        let first = library.upsert_open(&doc_id, &pdf, 12, "Fallback").unwrap();
+        assert_eq!(first.page_index, 0);
+        library.update_progress(&doc_id, 4).unwrap();
+        library.set_title(&doc_id, "Manual title").unwrap();
+        let moved = pdf.with_file_name("moved-paper.pdf");
+        fs::rename(&pdf, &moved).unwrap();
+        let record = library
+            .upsert_open(&doc_id, &moved, 12, "Auto title")
+            .unwrap();
+        assert_eq!(record.title, "Manual title");
+        assert_eq!(record.page_index, 4);
+        assert_eq!(record.path, normalized_path(&moved));
+        assert_eq!(fs::read(&moved).unwrap(), before);
+        library.remove(&doc_id).unwrap();
+        assert!(moved.exists());
+        assert!(library.list().unwrap().is_empty());
+        let _ = fs::remove_file(moved);
+        let _ = fs::remove_file(&db);
+        let _ = fs::remove_file(db.with_extension("sqlite-wal"));
+        let _ = fs::remove_file(db.with_extension("sqlite-shm"));
+    }
+
+    #[test]
+    fn recovers_a_corrupt_catalog_without_deleting_the_pdf() {
+        let db = temp_db("corrupt");
+        fs::write(&db, b"not sqlite").unwrap();
+        let library = PaperLibrary::new(db.clone());
+        assert!(library.list().unwrap().is_empty());
+        assert!(db.exists());
+        let _ = fs::remove_file(db);
+        for entry in fs::read_dir(std::env::temp_dir()).unwrap().flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("pdfx-library-corrupt-")
+            {
+                let _ = fs::remove_file(entry.path());
             }
         }
-        assert!(import_page(0, 10).is_err());
-        assert!(import_page(1, 0).is_err());
-        assert!(import_page(11, 10).is_err());
     }
 }

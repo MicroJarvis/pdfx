@@ -10,10 +10,15 @@ use pdfx_contracts::{
     IpcError, TextSelectionInput,
     stream::{Cursor, Envelope},
 };
+use pdfx_library::{
+    PaperLibrary, PaperRecord, extract_metadata_title, extract_title, filename_title,
+};
 use pdfx_pdf_worker::{Action, Outcome, Output, Supervisor, wire::Render};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
     sync::{
         Mutex,
         atomic::{AtomicU64, Ordering},
@@ -2096,6 +2101,51 @@ fn document_epoch(window: WebviewWindow, host: State<'_, Supervisor>) -> Result<
     Ok(host.epoch())
 }
 
+#[tauri::command]
+fn paper_library_list(
+    window: WebviewWindow,
+    library: State<'_, PaperLibrary>,
+) -> Result<Vec<PaperRecord>, ErrorCode> {
+    authorize(&window)?;
+    library.list().map_err(|_| ErrorCode::IoFailed)
+}
+
+#[tauri::command]
+fn paper_library_set_title(
+    window: WebviewWindow,
+    library: State<'_, PaperLibrary>,
+    doc_id: String,
+    title: String,
+) -> Result<(), ErrorCode> {
+    authorize(&window)?;
+    library
+        .set_title(&doc_id, &title)
+        .map_err(|_| ErrorCode::BadInput)
+}
+
+#[tauri::command]
+fn paper_library_update_progress(
+    window: WebviewWindow,
+    library: State<'_, PaperLibrary>,
+    doc_id: String,
+    page_index: u32,
+) -> Result<(), ErrorCode> {
+    authorize(&window)?;
+    library
+        .update_progress(&doc_id, page_index)
+        .map_err(|_| ErrorCode::IoFailed)
+}
+
+#[tauri::command]
+fn paper_library_remove(
+    window: WebviewWindow,
+    library: State<'_, PaperLibrary>,
+    doc_id: String,
+) -> Result<(), ErrorCode> {
+    authorize(&window)?;
+    library.remove(&doc_id).map_err(|_| ErrorCode::IoFailed)
+}
+
 #[cfg(all(debug_assertions, feature = "reader-smoke"))]
 fn access_fixture() -> Option<String> {
     let mode = std::env::var("PDFX_SMOKE_FIXTURE").ok()?;
@@ -2136,7 +2186,9 @@ fn smoke_path() -> std::path::PathBuf {
 async fn open_document(
     window: WebviewWindow,
     host: State<'_, Supervisor>,
+    library: State<'_, PaperLibrary>,
     key: Envelope,
+    path: Option<String>,
 ) -> Result<Response, ErrorCode> {
     authorize(&window)?;
     Cursor::new(&key)?;
@@ -2149,18 +2201,55 @@ async fn open_document(
     let grant = None;
     let path = match grant {
         Some(path) => path,
-        None => rfd::AsyncFileDialog::new()
-            .add_filter("PDF", &["pdf"])
-            .pick_file()
-            .await
-            .ok_or(ErrorCode::Cancelled)?
-            .path()
-            .to_owned(),
+        None => match path {
+            Some(path) => PathBuf::from(path),
+            None => rfd::AsyncFileDialog::new()
+                .add_filter("PDF", &["pdf"])
+                .pick_file()
+                .await
+                .ok_or(ErrorCode::Cancelled)?
+                .path()
+                .to_owned(),
+        },
     };
+    let bytes = fs::read(&path).map_err(|_| ErrorCode::IoFailed)?;
+    let metadata_title = extract_metadata_title(&bytes);
+    let fallback_title = filename_title(&path);
+    let epoch = key.epoch;
     let outcome = host
-        .execute(key, Action::Open(path), Duration::from_secs(30))
+        .execute(key, Action::Open(path.clone()), Duration::from_secs(30))
         .await?;
-    packet(outcome, "open_document")
+    let mut initial_page = 0;
+    if let Ok(Output::Opened(document)) = &outcome.result {
+        let immediate_title = metadata_title.as_deref().unwrap_or(&fallback_title);
+        let record = library
+            .upsert_open(
+                document.doc_id.as_str(),
+                &path,
+                document.page_count as u32,
+                immediate_title,
+            )
+            .map_err(|_| ErrorCode::IoFailed)?;
+        initial_page = record
+            .page_index
+            .min(document.page_count.saturating_sub(1) as u32);
+
+        let title_library = library.inner().clone();
+        let title_host = host.inner().clone();
+        let doc_id = document.doc_id.as_str().to_owned();
+        let doc_handle = document.doc_handle.clone();
+        tauri::async_runtime::spawn(async move {
+            for _ in 0..40 {
+                if let Ok(page) = title_host.text_page(epoch, &doc_handle, 0) {
+                    let title = extract_title(&page, metadata_title.as_deref(), &fallback_title);
+                    let _ = title_library.set_auto_title(&doc_id, &title);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+    }
+    packet(outcome, "open_document", Some(initial_page))
 }
 
 #[tauri::command]
@@ -2179,7 +2268,7 @@ async fn render_page(
             Duration::from_secs(10),
         )
         .await?;
-    packet(outcome, "render_page")
+    packet(outcome, "render_page", None)
 }
 
 #[tauri::command]
@@ -2204,7 +2293,7 @@ async fn crop_region(
         )
         .await?;
     register_evidence(&runtime, &doc_handle, &document, &outcome)?;
-    packet(outcome, "crop_region")
+    packet(outcome, "crop_region", None)
 }
 
 #[tauri::command]
@@ -2229,7 +2318,7 @@ async fn select_text(
         )
         .await?;
     register_evidence(&runtime, &doc_handle, &document, &outcome)?;
-    packet(outcome, "select_text")
+    packet(outcome, "select_text", None)
 }
 
 #[tauri::command]
@@ -2268,11 +2357,15 @@ fn cancel_stream(
 
 // One binary response binds the terminal and the optional RGBA tile atomically.
 // No global events or separate, re-usable binary identifiers.
-fn packet(outcome: Outcome, phase: &str) -> Result<Response, ErrorCode> {
+fn packet(outcome: Outcome, phase: &str, initial_page: Option<u32>) -> Result<Response, ErrorCode> {
     let (data, pixels, error) = match outcome.result {
         Ok(Output::Opened(doc)) => {
             doc.check_access()?;
-            (json!(doc), Vec::new(), None)
+            let mut data = serde_json::to_value(doc).map_err(|_| ErrorCode::ProtocolError)?;
+            if let Some(page) = initial_page {
+                data["lastPageIndex"] = json!(page);
+            }
+            (data, Vec::new(), None)
         }
         Ok(Output::Rendered(tile, rgba)) => (json!(tile), rgba, None),
         Ok(Output::Cropped(crop, png)) => (
@@ -2404,6 +2497,9 @@ fn main() {
             #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
             let cache = app.path().app_cache_dir()?.join("text");
             app.manage(engine.with_cache(cache));
+            app.manage(PaperLibrary::new(
+                app.path().app_cache_dir()?.join("papers.sqlite"),
+            ));
             Ok(())
         })
         .manage(GatewayRuntime::default())
@@ -2457,6 +2553,10 @@ fn main() {
         magpie_stream,
         agent_stream,
         magpie_cancel_stream,
+        paper_library_list,
+        paper_library_set_title,
+        paper_library_update_progress,
+        paper_library_remove,
         open_document,
         render_page,
         crop_region,
@@ -2476,6 +2576,10 @@ fn main() {
         magpie_stream,
         agent_stream,
         magpie_cancel_stream,
+        paper_library_list,
+        paper_library_set_title,
+        paper_library_update_progress,
+        paper_library_remove,
         index_viewport,
         open_document,
         render_page,

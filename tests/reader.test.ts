@@ -3,6 +3,7 @@ import type { Envelope } from "../contracts/bindings";
 import { geometryVersion, pageIndex } from "../src/ipc/region";
 import vectors from "./contracts.json";
 import { documentPacket, tilePixels, type Page, type Tile } from "../src/ipc/pdf";
+import { filterPapers, paperProgress, type PaperRecord } from "../src/ipc/library";
 import { layout, pageAt, project, readingPoint, visible } from "../src/reader/layout";
 import { browseReaderMode, escapeReaderMode, isReaderModePressed, toggleReaderMode, type ReaderMode } from "../src/reader/selectionMode";
 
@@ -59,7 +60,7 @@ const unitPage: Page = {
 
 it("validates canonical IDs and effective geometry on received documents", () => {
   const parse = (docId: string, fields: object = {}) => documentPacket(key, packet({
-    data: { docId, name: "units.pdf", docHandle: "h", pageCount: 1, pages: [{ ...unitPage, ...fields }] },
+    data: { docId, name: "units.pdf", docHandle: "h", pageCount: 1, lastPageIndex: 0, pages: [{ ...unitPage, ...fields }] },
   }, 0));
   expect(parse(vectors.docId).pages[0]).toEqual(unitPage);
   for (const bad of vectors.invalidDocIds) expect(() => parse(bad)).toThrow("PROTOCOL_ERROR");
@@ -67,6 +68,19 @@ it("validates canonical IDs and effective geometry on received documents", () =>
     { geometryVersion: "v2" }, { geometryVersion: undefined }, { pdfRotate: 45 }, { cropBox: [10, 20, 310, 420, 100] }]) {
     expect(() => parse(vectors.docId, bad)).toThrow("PROTOCOL_ERROR");
   }
+});
+
+it("filters the paper list and formats the persisted physical page", () => {
+  const records: PaperRecord[] = [{
+    docId: vectors.docId as PaperRecord["docId"], path: "/tmp/a.pdf", title: "Graph Neural Networks", hasCustomTitle: false,
+    pageIndex: 4, pageCount: 12, firstOpened: 1, lastOpened: 2, pathExists: true,
+  }, {
+    docId: `sha256:${"b".repeat(64)}` as PaperRecord["docId"], path: "/tmp/b.pdf", title: "Other Paper", hasCustomTitle: true,
+    pageIndex: 0, pageCount: 3, firstOpened: 1, lastOpened: 1, pathExists: false,
+  }];
+  expect(filterPapers(records, "graph")).toEqual([records[0]]);
+  expect(filterPapers(records, "")).toEqual(records);
+  expect(paperProgress(records[0]!)).toBe("第 5 / 12 页");
 });
 
 it.each(vectors.projections)("matches PDFium at zoom $zoom, DPR $dpr, U=$unit", ({ pt, unit, zoom, dpr, px, edge }) => {

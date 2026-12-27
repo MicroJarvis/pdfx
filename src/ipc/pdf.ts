@@ -21,6 +21,7 @@ export interface Document {
   name: string;
   pageCount: number;
   pages: Page[];
+  lastPageIndex: number;
 }
 
 export interface View {
@@ -69,16 +70,16 @@ export function shortDigest(id: DocId) {
   return id.slice("sha256:".length, "sha256:".length + 16);
 }
 
-export async function openDocument(): Promise<Document> {
+export async function openDocument(path?: string): Promise<Document> {
   const key = envelope(await invoke<number>("document_epoch") + 1);
-  return documentPacket(key, await invoke<ArrayBuffer>("open_document", { key }));
+  return documentPacket(key, await invoke<ArrayBuffer>("open_document", { key, path: path ?? null }));
 }
 
 export function documentPacket(key: Envelope, buffer: ArrayBuffer): Document {
   const { data, pixels } = unpack(key, buffer);
   protocol(!pixels.length && Array.isArray(data.pages) && data.pages.length === data.pageCount &&
     data.pageCount > 0 && data.pageCount <= 10000 && typeof data.name === "string" && typeof data.docHandle === "string" &&
-    isDocId(data.docId));
+    isDocId(data.docId) && Number.isInteger(data.lastPageIndex) && data.lastPageIndex >= 0 && data.lastPageIndex < data.pageCount);
   data.pages.forEach((page: Page, i: number) => {
     protocol([page.mediaBox, page.cropBox].every(rect =>
       Array.isArray(rect) && rect.length === 4 && rect.every(Number.isFinite)));

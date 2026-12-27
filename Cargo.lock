@@ -2157,6 +2157,7 @@ version = "0.1.0"
 dependencies = [
  "pdfx-assistant",
  "pdfx-contracts",
+ "pdfx-library",
  "pdfx-pdf-worker",
  "rfd",
  "serde",
@@ -2196,6 +2197,9 @@ name = "pdfx-library"
 version = "0.1.0"
 dependencies = [
  "pdfx-contracts",
+ "pdfx-paper",
+ "rusqlite",
+ "serde",
 ]
 
 [[package]]

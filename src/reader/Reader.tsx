@@ -1,10 +1,12 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { indexViewport, openDocument, renderTile, shortDigest, type Document, type Tile, type View } from "../ipc/pdf";
+import { listPapers, removePaper, setPaperTitle, updatePaperProgress, type PaperRecord } from "../ipc/library";
 import { cropRegion, selectText, type EvidencePill, type TextSelectionRequest } from "../ipc/selection";
 import { geometryVersion } from "../ipc/region";
 import { AgentSidebar } from "./AgentSidebar";
 import { layout, pageAt, pointsToCss, project, readingPoint, visible, type Bounds, type Layout } from "./layout";
+import { PaperLibraryList } from "./PaperLibraryList";
 import { browseReaderMode, escapeReaderMode, isReaderModePressed, toggleReaderMode, type ReaderMode, type SelectableReaderMode } from "./selectionMode";
 
 const errorCode = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -251,6 +253,7 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
   const [mode, setMode] = useState<ReaderMode>("browse");
   const [pills, setPills] = useState<EvidencePill[]>([]);
   const [agentOpen, setAgentOpen] = useState(false);
+  const initialPageApplied = useRef(false);
   const fail = useCallback((reason: unknown) => {
     const code = errorCode(reason);
     if (code === "PDF_LOCKED" || code === "DENIED") revoke(reason);
@@ -394,6 +397,16 @@ function Viewer({ doc, opening, revoke }: { doc: Document; opening: boolean; rev
       setBox(next);
     }
   };
+  useLayoutEffect(() => {
+    if (!box.width || initialPageApplied.current) return;
+    initialPageApplied.current = true;
+    if (doc.lastPageIndex > 0) jump(Math.min(doc.lastPageIndex, doc.pageCount - 1));
+  }, [box.width, doc.docHandle, doc.lastPageIndex, doc.pageCount, pages]);
+
+  useEffect(() => {
+    if (opening) return;
+    void updatePaperProgress(doc.docId, current).catch(() => {});
+  }, [doc.docId, current, opening]);
   const first = pageAt(pages, logicalTop);
   const last = pageAt(pages, logicalTop + box.height);
   const revision = useRef(0);
@@ -479,38 +492,67 @@ export function Reader() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const desktop = isTauri();
+  const [papers, setPapers] = useState<PaperRecord[]>([]);
+  const refreshPapers = useCallback(async () => {
+    if (!desktop) return;
+    try {
+      setPapers(await listPapers());
+    } catch {
+      setPapers([]);
+    }
+  }, [desktop]);
+  useEffect(() => { void refreshPapers(); }, [refreshPapers]);
   const revoke = useCallback((reason: unknown) => {
     setDoc(undefined);
     setError(message(reason));
   }, []);
-  async function open() {
+  async function open(record?: PaperRecord) {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      setDoc(await openDocument());
+      const opened = await openDocument(record?.pathExists ? record.path : undefined);
+      if (record && opened.docId !== record.docId) {
+        setDoc(undefined);
+        setError("重新定位的文件指纹与原论文不一致，请选择原 PDF。");
+      } else {
+        setDoc(opened);
+      }
+      void refreshPapers();
+      for (const delay of [350, 1500, 4000]) {
+        window.setTimeout(() => void refreshPapers(), delay);
+      }
     } catch (reason) {
       if (errorCode(reason) !== "CANCELLED") revoke(reason);
     } finally { setBusy(false); }
   }
-  const button = <button className="open" onClick={open} disabled={busy || !desktop}>
+  const button = <button className="open" onClick={() => void open()} disabled={busy || !desktop}>
     {busy ? "正在打开…" : "打开 PDF"}</button>;
+  const currentPaper = papers.find(paper => paper.docId === doc?.docId);
   return <div className="reader">
-    <header><strong>PDFX</strong><span>{doc?.name ?? "本地阅读"}</span>{doc && button}</header>
-    {doc ? <Viewer key={doc.docHandle} doc={doc} opening={busy} revoke={revoke} /> :
-      <main className="empty">
-        <svg width="110" height="128" viewBox="0 0 110 128" aria-hidden="true">
-          <g stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
-            <rect x="14" y="15" width="74" height="99" rx="6" fill="#dfeae4" transform="rotate(-9 51 64)" />
-            <rect x="26" y="11" width="74" height="99" rx="6" fill="white" />
-            <path d="M39 30h26M39 43h48M39 51h48M39 59h37M39 85h48M39 93h30" />
-            <path d="M39 72h48" stroke="#e4b442" strokeWidth="8" />
-          </g>
-        </svg>
-        <h1>打开本地文档</h1>
-        <p>{desktop ? "保留原版排版，原文件始终只读。" : "请在桌面应用中打开 PDF。"}</p>
-        {button}
-        {error && <p role="alert">{error}</p>}
-      </main>}
+    <header><strong>PDFX</strong><span>{currentPaper?.title ?? doc?.name ?? "本地阅读"}</span>{doc && button}</header>
+    <div className="reader-body">
+      <PaperLibraryList records={papers} currentDocId={doc?.docId}
+        onOpen={record => void open(record)}
+        onRename={(record, title) => { void setPaperTitle(record.docId, title).then(refreshPapers); }}
+        onRemove={record => { void removePaper(record.docId).then(refreshPapers); }} />
+      <div className="reader-center">
+        {doc ? <Viewer key={doc.docHandle} doc={doc} opening={busy} revoke={revoke} /> :
+          <main className="empty">
+            <svg width="110" height="128" viewBox="0 0 110 128" aria-hidden="true">
+              <g stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
+                <rect x="14" y="15" width="74" height="99" rx="6" fill="#dfeae4" transform="rotate(-9 51 64)" />
+                <rect x="26" y="11" width="74" height="99" rx="6" fill="white" />
+                <path d="M39 30h26M39 43h48M39 51h48M39 59h37M39 85h48M39 93h30" />
+                <path d="M39 72h48" stroke="#e4b442" strokeWidth="8" />
+              </g>
+            </svg>
+            <h1>打开本地文档</h1>
+            <p>{desktop ? "保留原版排版，原文件始终只读。" : "请在桌面应用中打开 PDF。"}</p>
+            {button}
+            {error && <p role="alert">{error}</p>}
+          </main>}
+      </div>
+    </div>
   </div>;
 }
