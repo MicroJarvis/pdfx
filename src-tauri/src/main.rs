@@ -2081,7 +2081,7 @@ mod agent_tests {
         .unwrap();
 
         let stored = native.lock().unwrap();
-        for id in [text_id, crop_id, "figure-1"] {
+        for (id, page_index) in [(text_id, 0), (crop_id, 1), ("figure-1", 2)] {
             let resolved = resolve_registered_anchor(
                 &stored,
                 &session.doc_handle,
@@ -2092,6 +2092,7 @@ mod agent_tests {
             .unwrap();
             assert_eq!(resolved["state"], "valid");
             assert_eq!(resolved["snapshot"]["anchorId"], id);
+            assert_eq!(resolved["snapshot"]["pageIndex"], page_index);
         }
         assert!(matches!(
             local["figure-1"].kind,

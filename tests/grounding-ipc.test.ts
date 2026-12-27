@@ -44,36 +44,49 @@ it("loads page backlinks from the native registry", async () => {
 });
 
 it("keeps production evidence IDs intact through resolve and backlink IPC", async () => {
-  const ids = [
-    "text_123e4567-e89b-12d3-a456-426614174000_12",
-    "crop_123e4567-e89b-12d3-a456-426614174000",
-    "figure-1",
+  const evidencePages = [
+    { anchorId: "text_123e4567-e89b-12d3-a456-426614174000_12", pageIndex: 0 },
+    { anchorId: "crop_123e4567-e89b-12d3-a456-426614174000", pageIndex: 1 },
+    { anchorId: "figure-1", pageIndex: 2 },
   ];
   invoke.mockResolvedValue({ state: "valid" });
 
-  for (const anchorId of ids) {
+  for (const { anchorId } of evidencePages) {
     await expect(resolveAnchor(doc, anchorId)).resolves.toEqual({ state: "valid" });
   }
 
-  invoke.mockResolvedValueOnce(["answer-production"]);
-  await expect(listBacklinks({ ...doc, pageCount: 3 }, 2)).resolves.toEqual(["answer-production"]);
+  for (const { anchorId, pageIndex } of evidencePages) {
+    const turnId = `turn-for-${anchorId}`;
+    invoke.mockResolvedValueOnce([turnId]);
+    await expect(listBacklinks({ ...doc, pageCount: 3 }, pageIndex)).resolves.toEqual([turnId]);
+  }
 
   expect(invoke).toHaveBeenNthCalledWith(1, "resolve_anchor", {
     key: expect.objectContaining({ v: 1, epoch: 7, seq: 0 }),
     docHandle: "handle-1",
-    anchorId: ids[0],
+    anchorId: evidencePages[0]?.anchorId,
   });
   expect(invoke).toHaveBeenNthCalledWith(2, "resolve_anchor", {
     key: expect.objectContaining({ v: 1, epoch: 7, seq: 0 }),
     docHandle: "handle-1",
-    anchorId: ids[1],
+    anchorId: evidencePages[1]?.anchorId,
   });
   expect(invoke).toHaveBeenNthCalledWith(3, "resolve_anchor", {
     key: expect.objectContaining({ v: 1, epoch: 7, seq: 0 }),
     docHandle: "handle-1",
-    anchorId: ids[2],
+    anchorId: evidencePages[2]?.anchorId,
   });
   expect(invoke).toHaveBeenNthCalledWith(4, "list_backlinks", {
+    key: expect.objectContaining({ v: 1, epoch: 7, seq: 0 }),
+    docHandle: "handle-1",
+    pageIndex: 0,
+  });
+  expect(invoke).toHaveBeenNthCalledWith(5, "list_backlinks", {
+    key: expect.objectContaining({ v: 1, epoch: 7, seq: 0 }),
+    docHandle: "handle-1",
+    pageIndex: 1,
+  });
+  expect(invoke).toHaveBeenNthCalledWith(6, "list_backlinks", {
     key: expect.objectContaining({ v: 1, epoch: 7, seq: 0 }),
     docHandle: "handle-1",
     pageIndex: 2,
