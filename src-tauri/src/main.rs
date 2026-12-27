@@ -351,8 +351,11 @@ struct AgentStreamInput {
 }
 
 #[derive(serde::Deserialize, Default)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct EmptyToolArgs {}
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+struct DocumentOutlineToolArgs {
+    #[serde(rename = "include_entities", default)]
+    _include_entities: Option<bool>,
+}
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -1247,7 +1250,7 @@ fn plan_agent_tool(
     }
     match call.name.as_str() {
         "get_document_outline" => {
-            let _: EmptyToolArgs = parse_tool_args(call)?;
+            let _: DocumentOutlineToolArgs = parse_tool_args(call)?;
             Ok(disclosure(call, all_session_pages(session), Vec::new()))
         }
         "read_page_range" => {
@@ -1340,7 +1343,7 @@ fn execute_agent_tool(
     }
     match call.name.as_str() {
         "get_document_outline" => {
-            let _: EmptyToolArgs = parse_tool_args(call)?;
+            let _: DocumentOutlineToolArgs = parse_tool_args(call)?;
             let pages = (0..session.page_count).collect::<Vec<_>>();
             let output = json!({
                 "docId": session.doc_id,
