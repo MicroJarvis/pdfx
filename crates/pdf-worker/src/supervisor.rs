@@ -509,6 +509,11 @@ impl Supervisor {
         } else {
             (end, end_uv, start, start_uv)
         };
+        for (page, [x, y]) in [(&pages[0], start_uv), (pages.last().unwrap(), end_uv)] {
+            if page.diagnostic.intersects([x, y, x, y]) {
+                return Err(ErrorCode::Corrupt);
+            }
+        }
         let start_position = nearest_body_position(&pages[0], start_uv).unwrap_or(0);
         let end_position = nearest_body_position(pages.last().unwrap(), end_uv).unwrap_or(0);
         let group_id = Uuid::new_v4().to_string();

@@ -808,6 +808,10 @@ async fn spanning_abstract_and_review_numbers_at_every_publication() {
 #[path = "index/margins.rs"]
 mod margins;
 
+#[path = "index/hard.rs"]
+mod hard;
+#[path = "../../../tests/hard_pdf.rs"]
+mod hard_pdf;
 #[path = "index/mixed.rs"]
 mod mixed;
 

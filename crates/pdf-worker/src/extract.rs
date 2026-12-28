@@ -3,7 +3,7 @@ use super::Open;
 use pdfium_render::prelude::*;
 use pdfx_contracts::{ErrorCode, ErrorCode::GeometryUnsafe, PageIndex};
 use pdfx_geometry::Visible;
-use pdfx_paper::{Glyph, MAX_CHARS, encode};
+use pdfx_paper::{Glyph, MAX_CHARS, PageKind, encode, suspicious};
 use pdfx_pdf_worker::wire::{Extraction, MAX_GRAPHICS, Reply, Response};
 
 use pdfx_paper::academic::{Bookmark, Features, Link, Target};
@@ -58,7 +58,7 @@ fn bookmarks(doc: &Open<'_>) -> Vec<Bookmark> {
         }
         if let Some(title) = item
             .title()
-            .filter(|s| !s.trim().is_empty() && s.len() <= 512)
+            .filter(|s| !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(suspicious))
             && let Some(target) = destination(doc, item.destination(), item.action())
         {
             result.push(Bookmark {
@@ -96,13 +96,22 @@ pub fn extract(doc: &Open<'_>, index: u32, payload: &mut Vec<u8>) -> Reply {
     if count < 0 {
         return Err(ErrorCode::Corrupt);
     }
-    if count as usize > MAX_CHARS {
-        return Err(ErrorCode::Limit);
-    }
     let mut features = Features {
         size: info.visual_points(),
         ..Default::default()
     };
+    if count as usize > MAX_CHARS {
+        // A page-local limit must not abort the rest of the document.
+        features.diagnostic.kind = PageKind::Limited;
+        *payload = encode(&Extraction {
+            glyphs: vec![],
+            features,
+        })?;
+        return Ok(Response::Extracted {
+            page_index: index,
+            size: payload.len(),
+        });
+    }
     if index == 0 {
         features.bookmarks = bookmarks(doc);
     }
@@ -129,15 +138,15 @@ pub fn extract(doc: &Open<'_>, index: u32, payload: &mut Vec<u8>) -> Reply {
     let [ml, mb, mr, mt] = info.media_box;
     let [cl, cb, cr, ct] = info.crop_box;
     for c in text.chars().iter() {
-        let ch = match c.unicode_char() {
-            Some('\u{2}' | '\u{fffe}') if c.is_hyphen().unwrap_or(false) => '-',
-            Some(ch) if !ch.is_control() && ch != '\u{fffd}' => ch,
-            _ => continue,
-        };
-        // Pinned pdfium-render 0.9.8 returns Ok(true) for native status 0 (valid).
-        if c.is_generated().unwrap_or(true) || !c.has_unicode_map_error().unwrap_or(false) {
+        if c.is_generated().unwrap_or(true) {
             continue;
         }
+        // Pinned pdfium-render 0.9.8 returns Ok(true) for native status 0 (valid).
+        let ch = match c.unicode_char() {
+            Some('\u{2}' | '\u{fffe}') if c.is_hyphen().unwrap_or(false) => '-',
+            Some(ch) if c.has_unicode_map_error().unwrap_or(false) && !suspicious(ch) => ch,
+            _ => char::REPLACEMENT_CHARACTER,
+        };
         let m = c.matrix().map_err(|_| GeometryUnsafe)?;
         let angle = (-m.b()).atan2(m.a()).to_degrees() / 90.;
         if !angle.is_finite() || (angle - angle.round()).abs() > 0.001 {
@@ -146,6 +155,27 @@ pub fn extract(doc: &Open<'_>, index: u32, payload: &mut Vec<u8>) -> Reply {
         }
         let orientation = (angle.round() as i32).rem_euclid(4);
         let em = f64::from(c.unscaled_font_size().value * m.c().hypot(m.d())) * info.user_unit;
+        use PdfPageTextRenderMode::*;
+        let invisible_ink = |color: PdfColor| {
+            color.alpha() < 12 || color.red().min(color.green()).min(color.blue()) >= 250
+        };
+        let hidden = match c.render_mode() {
+            Ok(Invisible | InvisibleClipping | Unknown) | Err(_) => true,
+            Ok(StrokedUnfilled | StrokedUnfilledClipping) => {
+                c.stroke_color().is_ok_and(invisible_ink)
+            }
+            Ok(FilledThenStroked | FilledThenStrokedClipping) => {
+                c.fill_color().is_ok_and(invisible_ink) && c.stroke_color().is_ok_and(invisible_ink)
+            }
+            _ => c.fill_color().is_ok_and(invisible_ink),
+        };
+        if hidden || em < 2.0 {
+            features.diagnostic.hidden += 1;
+            continue;
+        }
+        if suspicious(ch) {
+            features.diagnostic.undecodable += 1;
+        }
         let (x, y) = c.origin().map_err(|_| GeometryUnsafe)?;
         let (x, y) = (f64::from(x.value), f64::from(y.value));
         let baseline = match orientation {
@@ -176,6 +206,7 @@ pub fn extract(doc: &Open<'_>, index: u32, payload: &mut Vec<u8>) -> Reply {
             bounds(tight)
         };
         let Some(rect) = visible.glyph(raw)? else {
+            features.diagnostic.hidden += 1;
             continue;
         };
         let g = Glyph {
@@ -217,7 +248,9 @@ pub fn extract(doc: &Open<'_>, index: u32, payload: &mut Vec<u8>) -> Reply {
     // Use the same crop, unit and intrinsic rotation as glyph extraction. No
     // image decoding, rendering or pixels cross the text indexing pipe.
     let mut graphics = Vec::new();
-    if !glyphs.is_empty() {
+    // Discrete union, so repeated or tiled images do not inflate coverage.
+    let mut coverage = [0_u64; 64];
+    {
         for object in page.objects().iter() {
             if matches!(object, PdfPageObject::Text(_)) {
                 continue;
@@ -249,12 +282,22 @@ pub fn extract(doc: &Open<'_>, index: u32, payload: &mut Vec<u8>) -> Reply {
             {
                 continue;
             }
+            if matches!(object, PdfPageObject::Image(_)) {
+                let cell = |value: f64| (value * 64.).round() as usize;
+                let mask = u64::MAX.checked_shl(cell(l) as u32).unwrap_or(0)
+                    & u64::MAX.checked_shr((64 - cell(right)) as u32).unwrap_or(0);
+                for row in &mut coverage[cell(t)..cell(b)] {
+                    *row |= mask;
+                }
+            }
             graphics.push(rect.bounds());
             if graphics.len() == MAX_GRAPHICS {
                 break;
             }
         }
     }
+    features.diagnostic.image_percent =
+        (coverage.iter().map(|x| x.count_ones()).sum::<u32>() * 100 / 4096) as u8;
     features.graphics = graphics;
     *payload = encode(&Extraction { glyphs, features })?;
     Ok(Response::Extracted {

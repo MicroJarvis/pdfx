@@ -55,7 +55,7 @@ fn rotated_pdf(content: &str, geometry: &str) -> Vec<u8> {
     pdf.into_bytes()
 }
 
-async fn render_page(h: &Supervisor, doc: &Document, i: u32) -> ([u32; 2], Vec<u8>) {
+pub(super) async fn render_page(h: &Supervisor, doc: &Document, i: u32) -> ([u32; 2], Vec<u8>) {
     let args = Render {
         page_index: i,
         view_rev: 1,
@@ -98,6 +98,7 @@ async fn mixed_page_graphics() {
     } else {
         fs::write(&path, &bytes).unwrap();
     }
+    let _preserved = super::hard_pdf::Sample::capture(path.clone());
     let before = sha256(&bytes);
     let doc = open(&h, 1, path.clone()).await.unwrap();
     let mut violations = vec![];
@@ -195,10 +196,15 @@ async fn mixed_page_graphics() {
     }
     // Older paper-4 entries may have incomplete table bounds.
     let db = rusqlite::Connection::open(dir.join("cache.sqlite")).unwrap();
-    for (epoch, old) in [(3, "/"), (4, "/mask-1/"), (5, "/mask-2/"), (6, "/mask-3/")] {
+    for (epoch, old) in [
+        (3, "/paper-4/mask-4/"),
+        (4, "/paper-4/mask-1/"),
+        (5, "/paper-4/mask-2/"),
+        (6, "/paper-4/mask-3/"),
+    ] {
         for table in ["text_page", "academic_index"] {
             db.execute(
-                &format!("UPDATE {table} SET cache_key=replace(cache_key,'/mask-4/',?1)"),
+                &format!("UPDATE {table} SET cache_key=replace(cache_key,'/paper-5/mask-5/',?1)"),
                 [old],
             )
             .unwrap();
@@ -403,6 +409,7 @@ async fn check_ruled_page(name: &str, content: &str, labels: &[[&str; 2]], prose
     } else {
         fs::write(&path, &bytes).unwrap();
     }
+    let _preserved = super::hard_pdf::Sample::capture(path.clone());
     let doc = open(&h, 1, path.clone()).await.unwrap();
     let mut violations = vec![];
     for i in 0..4 {

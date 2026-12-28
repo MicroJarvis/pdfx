@@ -9,6 +9,7 @@ type Bounds = [f64; 4];
 pub const CONFIRMED: f32 = 0.75;
 #[derive(Debug, Serialize, Deserialize, Default)]
 pub struct Features {
+    pub diagnostic: super::Diagnostic,
     pub size: [f64; 2],
     pub graphics: Vec<Bounds>,
     pub links: Vec<Link>,
@@ -40,7 +41,8 @@ impl Features {
                 && t.point
                     .is_none_or(|p| p.iter().all(|v| (0.0..=1.0).contains(v)))
         };
-        self.size.iter().all(|v| v.is_finite() && *v > 0.)
+        self.diagnostic.valid()
+            && self.size.iter().all(|v| v.is_finite() && *v > 0.)
             && self.links.len() <= 512
             && self.bookmarks.len() <= 512
             && self.bold.len() <= super::MAX_CHARS
@@ -205,6 +207,9 @@ fn page_lines(page: &PageText, f: &Features) -> Vec<LineInfo> {
                 if !text.is_empty()
                     && !text.ends_with(' ')
                     && !c.ch.is_whitespace()
+                    // A narrow digit (notably Helvetica 1) has generous side
+                    // bearings. Do not synthesize a gap before its punctuation.
+                    && !(matches!(c.ch, '.' | ':' | '：') && text.ends_with(|ch:char|ch.is_ascii_digit()))
                     && (r[0] - right) * width > c.em * 0.19
                 {
                     text.push(' ');

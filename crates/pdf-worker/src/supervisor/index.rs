@@ -9,6 +9,11 @@ use tokio::{runtime::Handle, sync::watch};
 #[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexStatus {
+    pub scanned_pages: usize,
+    pub diagnostics: BTreeMap<u32, PageNotice>,
+    pub peak_pending_pages: usize,
+    pub peak_batch_glyphs: usize,
+    pub batches: usize,
     pub ready: bool,
     pub pages: usize,
     pub cached: bool,
@@ -16,6 +21,28 @@ pub struct IndexStatus {
     pub open_us: u64,
     pub tier0_us: Option<u64>,
     pub tier1_us: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageNotice {
+    kind: pdfx_paper::PageKind,
+    hint: &'static str,
+    hidden: u32,
+    corrupted: usize,
+    image_percent: u8,
+}
+impl From<&PageText> for PageNotice {
+    fn from(page: &PageText) -> Self {
+        let d = &page.diagnostic;
+        Self {
+            kind: d.kind,
+            hint: d.hint(),
+            hidden: d.hidden,
+            corrupted: d.corrupted.len(),
+            image_percent: d.image_percent,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,6 +71,25 @@ pub(super) struct Job {
 }
 
 impl Supervisor {
+    pub fn scan_count(&self, epoch: u32, handle: &str) -> Result<usize, ErrorCode> {
+        let session = self.session.lock().unwrap();
+        session.authorize(epoch, handle)?;
+        Ok(session.index.as_ref().map_or(0, |j| j.status.scanned_pages))
+    }
+
+    pub fn check_document(&self, epoch: u32, handle: &str, id: &str) -> Result<(), ErrorCode> {
+        let session = self.session.lock().unwrap();
+        session.authorize(epoch, handle)?;
+        if session
+            .snapshot
+            .as_ref()
+            .is_none_or(|s| s.data.doc_id.as_str() != id)
+        {
+            return Err(ErrorCode::StaleHandle);
+        }
+        Ok(())
+    }
+
     pub fn with_cache(mut self, cache_dir: PathBuf) -> Self {
         self.cache = Some(Store::new(cache_dir));
         self
@@ -77,7 +123,25 @@ impl Supervisor {
             job.graphics.clear();
             job.window.send_replace(Window { rev, first, last });
         }
-        Ok(job.status.clone())
+        let mut status = job.status.clone();
+        status.diagnostics = job
+            .visible
+            .iter()
+            .filter(|(i, _)| (first..=last).contains(i))
+            .map(|(&id, p)| (id, PageNotice::from(p.as_ref())))
+            .collect();
+        if status.ready {
+            for id in first..=last {
+                status.diagnostics.entry(id).or_insert(PageNotice {
+                    kind: pdfx_paper::PageKind::Limited,
+                    hint: "视口文字过密，请缩小页范围或框选原图。",
+                    hidden: 0,
+                    corrupted: 0,
+                    image_percent: 0,
+                });
+            }
+        }
+        Ok(status)
     }
 
     /// The index may retain two neighbours on either side. Automatic
@@ -288,7 +352,9 @@ impl Run {
             }
         })?;
         let p = &doc.data.pages[id as usize];
-        let layout = Layout::new(id, glyphs, [p.width, p.height]).with_graphics(&features.graphics);
+        let layout = Layout::new(id, glyphs, [p.width, p.height])
+            .diagnose(features.diagnostic.clone(), !features.graphics.is_empty())
+            .with_graphics(&features.graphics);
         if doc.data.page_count <= 100 {
             self.features.insert(id, features);
         }
@@ -300,18 +366,28 @@ impl Run {
         // A new database needs durable schema writes. Do not put these
         // writes ahead of the first viewport on an empty cache.
         let mut academic = None;
+        let mut scanned = 0;
         let cached = store.exists()
             && store.with(&self.snap.data, |db| {
                 if !db.complete(n as usize).map_err(io)? {
                     return Ok(false);
                 }
-                if n <= 100 {
+                let (count, has_academic) = db.summary().map_err(io)?;
+                if count > n as usize {
+                    return Err(ErrorCode::IoFailed);
+                }
+                scanned = count;
+                if has_academic {
                     academic = db.read_academic().map_err(io)?.map(Arc::new);
-                    // Old text-only snapshots do not contain links or artwork.
+                    // Rebuild a missing or damaged promised structure, but keep
+                    // text-only cache hits for documents over the parsing budget.
                     return Ok(academic.is_some());
                 }
                 Ok(true)
             })?;
+        if !cached {
+            scanned = 0;
+        }
         let mut done = if cached { n } else { 0 };
         let mut pending = BTreeMap::<u32, Layout>::new();
         let mut shown = None;
@@ -319,18 +395,27 @@ impl Run {
         loop {
             let window = *self.window.borrow_and_update();
             if shown != Some(window) {
-                let wanted: Vec<_> = window.priority(n).collect();
+                let mut wanted: Vec<_> = window.priority(n).collect();
                 // Discard obsolete speculative pages on a fast scroll. Keep
                 // the current background batch bounded even for 10k pages.
-                pending.retain(|&id, _| {
+                let mut retained = 0;
+                pending.retain(|&id, page| {
+                    if (done.saturating_sub(EDGE_RADIUS)..done).contains(&id) {
+                        return true;
+                    }
+                    if (done..done + batch(n) + EDGE_RADIUS).contains(&id)
+                        && retained < GLYPH_BUDGET
+                    {
+                        retained += page.glyph_count();
+                        return true;
+                    }
                     wanted.contains(&id)
-                        || (done.saturating_sub(EDGE_RADIUS)..done + batch(n) + EDGE_RADIUS)
-                            .contains(&id)
                 });
                 let mut visible = HashMap::new();
                 let mut graphics = HashMap::new();
                 let mut context = Context::default();
                 let mut count = 0;
+                let mut admitted = 0;
                 for &id in &wanted {
                     if self
                         .window
@@ -353,12 +438,20 @@ impl Run {
                             }
                         };
                         count += page.glyph_count();
-                        context.observe(page);
+                        if count <= GLYPH_BUDGET {
+                            context.observe(page);
+                        }
                     }
                     if count > GLYPH_BUDGET {
-                        return Err(ErrorCode::Limit);
+                        // Defer the rest of a dense window, without poisoning
+                        // the worker, disk index or subsequent smaller windows.
+                        visible.remove(&id);
+                        graphics.remove(&id);
+                        break;
                     }
+                    admitted += 1;
                 }
+                wanted.truncate(admitted);
                 if self
                     .window
                     .has_changed()
@@ -384,7 +477,9 @@ impl Run {
                     }
                     let mut nearby =
                         lo.max(id.saturating_sub(EDGE_RADIUS))..hi.min(id + EDGE_RADIUS + 1);
-                    if !nearby.any(|i| context.needs_edge_evidence(&pending[&i])) {
+                    if !nearby
+                        .any(|i| wanted.contains(&i) && context.needs_edge_evidence(&pending[&i]))
+                    {
                         continue;
                     }
                     if let Some(layout) = pending.get(&id) {
@@ -413,6 +508,9 @@ impl Run {
                         job.status.ready = true;
                         job.status.cached = cached;
                         job.status.pages = done as usize;
+                        job.status.scanned_pages = scanned;
+                        job.status.peak_pending_pages =
+                            job.status.peak_pending_pages.max(pending.len());
                         if job.status.tier0_us.is_none() {
                             job.status.tier0_us = Some(self.started.elapsed().as_micros() as u64);
                             start = Instant::now();
@@ -441,6 +539,9 @@ impl Run {
                 let Some(page) = pending.get(&end) else {
                     break;
                 };
+                if count + page.glyph_count() > GLYPH_BUDGET {
+                    break;
+                }
                 count += page.glyph_count();
                 end += 1;
             }
@@ -471,8 +572,14 @@ impl Run {
                 None
             };
             self.features.clear();
+            scanned += pages
+                .iter()
+                .filter(|page| page.diagnostic.kind == pdfx_paper::PageKind::Scan)
+                .count();
             store.with(&self.snap.data, |db| {
-                let tx = db.stage(&pages, &pending, parsed.as_deref()).map_err(io)?;
+                let tx = db
+                    .stage(&pages, &pending, parsed.as_deref(), scanned)
+                    .map_err(io)?;
                 // Invalidation and publication share a linearization point.
                 // A cancelled batch drops its transaction without a commit.
                 self.publish(|job| {
@@ -482,6 +589,11 @@ impl Run {
                             *slot = page;
                         }
                     }
+                    job.status.scanned_pages = scanned;
+                    job.status.peak_pending_pages =
+                        job.status.peak_pending_pages.max(pending.len());
+                    job.status.peak_batch_glyphs = job.status.peak_batch_glyphs.max(count);
+                    job.status.batches += 1;
                     job.status.pages = end as usize;
                     if end == n {
                         job.academic = parsed;

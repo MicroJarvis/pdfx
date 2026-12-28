@@ -322,7 +322,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const [sidebarMode, setSidebarMode] = useState<NonNullable<ReadingState["sidebarMode"]>>(initial?.sidebarMode ?? "agent");
   const showAnnotations = () => { setAgentOpen(true); setSidebarMode("annotations"); };
   const annotations = useAnnotations(doc, initial?.annotations, showAnnotations);
-  const draft = useRef(initial?.draft ?? { question: "", autoTools: true });
+  const draft = useRef({ question: initial?.draft?.question ?? "", autoTools: false });
   const [restored, setRestored] = useState(false);
   const [activeCitation, setActiveCitation] = useState<GroundedCitation>();
   const [academicHighlight, setAcademicHighlight] = useState<{ pageIndex: number; bbox: [number, number, number, number]; entityId?: string }>();
@@ -624,6 +624,13 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const last = pageAt(pages, logicalTop + box.height);
   const revision = useRef(0);
   const [index, setIndex] = useState("");
+  const [quality, setQuality] = useState<Awaited<ReturnType<typeof indexViewport>>>();
+  const notice = quality?.diagnostics?.[current];
+  const [selectionIssue, setSelectionIssue] = useState("");
+  const qualityHint = selectionIssue || (quality?.scannedPages === doc.pageCount
+    ? "扫描文档，无法检索文字。请手动框选原图。"
+    : notice?.hint || "");
+  const selectRegion = () => setMode("region");
   useEffect(() => {
     if (!restored || !box.height || opening) return;
     const rev = ++revision.current;
@@ -634,6 +641,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
         const status = await indexViewport(doc, rev, first, last);
         if (stopped) return;
         if (status.error) throw new Error(status.error);
+        setQuality(status);
         if (status.ready && status.pages === doc.pageCount) {
           setIndex("文字索引已就绪");
         } else {
@@ -646,6 +654,8 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
         else setIndex("文字索引不可用，请重新打开");
       }
     }
+    setQuality(undefined);
+    setSelectionIssue("");
     setIndex("");
     void update();
     return () => { stopped = true; clearTimeout(timer); };
@@ -680,10 +690,14 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     setTranslation(undefined);
     try {
       const selection = await pending;
+      if (revision === selectionRevision.current) setSelectionIssue("");
       setPills(old => [...old, ...selection.filter(pill => !old.some(item => item.id === pill.id))]);
       // A slow crop must never replace a more recent selection's bubble.
       if (revision === selectionRevision.current && selection.length) setTranslation({ pills: selection, preview: false });
-    } catch (error) { fail(error); }
+    } catch (error) {
+      if (errorCode(error) !== "CORRUPT") fail(error);
+      else if (revision === selectionRevision.current) setSelectionIssue("选区文字层损坏，无法引用或翻译。请手动框选原图。");
+    }
   }, [fail]);
   const removePill = (id: string) => {
     setPills(old => old.filter(pill => pill.id !== id));
@@ -830,6 +844,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
           <SidebarTabs mode={sidebarMode} select={next => { setAgentOpen(true); setSidebarMode(next); }} close={() => setAgentOpen(false)} />
           <div id="reader-sidebar-panel" className="agent-dock-panel" role="tabpanel" aria-label={sidebarTabs.find(tab => tab.mode === sidebarMode)?.label}>
           {restored && !opening && sidebarMode === "agent" && <AgentSidebar draft={draft} doc={doc} documentTitle={documentTitle} currentPage={current} pills={pills}
+            qualityHint={qualityHint} selectRegion={selectRegion}
             removePill={removePill} onError={fail}
             onAnnotate={annotations.canAdd ? message => annotations.answer(message, current) : undefined}
             onCitation={onCitation}
@@ -888,7 +903,9 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
           close={dismissTranslation} onPanelChange={setPanelOpen} onPin={pinPill} />}
       </div>
     </div>
-    <footer>{translating ? <TranslationStatus queue={queue} doc={doc} cancel={() => setTranslationMode("original")} />
+    <footer>{qualityHint && <button type="button" title={qualityHint} onClick={selectRegion}>
+      {qualityHint.split("。")[0]} · 框选看图
+    </button>}{translating ? <TranslationStatus queue={queue} doc={doc} cancel={() => setTranslationMode("original")} />
       : <><span>只读 · {dpr}×</span><span data-index={index}>{index}</span><code title={doc.docId}>SHA-256　{shortDigest(doc.docId)}…</code></>}</footer>
   </>;
 }

@@ -40,6 +40,8 @@ import { groundingTextParts, listBacklinks, type GroundedCitation } from "../ipc
 import type { AgentDraft } from "./DocumentTabs";
 
 interface AgentSidebarProps {
+  qualityHint?: string;
+  selectRegion?: () => void;
   draft?: React.RefObject<AgentDraft>;
   doc: Document;
   documentTitle: string;
@@ -362,6 +364,7 @@ function safeMarkdownUrl(value: string, key: string) {
 }
 
 export function AgentSidebar({
+  qualityHint, selectRegion,
   doc,
   draft,
   documentTitle,
@@ -386,7 +389,11 @@ export function AgentSidebar({
   const [visionCapability, setVisionCapability] = useState<Capability>("unknown");
   const [toolCapability, setToolCapability] = useState<Capability>();
   const [magpieAvailable, setMagpieAvailable] = useState<boolean>();
-  const [autoTools, setAutoTools] = useState(() => draft?.current.autoTools ?? true);
+  const [autoTools, setAutoTools] = useState(() => draft?.current.autoTools ?? false);
+  const [imageGrant, setImageGrant] = useState("");
+  const imageIds = pills.filter(p => p.image).map(p => p.id);
+  const grantKey = JSON.stringify([doc.docHandle, doc.epoch, modelId, protocol, imageIds]);
+  const sendImages = visionCapability === "supported" && imageGrant === grantKey;
   const [busy, setBusy] = useState(false);
   const [contextStatus, setContextStatus] = useState<"ready" | "building" | "unavailable">("ready");
   const [view, setView] = useState<AgentView>("conversation");
@@ -697,6 +704,7 @@ export function AgentSidebar({
         if (discovery.current === requestId) discovery.current = undefined;
       }
     }
+    setImageGrant("");
     streamId.current = nextStream;
     const user: AgentStoredMessage = { id: messageId(), role: "user", text, createdAt: Date.now() };
     const answerId = messageId();
@@ -710,7 +718,8 @@ export function AgentSidebar({
         protocol: selected.protocol,
         modelId: selected.modelId,
         question: text,
-        contextPills: contextPillInputs(pills, doc.docId, selected.visionCapability),
+        confirmedImages: sendImages ? imageIds : [],
+        contextPills: contextPillInputs(pills, doc.docId, sendImages ? selected.visionCapability : "unsupported"),
         sessionId,
         docHandle: doc.docHandle,
         currentPage,
@@ -836,7 +845,14 @@ export function AgentSidebar({
     </header>
     {view === "settings" ? settingsView : <>
       {configurationNotice && <div className="agent-status-notice" role="status"><span>{discoveryError || noticeText}</span><button type="button" onClick={() => setView(toggleAgentView(view))}>打开配置</button></div>}
+      {qualityHint && <div className="agent-status-notice" role="status"><span>{qualityHint}</span>
+        <button type="button" onClick={selectRegion}>框选原图</button></div>}
       <div className="agent-pills" aria-label="已附材料">
+        {imageIds.length > 0 && (visionCapability === "supported"
+          ? <label><input type="checkbox" disabled={busy} checked={sendImages}
+              onChange={event => setImageGrant(event.target.checked ? grantKey : "")} />
+              仅本次允许 Magpie 向 {modelId} 转发当前文档的 {imageIds.length} 张截图</label>
+          : <span>视觉能力未确认或不支持，截图仅本地预览</span>)}
         {pills.length ? pills.map(pill => <button key={pill.id} onClick={() => removePill(pill.id)} title="移除材料">{pill.image ? "截图" : "选区"} · P{pill.pageIndex + 1} ×</button>) : <span>未附原文或截图</span>}
       </div>
       <div className="agent-messages" aria-live="polite">

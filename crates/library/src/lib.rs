@@ -483,7 +483,7 @@ fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PaperRecord> {
 
 fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch("PRAGMA synchronous=NORMAL;")?;
-    if connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? >= 2 {
+    if connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? >= 3 {
         return Ok(());
     }
     connection.execute_batch("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;
@@ -547,7 +547,9 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS watched_files(
         path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, doc_id TEXT
-    ); PRAGMA user_version=2; COMMIT;",
+    );
+    UPDATE papers SET body_text=NULL,body_excerpt=NULL WHERE body_text IS NOT NULL OR body_excerpt IS NOT NULL;
+    PRAGMA user_version=3; COMMIT;",
     )
 }
 
@@ -865,6 +867,7 @@ mod tests {
             });
         }
         PageText {
+            diagnostic: Default::default(),
             page_index: 0,
             glyphs,
             lines: ranges,
@@ -879,6 +882,20 @@ mod tests {
             std::process::id(),
             now_millis()
         ))
+    }
+
+    #[test]
+    fn review_numbers_cannot_become_title_or_search_text() {
+        let mut page = page(&[
+            ("001", 28., 0.04),
+            ("A readable title for testing", 18., 0.10),
+            ("Body text.", 10., 0.60),
+        ]);
+        page.lines[0].role = Role::MarginArtifact;
+        assert_eq!(
+            extract_title(&page, None, "fallback"),
+            "A readable title for testing"
+        );
     }
 
     #[test]

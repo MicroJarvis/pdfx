@@ -20,7 +20,7 @@ export interface AgentStreamInput {
   protocol: Protocol;
   modelId: string;
   question: string;
-  system?: string;
+  confirmedImages?: string[];
   contextPills: AgentContextPill[];
   sessionId: string;
   docHandle: string;

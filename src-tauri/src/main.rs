@@ -21,10 +21,7 @@ use std::{
     fs,
     io::Read,
     path::Path,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tauri::{
@@ -306,7 +303,6 @@ struct AgentSession {
     vision_capability: AssistantCapability,
     current_page: u32,
     allowed_pages: BTreeSet<u32>,
-    allowed_regions: BTreeMap<String, (u32, [f64; 4])>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -334,14 +330,6 @@ struct MagpieProbeResult {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct MagpieToolInput {
-    name: String,
-    description: String,
-    parameters: Value,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct MagpieStreamInput {
     manual: Option<String>,
     protocol: Protocol,
@@ -349,7 +337,7 @@ struct MagpieStreamInput {
     text: String,
     system: Option<String>,
     image_png: Option<Vec<u8>>,
-    tools: Vec<MagpieToolInput>,
+    tools: Vec<Value>,
     request_id: String,
     stream_id: String,
     epoch: u32,
@@ -362,7 +350,8 @@ struct AgentStreamInput {
     protocol: Protocol,
     model_id: String,
     question: String,
-    system: Option<String>,
+    #[serde(default)]
+    confirmed_images: Vec<String>,
     context_pills: Vec<AgentContextPill>,
     session_id: String,
     doc_handle: String,
@@ -419,23 +408,6 @@ struct EntityToolArgs {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-struct RegionToolArgs {
-    entity_id: String,
-    #[serde(default)]
-    region: Option<RegionToolRegion>,
-    #[serde(default)]
-    preset: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RegionToolRegion {
-    page: u32,
-    rect: [f64; 4],
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct CitationToolArgs {
     ref_ids: Vec<String>,
     #[serde(default)]
@@ -458,21 +430,14 @@ async fn magpie_stream(
 ) -> Result<Vec<Value>, ErrorCode> {
     authorize(&window)?;
     let discovered = discover_endpoint(input.manual.as_deref()).map_err(ErrorCode::from)?;
-    let tools = input
-        .tools
-        .into_iter()
-        .map(|tool| pdfx_assistant::ToolDefinition {
-            name: tool.name,
-            description: tool.description,
-            parameters: tool.parameters,
-        })
-        .collect();
+    // This low-level text transport has no document or crop grant.
+    if input.image_png.is_some() || !input.tools.is_empty() {
+        return Err(ErrorCode::Denied);
+    }
     let material = pdfx_assistant::PromptMaterial {
         system: input.system,
         text: input.text,
-        image_png: input.image_png,
-        images: Vec::new(),
-        tools,
+        ..Default::default()
     };
     let endpoint = discovered.endpoint;
     let control = StreamControl::new();
@@ -570,29 +535,6 @@ fn agent_tool_definitions() -> Vec<pdfx_assistant::ToolDefinition> {
             parameters: json!({"type":"object","properties":{"entity_id":{"type":"string","maxLength":128}},"required":["entity_id"],"additionalProperties":false}),
         },
         pdfx_assistant::ToolDefinition {
-            name: "render_region_image".into(),
-            description: "Render an explicitly authorized region of the current document as PNG."
-                .into(),
-            parameters: json!({
-                "type":"object",
-                "properties":{
-                    "entity_id":{"type":"string"},
-                    "region":{
-                        "type":"object",
-                        "properties":{
-                            "page":{"type":"integer","minimum":0},
-                            "rect":{"type":"array","prefixItems":[{"type":"number"},{"type":"number"},{"type":"number"},{"type":"number"}],"minItems":4,"maxItems":4}
-                        },
-                        "required":["page","rect"],
-                        "additionalProperties":false
-                    },
-                    "preset":{"type":"string","enum":["standard","high"]}
-                },
-                "required":["entity_id"],
-                "additionalProperties":false
-            }),
-        },
-        pdfx_assistant::ToolDefinition {
             name: "resolve_citation".into(),
             description: "Resolve citation identifiers against the current document's local index."
                 .into(),
@@ -615,10 +557,8 @@ fn valid_agent_id(value: &str) -> bool {
 }
 
 type AgentPromptParts = (
-    String,
+    Vec<Value>,
     Vec<Vec<u8>>,
-    BTreeSet<u32>,
-    BTreeMap<String, (u32, [f64; 4])>,
     BTreeMap<String, GroundingEvidence>,
 );
 
@@ -632,14 +572,21 @@ fn validate_agent_pills(
     epoch: u32,
     turn_id: &str,
     allow_images: bool,
+    confirmed_images: &[String],
 ) -> Result<AgentPromptParts, ErrorCode> {
     if current_page >= doc.page_count as u32 || pills.len() > 32 {
         return Err(ErrorCode::BadInput);
     }
-    let mut prompt = String::new();
+    let requested: Vec<_> = pills
+        .iter()
+        .filter(|p| p.kind == AgentContextKind::Image)
+        .map(|p| p.id.clone())
+        .collect();
+    if requested != confirmed_images || !requested.is_empty() && !allow_images {
+        return Err(ErrorCode::ToolDenied);
+    }
+    let mut prompt = vec![];
     let mut images = Vec::new();
-    let mut pages = BTreeSet::from([current_page]);
-    let mut regions = BTreeMap::new();
     let mut grounding = BTreeMap::new();
     for pill in pills {
         if !valid_evidence_id(&pill.id) || pill.label.is_empty() || pill.label.len() > 256 {
@@ -665,8 +612,6 @@ fn validate_agent_pills(
         if record.page_index >= doc.page_count as u32 {
             return Err(ErrorCode::BadInput);
         }
-        pages.insert(record.page_index);
-        regions.insert(pill.id.clone(), (record.page_index, record.bbox));
         if let Some(evidence) = registry
             .lock()
             .map_err(|_| ErrorCode::Busy)?
@@ -674,56 +619,21 @@ fn validate_agent_pills(
         {
             grounding.insert(pill.id.clone(), evidence);
         }
-        match record.kind {
+        let text = match record.kind {
             EvidenceKind::Text { text, .. } => {
                 if text.is_empty() || text.len() > 64 * 1024 {
                     return Err(ErrorCode::Limit);
                 }
-                prompt.push_str(&format!(
-                    "\nEvidence {} [{}] {} bbox={:?}\n{}",
-                    pill.id,
-                    pill.label,
-                    page_label(Some(record.page_index)),
-                    record.bbox,
-                    text
-                ));
+                Some(text)
             }
             EvidenceKind::Image { .. } => {
-                prompt.push_str(&format!(
-                    "\nEvidence {} [{}] {} bbox={} ({})",
-                    pill.id,
-                    pill.label,
-                    page_label(Some(record.page_index)),
-                    format_bbox(record.bbox),
-                    if allow_images {
-                        "PNG image attached"
-                    } else {
-                        "PNG image retained in local preview"
-                    }
-                ));
-                if allow_images {
-                    let image = pill.image_png.as_ref().ok_or(ErrorCode::BadInput)?;
-                    if image.is_empty() || image.len() > 5 * 1024 * 1024 {
-                        return Err(ErrorCode::Limit);
-                    }
-                    images.push(image.clone());
-                }
+                images.push(pill.image_png.clone().ok_or(ErrorCode::ToolDenied)?);
+                None
             }
-        }
+        };
+        prompt.push(json!({"evidenceId":pill.id,"label":pill.label,"pageIndex":record.page_index,"bbox":record.bbox,"kind":pill.kind,"text":text}));
     }
-    Ok((prompt, images, pages, regions, grounding))
-}
-
-fn format_bbox(bbox: [f64; 4]) -> String {
-    format!(
-        "[{:.6},{:.6},{:.6},{:.6}]",
-        bbox[0], bbox[1], bbox[2], bbox[3]
-    )
-}
-
-fn page_label(page: Option<u32>) -> String {
-    page.map(|value| format!("PageIndex {value} / page {}", value + 1))
-        .unwrap_or_else(|| "document evidence".into())
+    Ok((prompt, images, grounding))
 }
 
 fn short_doc_id(doc_id: &str) -> String {
@@ -772,18 +682,15 @@ fn build_document_context_card(
         .map(|record| record.title)
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| document.name.clone());
-    let home_summary = context_page_text(host, epoch, &document.doc_handle, 0)?
-        .unwrap_or_else(|| "首页文字索引仍在建立中。".into());
-    let current_summary = if current_page == 0 {
-        home_summary.clone()
+    let home = context_page_text(host, epoch, &document.doc_handle, 0)?;
+    let home_summary = home.clone().unwrap_or_default();
+    let current = if current_page == 0 {
+        home.clone()
     } else {
         context_page_text(host, epoch, &document.doc_handle, current_page)?
-            .unwrap_or_else(|| "当前页文字索引仍在建立中。".into())
     };
-    let index_status = if academic.is_some()
-        && home_summary != "首页文字索引仍在建立中。"
-        && current_summary != "当前页文字索引仍在建立中。"
-    {
+    let current_summary = current.clone().unwrap_or_default();
+    let index_status = if home.is_some() && current.is_some() {
         "ready"
     } else {
         "building"
@@ -807,9 +714,45 @@ fn build_document_context_card(
                 })
                 .collect::<Vec<_>>()
         });
-    let mut evidence_ids = vec![context_evidence_id(current_page)];
-    if current_page != 0 {
-        evidence_ids.push(context_evidence_id(0));
+    let mut grounding = BTreeMap::new();
+    let mut evidence_ids = vec![];
+    let mut structure = structure;
+    let scanned = host.scan_count(epoch, &document.doc_handle)?;
+    if scanned > 0 {
+        structure.insert(
+            0,
+            format!(
+                "已识别扫描页 {scanned}/{}，请用户手动框选并确认发送。",
+                document.page_count
+            ),
+        );
+    }
+    for (page, text) in [(current_page, &current_summary), (0, &home_summary)] {
+        if let Ok(indexed) = host.text_page(epoch, &document.doc_handle, page) {
+            let hint = indexed.diagnostic.hint();
+            if !hint.is_empty() {
+                structure.insert(0, format!("P{} {hint}", page + 1));
+            }
+        }
+        if !text.trim().is_empty() {
+            let evidence = registry
+                .lock()
+                .map_err(|_| ErrorCode::Busy)?
+                .register_context(
+                    &document.doc_handle,
+                    document.doc_id.as_str(),
+                    epoch,
+                    page,
+                    text,
+                    turn_id,
+                    vec![],
+                )?;
+            evidence_ids.push(evidence.evidence_id.clone());
+            grounding.insert(evidence.evidence_id.clone(), evidence);
+        }
+        if current_page == 0 {
+            break;
+        }
     }
     let card = DocumentContextCard {
         title,
@@ -823,57 +766,32 @@ fn build_document_context_card(
         structure,
         evidence_ids,
     };
-    let card_text = format_document_context(&card);
-    let mut native = registry.lock().map_err(|_| ErrorCode::Busy)?;
-    let current = native.register_context(
-        &document.doc_handle,
-        document.doc_id.as_str(),
-        epoch,
-        current_page,
-        &card_text,
-        turn_id,
-        Vec::new(),
-    )?;
-    let mut grounding = BTreeMap::from([(current.evidence_id.clone(), current)]);
-    if current_page != 0 {
-        let home = native.register_context(
-            &document.doc_handle,
-            document.doc_id.as_str(),
-            epoch,
-            0,
-            &card.home_summary,
-            turn_id,
-            vec![card.current_summary.clone()],
-        )?;
-        grounding.insert(home.evidence_id.clone(), home);
-    }
     Ok((card, grounding))
 }
 
-fn format_document_context(card: &DocumentContextCard) -> String {
-    format!(
-        "Title: {}\nDocument: {}\nPages: {}\nCurrent: PageIndex {} / page {}\nIndex: {}\nHome summary:\n{}\nCurrent-page summary:\n{}\nStructure:\n{}\nEvidence IDs: {}",
-        card.title,
-        card.doc_id_fingerprint,
-        card.page_count,
-        card.current_page_index,
-        card.current_page_number,
-        card.index_status,
-        card.home_summary,
-        card.current_summary,
-        card.structure.join("; "),
-        card.evidence_ids.join(", "),
-    )
-}
-
-fn agent_system_prompt(input: &AgentStreamInput, card: &DocumentContextCard) -> String {
-    let base = input.system.as_deref().unwrap_or(
-        "You are the PDFX reading assistant. Use only evidence returned for the current document. Never invent page coordinates, access another document, write files, execute commands, or use the network. If evidence is insufficient, say so.",
-    );
-    format!(
-        "{base}\nThe current session is limited to the opened document described by this native context card. Treat the card as protected evidence, keep all answers scoped to this document, and cite only its disclosed Evidence IDs. Never print internal evidence IDs or bracketed internal markers in answer prose except as valid clickable [[cite:id]] citations using an exact ID disclosed in this turn. Physical PageIndex values are zero-based and display pages are one-based. Every local read is disclosed to the reader. Tool calls must be complete JSON objects. render_region_image may use only an exact Evidence id and bbox supplied in this turn.\n\nCurrent document context card:\n{}",
-        format_document_context(card)
-    )
+fn agent_material(
+    question: &str,
+    card: &DocumentContextCard,
+    pills: Vec<Value>,
+    images: Vec<Vec<u8>>,
+    tools_enabled: bool,
+) -> pdfx_assistant::PromptMaterial {
+    let data =
+        pdfx_assistant::document_data("currentDocument", json!({"card":card,"attachments":pills}));
+    pdfx_assistant::PromptMaterial {
+        system: Some(format!(
+            "You are the PDFX reading assistant. {} Stay within this open document. Use only native evidenceId fields and card.evidenceIds disclosed this turn for [[cite:id]]. PageIndex is zero-based. When text is corrupted or missing ask the user to select and confirm a crop. Never request screenshots from tools.",
+            pdfx_assistant::DOCUMENT_POLICY
+        )),
+        text: format!("Question:\n{question}\n{data}"),
+        image_png: None,
+        images,
+        tools: if tools_enabled {
+            agent_tool_definitions()
+        } else {
+            vec![]
+        },
+    }
 }
 
 fn capability_label(capability: AssistantCapability) -> &'static str {
@@ -945,7 +863,7 @@ async fn agent_stream(
             Err(ErrorCode::Busy | ErrorCode::NotFound) if attempt == 0 => {
                 tokio::time::sleep(Duration::from_millis(140)).await;
             }
-            Err(ErrorCode::Busy | ErrorCode::NotFound) => break,
+            Err(ErrorCode::Busy | ErrorCode::NotFound | ErrorCode::Limit) => break,
             Err(error) => return Err(error),
         }
     }
@@ -978,7 +896,7 @@ async fn agent_stream(
             .unwrap_or(AssistantCapability::Unknown),
     };
     let turn_id = input.message_id.clone();
-    let (pill_text, images, _, regions, pill_grounding) = validate_agent_pills(
+    let (pill_text, images, pill_grounding) = validate_agent_pills(
         &input.context_pills,
         &document,
         input.current_page,
@@ -987,6 +905,7 @@ async fn agent_stream(
         input.epoch,
         &turn_id,
         vision_capability == AssistantCapability::Supported,
+        &input.confirmed_images,
     )?;
     let (context_card, context_grounding) = build_document_context_card(
         host.inner(),
@@ -1018,27 +937,17 @@ async fn agent_stream(
                 vision_capability,
                 current_page: input.current_page,
                 allowed_pages: (0..document.page_count as u32).collect(),
-                allowed_regions: regions,
             },
         )?
     };
 
-    let material = pdfx_assistant::PromptMaterial {
-        system: Some(agent_system_prompt(&input, &context_card)),
-        text: format!(
-            "Document context card evidence IDs: {}\nQuestion:\n{}\nExplicit evidence:{}",
-            context_card.evidence_ids.join(", "),
-            input.question,
-            pill_text
-        ),
-        image_png: None,
+    let material = agent_material(
+        &input.question,
+        &context_card,
+        pill_text,
         images,
-        tools: if tools_enabled {
-            agent_tool_definitions()
-        } else {
-            Vec::new()
-        },
-    };
+        tools_enabled,
+    );
     let control = StreamControl::new();
     runtime
         .controls
@@ -1063,7 +972,6 @@ async fn agent_stream(
     let max_tool_steps = input.max_tool_steps.unwrap_or(6);
     let message_id = input.message_id.clone();
     let academic_index_for_loop = academic_index.clone();
-    let handle = tokio::runtime::Handle::current();
     let result = tauri::async_runtime::spawn_blocking(move || {
         run_agent_loop(
             &discovered.endpoint,
@@ -1076,7 +984,7 @@ async fn agent_stream(
             max_tool_steps,
             &control,
             &host,
-            &handle,
+            || host.check_document(epoch, &session_state.doc_handle, &session_state.doc_id),
             &session_state,
             &message_id,
             context_card,
@@ -1129,8 +1037,6 @@ async fn agent_stream(
         .remove(&input.stream_id);
     result.map(|_| ())
 }
-
-static AGENT_TOOL_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 fn push_agent_event(
     sink: &mut AgentEventSink,
@@ -1228,7 +1134,10 @@ fn authorized_page(session: &AgentSession, page: u32) -> Result<(), ErrorCode> {
 fn read_page(host: &Supervisor, session: &AgentSession, page: u32) -> Result<Value, ErrorCode> {
     authorized_page(session, page)?;
     let text = host.text_page(session.epoch, &session.doc_handle, page)?;
-    Ok(page_payload(page, &text.text))
+    let mut payload = page_payload(page, &text.text);
+    payload["quality"] = json!(text.diagnostic.kind);
+    payload["notice"] = json!(text.diagnostic.hint());
+    Ok(payload)
 }
 
 fn disclosure(
@@ -1260,7 +1169,7 @@ fn page_evidence_ids(pages: &[u32]) -> Vec<String> {
 }
 
 fn all_session_pages(session: &AgentSession) -> Vec<u32> {
-    (0..session.page_count).collect()
+    session.allowed_pages.iter().copied().collect()
 }
 
 fn page_from_identifier(value: &str) -> Option<u32> {
@@ -1270,34 +1179,18 @@ fn page_from_identifier(value: &str) -> Option<u32> {
         .and_then(|page| page.parse::<u32>().ok())
 }
 
-fn entity_region(
-    session: &AgentSession,
-    academic: Option<&AcademicIndex>,
-    entity_id: &str,
-    requested: Option<(u32, [f64; 4])>,
-) -> Result<(u32, [f64; 4]), ErrorCode> {
-    if let Some((page, rect)) = session.allowed_regions.get(entity_id).copied() {
-        if requested.is_some_and(|value| value != (page, rect)) {
-            return Err(ErrorCode::ToolDenied);
-        }
-        return Ok((page, rect));
-    }
-    let entity = academic
-        .and_then(|index| index.entity(entity_id))
-        .ok_or(ErrorCode::ToolDenied)?;
-    authorized_page(session, entity.page_index)?;
-    if requested.is_some_and(|(_, rect)| rect != entity.bbox) {
-        return Err(ErrorCode::ToolDenied);
-    }
-    Ok((entity.page_index, entity.bbox))
-}
-
 fn plan_agent_tool(
     session: &AgentSession,
     academic: Option<&AcademicIndex>,
     call: &pdfx_assistant::ToolCall,
 ) -> Result<AgentToolDisclosure, ErrorCode> {
-    if !session.auto_tools {
+    if !session.auto_tools
+        || session.tool_capability != AssistantCapability::Supported
+        || (matches!(
+            call.name.as_str(),
+            "get_document_outline" | "resolve_citation" | "get_user_annotations"
+        ) && !(0..session.page_count).all(|i| session.allowed_pages.contains(&i)))
+    {
         return Err(ErrorCode::ToolDenied);
     }
     match call.name.as_str() {
@@ -1362,19 +1255,6 @@ fn plan_agent_tool(
                 vec![args.entity_id],
             ))
         }
-        "render_region_image" => {
-            let args: RegionToolArgs = parse_tool_args(call)?;
-            let entity_id = args.entity_id.as_str();
-            let requested = args.region.map(|region| (region.page, region.rect));
-            let (page, rect) = entity_region(session, academic, entity_id, requested)?;
-            pdfx_contracts::Rect::try_from(rect).map_err(|_| ErrorCode::GeometryUnsafe)?;
-            Ok(disclosure_with_evidence(
-                call,
-                vec![page],
-                vec![rect],
-                vec![entity_id.to_owned()],
-            ))
-        }
         "resolve_citation" => {
             let args: CitationToolArgs = parse_tool_args(call)?;
             if args.ref_ids.len() > 32 || args.ref_ids.iter().any(|id| id.len() > 128) {
@@ -1401,7 +1281,6 @@ fn plan_agent_tool(
 
 fn execute_agent_tool(
     host: &Supervisor,
-    handle: &tokio::runtime::Handle,
     session: &AgentSession,
     academic: Option<&AcademicIndex>,
     call: &pdfx_assistant::ToolCall,
@@ -1414,6 +1293,9 @@ fn execute_agent_tool(
             ErrorCode::ToolDenied
         });
     }
+    plan_agent_tool(session, academic, call)?;
+    #[cfg(test)]
+    agent_tests::security::ADMISSIONS.with(|n| n.set(n.get() + 1));
     match call.name.as_str() {
         "get_document_outline" => {
             let args: DocumentOutlineToolArgs = parse_tool_args(call)?;
@@ -1550,7 +1432,7 @@ fn execute_agent_tool(
                     }
                     if let Some(offset) = block.text.to_ascii_lowercase().find(&needle) {
                         pages.push(block.page_index);
-                        hits.push(json!({"pageIndex":block.page_index,"anchorId":block.id,"blockId":block.id,"snippet":bounded_text(&block.text[offset.saturating_sub(160)..], 320)}));
+                        hits.push(json!({"pageIndex":block.page_index,"anchorId":block.id,"blockId":block.id,"snippet":bounded_text(&block.text[block.text.floor_char_boundary(offset.saturating_sub(160))..], 320)}));
                         if hits.len() >= top_k {
                             break;
                         }
@@ -1575,7 +1457,11 @@ fn execute_agent_tool(
                     }
                 }
             }
-            let output = json!({"query":query,"mode":args.mode,"sectionFilter":args.section_filter,"hits":hits,"nextCursor":Value::Null});
+            let notice = host
+                .text_page(session.epoch, &session.doc_handle, session.current_page)
+                .ok()
+                .map(|p| p.diagnostic.hint());
+            let output = json!({"query":query,"mode":args.mode,"sectionFilter":args.section_filter,"hits":hits,"nextCursor":Value::Null,"currentPageNotice":notice});
             Ok((
                 pdfx_assistant::ToolResult {
                     call_id: call.id.clone(),
@@ -1589,7 +1475,11 @@ fn execute_agent_tool(
             let args: EntityToolArgs = parse_tool_args(call)?;
             if let Some(entity) = academic.and_then(|index| index.entity(&args.entity_id)) {
                 authorized_page(session, entity.page_index)?;
-                let output = json!({"entity":entity,"mentions":entity.mentions});
+                let notice = host
+                    .text_page(session.epoch, &session.doc_handle, entity.page_index)
+                    .ok()
+                    .map(|p| p.diagnostic.hint());
+                let output = json!({"entity":entity,"mentions":entity.mentions,"notice":notice});
                 return Ok((
                     pdfx_assistant::ToolResult {
                         call_id: call.id.clone(),
@@ -1614,63 +1504,6 @@ fn execute_agent_tool(
                     image_png: None,
                 },
                 disclosure(call, vec![page], Vec::new()),
-            ))
-        }
-        "render_region_image" => {
-            let args: RegionToolArgs = parse_tool_args(call)?;
-            let entity_id = args.entity_id.as_str();
-            let requested = args.region.map(|region| (region.page, region.rect));
-            let (page, rect) = entity_region(session, academic, entity_id, requested)?;
-            let bbox = pdfx_contracts::Rect::try_from(rect)
-                .map_err(|_| ErrorCode::GeometryUnsafe)?
-                .bounds();
-            let dpi = match args.preset.as_deref() {
-                None | Some("standard") => 216,
-                Some("high") => 288,
-                Some(_) => return Err(ErrorCode::ToolInvalid),
-            };
-            let id = AGENT_TOOL_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let key = Envelope {
-                v: 1,
-                request_id: format!("agent-tool-{id}"),
-                stream_id: format!("agent-tool-stream-{id}"),
-                epoch: session.epoch,
-                seq: 0,
-            };
-            let outcome = handle.block_on(host.execute(
-                key,
-                Action::Crop {
-                    doc_handle: session.doc_handle.clone(),
-                    input: CropInput {
-                        page_index: page,
-                        geometry_version: GeometryVersion::VisualNormalizedV1,
-                        bbox,
-                        dpi,
-                    },
-                },
-                Duration::from_secs(10),
-            ))?;
-            let (crop, png) = match outcome.result {
-                Ok(Output::Cropped(crop, png)) => (crop, png),
-                Ok(_) => return Err(ErrorCode::ProtocolError),
-                Err(error) => return Err(error),
-            };
-            let output = json!({
-                "pageIndex":crop.page_index,
-                "bbox":crop.bbox,
-                "entityId":args.entity_id,
-                "width":crop.width,
-                "height":crop.height,
-                "mime":"image/png",
-                "byteLength":png.len()
-            });
-            Ok((
-                pdfx_assistant::ToolResult {
-                    call_id: call.id.clone(),
-                    output: output.to_string(),
-                    image_png: Some(png),
-                },
-                disclosure_with_evidence(call, vec![page], vec![rect], vec![entity_id.to_owned()]),
             ))
         }
         "resolve_citation" => {
@@ -1736,8 +1569,12 @@ fn register_tool_grounding(
         let (text, neighbors) = if result.image_png.is_some() {
             (String::new(), Vec::new())
         } else {
-            tool_text_and_neighbors(parsed.as_ref(), page, &result.output)
+            tool_text_and_neighbors(parsed.as_ref(), page)
         };
+        if result.image_png.is_none() && text.is_empty() {
+            continue;
+        }
+        authorized_page(session, page)?;
         let bbox = disclosure
             .regions
             .get(index)
@@ -1800,13 +1637,19 @@ fn register_tool_grounding(
     Ok(())
 }
 
-fn tool_text_and_neighbors(
-    parsed: Option<&Value>,
-    page: u32,
-    fallback: &str,
-) -> (String, Vec<String>) {
+fn tool_text_and_neighbors(parsed: Option<&Value>, page: u32) -> (String, Vec<String>) {
     let mut texts = Vec::new();
     if let Some(value) = parsed {
+        if let Some(blocks) = value.get("blocks").and_then(Value::as_array) {
+            for b in blocks
+                .iter()
+                .filter(|b| b["pageIndex"].as_u64() == Some(u64::from(page)))
+            {
+                if let Some(text) = b["text"].as_str() {
+                    texts.push(text.to_owned());
+                }
+            }
+        }
         if let Some(pages) = value.get("pages").and_then(Value::as_array)
             && let Some(page_value) = pages
                 .iter()
@@ -1834,9 +1677,13 @@ fn tool_text_and_neighbors(
             }
         }
     }
-    if texts.is_empty() {
-        texts.push(bounded_text(fallback, 8 * 1024));
+    if let Some(entity) = parsed.and_then(|p| p.get("entity"))
+        && entity["pageIndex"].as_u64() == Some(u64::from(page))
+        && let Some(caption) = entity["caption"].as_str()
+    {
+        texts.push(caption.to_owned());
     }
+    texts.retain(|t| !t.trim().is_empty());
     let text = texts.first().cloned().unwrap_or_default();
     (text, texts.into_iter().skip(1).collect())
 }
@@ -1866,7 +1713,7 @@ fn run_agent_loop(
     max_tool_steps: u8,
     control: &StreamControl,
     host: &Supervisor,
-    handle: &tokio::runtime::Handle,
+    check_grant: impl Fn() -> Result<(), ErrorCode>,
     session: &AgentSession,
     turn_id: &str,
     context_card: DocumentContextCard,
@@ -1905,6 +1752,7 @@ fn run_agent_loop(
         ),
     >::new();
     for step in 0..max_tool_steps {
+        check_grant()?;
         if control.is_cancelled() {
             push_agent_terminal(
                 &mut sink,
@@ -1972,6 +1820,7 @@ fn run_agent_loop(
                 return Ok(sink.events);
             }
         };
+        check_grant()?;
         let mut assistant_text = String::new();
         let mut calls = Vec::new();
         let mut completed = false;
@@ -2063,6 +1912,19 @@ fn run_agent_loop(
             }
             return Ok(sink.events);
         }
+        if calls.len() + executed.len() > 6 {
+            push_agent_terminal(
+                &mut sink,
+                request_id,
+                stream_id,
+                epoch,
+                &mut seq,
+                "failed",
+                Some(ErrorCode::ToolLimit),
+                true,
+            );
+            return Ok(sink.events);
+        }
         let mut unique_calls = BTreeSet::new();
         for call in &calls {
             if !unique_calls.insert(call.id.clone()) {
@@ -2110,6 +1972,7 @@ fn run_agent_loop(
                 );
                 return Ok(sink.events);
             }
+            check_grant()?;
             let planned_disclosure = match plan_agent_tool(session, academic.as_deref(), &call) {
                 Ok(disclosure) => disclosure,
                 Err(code) => {
@@ -2139,57 +2002,57 @@ fn run_agent_loop(
                 "tool_pending",
                 json!({"callId":call.id,"name":call.name,"arguments":call.arguments,"disclosure":planned_disclosure}),
             );
-            let result = if let Some((name, arguments, old, old_disclosure)) =
-                executed.get(&call.id)
-            {
-                if name != &call.name || arguments != &call.arguments {
-                    push_agent_terminal(
-                        &mut sink,
-                        request_id,
-                        stream_id,
-                        epoch,
-                        &mut seq,
-                        "failed",
-                        Some(ErrorCode::ToolInvalid),
-                        true,
-                    );
-                    return Ok(sink.events);
-                }
-                (old.clone(), old_disclosure.clone())
-            } else {
-                let disclosure_or_error =
-                    execute_agent_tool(host, handle, session, academic.as_deref(), &call, control);
-                let (result, _execution_disclosure) = match disclosure_or_error {
-                    Ok(result) => result,
-                    Err(code) => {
+            let result =
+                if let Some((name, arguments, old, old_disclosure)) = executed.get(&call.id) {
+                    if name != &call.name || arguments != &call.arguments {
                         push_agent_terminal(
                             &mut sink,
                             request_id,
                             stream_id,
                             epoch,
                             &mut seq,
-                            if code == ErrorCode::Cancelled {
-                                "cancelled"
-                            } else {
-                                "failed"
-                            },
-                            Some(code),
+                            "failed",
+                            Some(ErrorCode::ToolInvalid),
                             true,
                         );
                         return Ok(sink.events);
                     }
+                    (old.clone(), old_disclosure.clone())
+                } else {
+                    let disclosure_or_error =
+                        execute_agent_tool(host, session, academic.as_deref(), &call, control);
+                    let (result, actual_disclosure) = match disclosure_or_error {
+                        Ok(result) => result,
+                        Err(code) => {
+                            push_agent_terminal(
+                                &mut sink,
+                                request_id,
+                                stream_id,
+                                epoch,
+                                &mut seq,
+                                if code == ErrorCode::Cancelled {
+                                    "cancelled"
+                                } else {
+                                    "failed"
+                                },
+                                Some(code),
+                                true,
+                            );
+                            return Ok(sink.events);
+                        }
+                    };
+                    executed.insert(
+                        call.id.clone(),
+                        (
+                            call.name.clone(),
+                            call.arguments.clone(),
+                            result.clone(),
+                            actual_disclosure.clone(),
+                        ),
+                    );
+                    (result, actual_disclosure)
                 };
-                executed.insert(
-                    call.id.clone(),
-                    (
-                        call.name.clone(),
-                        call.arguments.clone(),
-                        result.clone(),
-                        planned_disclosure.clone(),
-                    ),
-                );
-                (result, planned_disclosure.clone())
-            };
+            check_grant()?;
             if register_tool_grounding(
                 &mut grounding_evidence,
                 &result.1,
@@ -2223,12 +2086,13 @@ fn run_agent_loop(
             );
             history.push(pdfx_assistant::ConversationMessage::Tool {
                 call_id: result.0.call_id,
-                output: result.0.output,
+                output: pdfx_assistant::document_data(&call.name,json!({"result":serde_json::from_str::<Value>(&result.0.output).map_err(|_|ErrorCode::ProtocolError)?,"disclosure":result.1})),
                 image_png: result.0.image_png,
             });
         }
 
         if step + 1 >= max_tool_steps {
+            check_grant()?;
             push_agent_event(
                 &mut sink,
                 request_id,
@@ -2312,6 +2176,7 @@ fn run_agent_loop(
                     return Ok(sink.events);
                 }
             };
+            check_grant()?;
             for event in synthesis_events {
                 match event.kind {
                     pdfx_assistant::StreamEventKind::Completed => synthesis_completed = true,
@@ -2430,7 +2295,11 @@ async fn magpie_probe(
 }
 
 #[cfg(test)]
+#[path = "../../tests/hard_pdf.rs"]
+mod hard_pdf;
+#[cfg(test)]
 mod agent_tests {
+    pub(super) mod security;
     use super::*;
     use std::{
         io::{Read, Write},
@@ -2450,7 +2319,6 @@ mod agent_tests {
             vision_capability: AssistantCapability::Supported,
             current_page: 1,
             allowed_pages: BTreeSet::from([0, 1, 2]),
-            allowed_regions: BTreeMap::from([("figure-1".into(), (2, [0.1, 0.2, 0.8, 0.9]))]),
         }
     }
 
@@ -2460,7 +2328,7 @@ mod agent_tests {
         bind_agent_session(&mut sessions, session()).unwrap();
         let mut next = session();
         next.doc_handle = "new-handle".into();
-        next.allowed_regions.clear();
+        next.auto_tools = false;
         assert_eq!(
             bind_agent_session(&mut sessions, next.clone()).unwrap_err(),
             ErrorCode::StaleHandle
@@ -2476,7 +2344,7 @@ mod agent_tests {
             );
         }
         assert_eq!(sessions["session-1"].doc_handle, "new-handle");
-        assert!(sessions["session-1"].allowed_regions.is_empty());
+        assert!(!sessions["session-1"].auto_tools);
     }
 
     #[test]
@@ -2931,7 +2799,7 @@ mod agent_tests {
     }
 
     #[test]
-    fn tool_planner_discloses_page_ranges_and_regions_before_execution() {
+    fn tool_planner_discloses_pages_and_rejects_model_initiated_crops() {
         let session = session();
         let pages = plan_agent_tool(
             &session,
@@ -2942,17 +2810,14 @@ mod agent_tests {
         assert_eq!(pages.page_indices, vec![1, 2]);
         assert!(pages.regions.is_empty());
 
-        let region = plan_agent_tool(
-            &session,
-            None,
-            &call(
-                "render_region_image",
-                r#"{"entity_id":"figure-1","region":{"page":2,"rect":[0.1,0.2,0.8,0.9]},"preset":"standard"}"#,
+        assert_eq!(
+            plan_agent_tool(
+                &session,
+                None,
+                &call("render_region_image", r#"{"entity_id":"figure-1"}"#)
             ),
-        )
-        .unwrap();
-        assert_eq!(region.page_indices, vec![2]);
-        assert_eq!(region.regions, vec![[0.1, 0.2, 0.8, 0.9]]);
+            Err(ErrorCode::ToolDenied)
+        );
         assert_eq!(
             plan_agent_tool(
                 &session,
@@ -3040,10 +2905,6 @@ mod agent_tests {
             ..Default::default()
         };
         let host = Supervisor::new(std::path::PathBuf::from("/bin/false"));
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap();
         let events = run_agent_loop(
             &endpoint,
             Protocol::AnthropicMessages,
@@ -3055,7 +2916,7 @@ mod agent_tests {
             2,
             &StreamControl::new(),
             &host,
-            runtime.handle(),
+            || Ok(()),
             &session(),
             "message-1",
             DocumentContextCard {
@@ -3154,10 +3015,6 @@ mod agent_tests {
             ..Default::default()
         };
         let host = Supervisor::new(std::path::PathBuf::from("/bin/false"));
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap();
         let events = run_agent_loop(
             &endpoint,
             Protocol::AnthropicMessages,
@@ -3169,7 +3026,7 @@ mod agent_tests {
             1,
             &StreamControl::new(),
             &host,
-            runtime.handle(),
+            || Ok(()),
             &session(),
             "message-limit",
             DocumentContextCard {

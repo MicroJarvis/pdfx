@@ -114,6 +114,9 @@ impl Store {
                 digest BLOB NOT NULL, updated INTEGER NOT NULL,
                 PRIMARY KEY(cache_key,page_index)
             ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS index_summary(
+                cache_key TEXT PRIMARY KEY, scanned INTEGER NOT NULL, academic INTEGER NOT NULL
+            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS academic_index(
                 cache_key TEXT PRIMARY KEY,
                 parser_version TEXT NOT NULL,
@@ -133,6 +136,14 @@ impl Cache<'_> {
              AND geometry_version=?2 AND page_index BETWEEN 0 AND ?3-1",
             params![self.key, GEOMETRY, count],
             |r| Ok(r.get::<_, usize>(0)? == count),
+        )
+    }
+
+    pub fn summary(&self) -> Result<(usize, bool)> {
+        self.db.query_row(
+            "SELECT scanned,academic FROM index_summary WHERE cache_key=?1",
+            [&self.key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
     }
 
@@ -173,6 +184,7 @@ impl Cache<'_> {
         pages: &[std::sync::Arc<PageText>],
         layouts: &BTreeMap<u32, Layout>,
         academic: Option<&AcademicIndex>,
+        scanned: usize,
     ) -> Result<Transaction<'_>> {
         let tx = self
             .db
@@ -185,6 +197,7 @@ impl Cache<'_> {
             |r| r.get(0),
         )?;
         if used > 900 << 20 {
+            tx.execute("DELETE FROM index_summary WHERE cache_key NOT IN (SELECT DISTINCT cache_key FROM text_page)",[])?;
             tx.execute("DELETE FROM academic_index WHERE cache_key NOT IN (SELECT DISTINCT cache_key FROM text_page)",[])?;
             tx.execute(
                 "DELETE FROM text_page WHERE cache_key=(
@@ -211,6 +224,10 @@ impl Cache<'_> {
             ])?;
         }
         drop(insert);
+        tx.execute(
+            "INSERT OR REPLACE INTO index_summary VALUES (?1,?2,?3)",
+            params![self.key, scanned, academic.is_some()],
+        )?;
         tx.execute("DELETE FROM academic_index WHERE cache_key=?1", [&self.key])?;
         if let Some(index) = academic {
             let body = serde_json::to_vec(index).map_err(|_| rusqlite::Error::InvalidQuery)?;

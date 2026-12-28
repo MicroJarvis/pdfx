@@ -111,7 +111,7 @@ async fn check_window(name: &str, gold: &[String], center: u32) {
         let sql: String = db
             .query_row(
                 "SELECT logical_text FROM text_page WHERE cache_key LIKE ?1 AND page_index=?2",
-                rusqlite::params![format!("{}/%/paper-4/%", d.doc_id.as_str()), i],
+                rusqlite::params![format!("{}/%/paper-5/%", d.doc_id.as_str()), i],
                 |r| r.get(0),
             )
             .unwrap();
