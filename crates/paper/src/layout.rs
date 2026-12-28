@@ -131,6 +131,86 @@ fn segment(glyphs: &[Glyph], size: [f64; 2], em: f64, row: usize) -> Segment {
     }
 }
 
+fn local_span(glyphs: &[Glyph], size: [f64; 2]) -> (f64, f64) {
+    glyphs
+        .iter()
+        .map(|g| {
+            let [left, right, ..] = frame(g, size);
+            (left, right)
+        })
+        .reduce(|(left, right), (next_left, next_right)| {
+            (left.min(next_left), right.max(next_right))
+        })
+        .unwrap()
+}
+
+fn superscript_marker(ch: char) -> bool {
+    ch.is_ascii_digit()
+        || matches!(
+            ch,
+            '†' | '*'
+                | '§'
+                | '°'
+                | '‡'
+                | '⁺'
+                | '⁻'
+                | '⁰'
+                | '¹'
+                | '²'
+                | '³'
+                | '⁴'
+                | '⁵'
+                | '⁶'
+                | '⁷'
+                | '⁸'
+                | '⁹'
+                | '₀'
+                | '₁'
+                | '₂'
+                | '₃'
+                | '₄'
+                | '₅'
+                | '₆'
+                | '₇'
+                | '₈'
+                | '₉'
+                | ','
+                | ';'
+                | ':'
+                | '('
+                | ')'
+                | '['
+                | ']'
+        )
+}
+
+fn can_attach_marker(small: &[Glyph], base: &[Glyph], size: [f64; 2]) -> bool {
+    let Some(first) = small.first() else {
+        return false;
+    };
+    let Some(base_first) = base.first() else {
+        return false;
+    };
+    if first.turn != base_first.turn || small.iter().any(|g| g.ch.is_whitespace()) {
+        return false;
+    }
+    let base_em = base.iter().map(|g| g.em).sum::<f64>() / base.len() as f64;
+    let small_em = small.iter().map(|g| g.em).sum::<f64>() / small.len() as f64;
+    let dy = (first.baseline - base_first.baseline).abs();
+    if !(0.30 * base_em..=0.56 * base_em).contains(&dy) || small_em > 0.86 * base_em {
+        return false;
+    }
+    if !small
+        .iter()
+        .all(|g| superscript_marker(g.ch) || g.ch.is_alphabetic())
+    {
+        return false;
+    }
+    let (small_left, small_right) = local_span(small, size);
+    let (base_left, base_right) = local_span(base, size);
+    small_right >= base_left - 0.72 * base_em && small_left <= base_right + 0.72 * base_em
+}
+
 // A review number may be closer to the body than a column gutter.
 // Find a possible cut without changing the line until a column is confirmed.
 #[derive(Clone, Copy)]
@@ -256,9 +336,8 @@ impl Layout {
             *sizes.select_nth_unstable_by(mid, f64::total_cmp).1
         };
         glyphs.sort_by(|a, b| a.turn.cmp(&b.turn).then(a.baseline.total_cmp(&b.baseline)));
-        let mut lines = Vec::new();
+        let mut rows: Vec<Vec<Glyph>> = Vec::new();
         let mut rest = &mut glyphs[..];
-        let mut row_id = 0;
         while let Some(first) = rest.first() {
             let n = rest.partition_point(|g| {
                 g.turn == first.turn && g.baseline - first.baseline <= 0.35 * em
@@ -270,31 +349,83 @@ impl Layout {
                     .total_cmp(&frame(b, size)[0])
                     .then(a.raw.cmp(&b.raw))
             });
-            let before = lines.len();
-            let mut start = 0;
-            let mut right = f64::NEG_INFINITY;
-            for i in 0..=row.len() {
-                let gap = i == row.len() || frame(&row[i], size)[0] - right > 1.5 * em;
-                if gap {
-                    while start < i && row[start].ch.is_whitespace() {
-                        start += 1;
-                    }
-                    let mut end = i;
-                    while end > start && row[end - 1].ch.is_whitespace() {
-                        end -= 1;
-                    }
-                    if start < end {
-                        lines.push(segment(&row[start..end], size, em, row_id));
-                    }
-                    start = i;
-                }
-                if i < row.len() {
-                    right = right.max(frame(&row[i], size)[1]);
-                }
+            rows.push(row.to_vec());
+        }
+        // PDFium often reports author markers and footnote digits on a
+        // separate baseline around 0.36–0.48em above the body. Rejoin only
+        // small, local marker runs so a nearby column or paragraph cannot be
+        // pulled into the main line.
+        let mut attached = vec![false; rows.len()];
+        for i in 0..rows.len() {
+            let small = &rows[i];
+            let Some(small_first) = small.first() else {
+                continue;
+            };
+            let small_em = small.iter().map(|g| g.em).sum::<f64>() / small.len() as f64;
+            let candidate = rows
+                .iter()
+                .enumerate()
+                .filter(|(j, base)| {
+                    *j != i
+                        && !attached[*j]
+                        && base.first().is_some_and(|g| g.turn == small_first.turn)
+                        && base.iter().map(|g| g.em).sum::<f64>() / base.len() as f64
+                            > small_em * 1.14
+                        && can_attach_marker(small, base, size)
+                })
+                .min_by(|(_, a), (_, b)| {
+                    let ad = (a[0].baseline - small_first.baseline).abs();
+                    let bd = (b[0].baseline - small_first.baseline).abs();
+                    ad.total_cmp(&bd)
+                })
+                .map(|(j, _)| j);
+            if let Some(j) = candidate {
+                let marker = rows[i].clone();
+                rows[j].extend(marker);
+                attached[i] = true;
             }
-            row_id += 1;
-            if lines.len() == before + 1 {
-                lines[before].solo = true;
+        }
+        let mut lines = Vec::new();
+        for (i, mut row) in rows.into_iter().enumerate() {
+            if attached[i] {
+                continue;
+            }
+            row.sort_by(|a, b| {
+                frame(a, size)[0]
+                    .total_cmp(&frame(b, size)[0])
+                    .then(a.raw.cmp(&b.raw))
+            });
+            {
+                let row_id = i;
+                let before = lines.len();
+                let mut start = 0;
+                let mut right = f64::NEG_INFINITY;
+                for i in 0..=row.len() {
+                    let marker =
+                        i < row.len() && row[i].em < em * 0.86 && superscript_marker(row[i].ch);
+                    let gap = i == row.len()
+                        || (frame(&row[i], size)[0] - right > 1.5 * em
+                            && !(marker && frame(&row[i], size)[0] - right <= 2.2 * em));
+                    if gap {
+                        while start < i && row[start].ch.is_whitespace() {
+                            start += 1;
+                        }
+                        let mut end = i;
+                        while end > start && row[end - 1].ch.is_whitespace() {
+                            end -= 1;
+                        }
+                        if start < end {
+                            lines.push(segment(&row[start..end], size, em, row_id));
+                        }
+                        start = i;
+                    }
+                    if i < row.len() {
+                        right = right.max(frame(&row[i], size)[1]);
+                    }
+                }
+                if lines.len() == before + 1 {
+                    lines[before].solo = true;
+                }
             }
         }
         mark_numbers(&mut lines, size, em, false);

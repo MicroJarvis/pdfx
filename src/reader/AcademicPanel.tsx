@@ -5,11 +5,10 @@ import type { Document } from "../ipc/pdf";
 export type AcademicPanelMode = "outline" | "entities";
 type AcademicTarget = { pageIndex: number; bbox?: [number, number, number, number]; entityId?: string };
 
-export function AcademicPanel({ doc, mode, jump, onModeChange, onPin }: {
+export function AcademicPanel({ doc, mode, jump, onPin }: {
   doc: Document;
   mode: AcademicPanelMode;
   jump: (target: AcademicTarget) => void;
-  onModeChange: (mode: AcademicPanelMode) => void;
   onPin?: (entity: AcademicEntity) => void;
 }) {
   const [outline, setOutline] = useState<AcademicOutline>();
@@ -22,10 +21,6 @@ export function AcademicPanel({ doc, mode, jump, onModeChange, onPin }: {
     return () => { live = false; };
   }, [doc]);
   return <section className="academic-panel" aria-label={mode === "outline" ? "目录" : "图表与公式"}>
-    <div className="academic-panel-head"><div className="academic-panel-tabs" role="tablist" aria-label="学术结构">
-      <button role="tab" aria-selected={mode === "outline"} onClick={() => onModeChange("outline")}>目录</button>
-      <button role="tab" aria-selected={mode === "entities"} onClick={() => onModeChange("entities")}>图表与公式</button>
-    </div></div>
     {error && <p role="alert">{error}</p>}
     {!outline && !error && <p>正在读取结构…</p>}
     {outline && mode === "outline" && <ol>{outline.sections.map(section => <li key={section.id}><button onClick={() => jump({ pageIndex: section.startPage, bbox: section.bbox })}>{section.title}<small> · 第 {section.startPage + 1} 页</small></button></li>)}</ol>}

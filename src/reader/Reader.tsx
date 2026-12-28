@@ -1,6 +1,6 @@
 import { flushSync } from "react-dom";
 import { isTauri } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { closeDocument, indexViewport, openDocument, renderTile, shortDigest, type Document, type Tile, type View } from "../ipc/pdf";
 import { listPapers, removePaper, setPaperTitle, updatePaperProgress, type PaperRecord } from "../ipc/library";
 import { cropRegion, selectText, type EvidencePill, type TextSelectionRequest } from "../ipc/selection";
@@ -254,6 +254,36 @@ function PageTile({ doc, tile, view, schedule, retry, fail }: TileProps) {
 }
 
 const clamp = (zoom: number) => Math.min(8, Math.max(0.01, zoom));
+
+const sidebarTabs = [
+  { mode: "agent" as const, label: "AI 问答" },
+  { mode: "outline" as const, label: "目录" },
+  { mode: "entities" as const, label: "图表与公式" },
+  { mode: "annotations" as const, label: "批注" },
+];
+
+function SidebarTabs({ mode, select, close }: {
+  mode: NonNullable<ReadingState["sidebarMode"]>;
+  select: (mode: NonNullable<ReadingState["sidebarMode"]>) => void;
+  close: () => void;
+}) {
+  const move = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const buttons = Array.from(event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(".agent-dock-tab") ?? []);
+    const current = buttons.indexOf(event.currentTarget);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+      : (current + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
+    buttons[next]?.focus();
+    buttons[next]?.click();
+  };
+  return <div className="agent-dock-tabs" role="tablist" aria-label="侧栏视图">
+    {sidebarTabs.map(tab => <button key={tab.mode} type="button" className="agent-dock-tab" role="tab"
+      aria-selected={mode === tab.mode} aria-controls="reader-sidebar-panel" tabIndex={mode === tab.mode ? 0 : -1}
+      onClick={() => select(tab.mode)} onKeyDown={move}>{tab.label}</button>)}
+    <button type="button" className="agent-dock-close" aria-label="收起侧栏" title="收起侧栏" onClick={close}>收起</button>
+  </div>;
+}
 
 function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, capture }: {
   initial: ReadingState | undefined;
@@ -542,6 +572,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   }, [doc.docId, current, opening, restored, onLibraryError]);
   const onCitation = async (citation: GroundedCitation, messageId: string) => {
     setAgentOpen(true);
+    setSidebarMode("agent");
     setFocusMessageId(messageId);
     if (citation.state !== "valid" || !citation.snapshot) {
       setError(citation.reason ?? "引用未核实，已阻止跳转。");
@@ -568,9 +599,10 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     }
   };
   const onBacklink = (pageIndex: number) => {
+    setAgentOpen(true);
+    setSidebarMode("agent");
     const messageId = backlinks[pageIndex]?.[0];
     if (!messageId) return;
-    setAgentOpen(true);
     setFocusMessageId(messageId);
   };
   const first = pageAt(pages, logicalTop);
@@ -771,13 +803,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
       <button aria-pressed={isReaderModePressed(mode, "browse")} onClick={browse}>浏览</button>
       <button aria-pressed={isReaderModePressed(mode, "text")} onClick={() => changeMode("text")}>划词</button>
       <button aria-pressed={isReaderModePressed(mode, "region")} onClick={() => changeMode("region")}>框选</button>
-      <button aria-pressed={agentOpen} aria-expanded={agentOpen} onClick={() => setAgentOpen(open => !open)}>Agent</button>
-      <div className="sidebar-modes" role="group" aria-label="侧栏模式">
-        <button aria-pressed={sidebarMode === "agent"} onClick={() => { setAgentOpen(true); setSidebarMode("agent"); }}>AI 问答</button>
-        <button aria-pressed={sidebarMode === "outline"} onClick={() => { setAgentOpen(true); setSidebarMode("outline"); }}>目录</button>
-        <button aria-pressed={sidebarMode === "entities"} onClick={() => { setAgentOpen(true); setSidebarMode("entities"); }}>图表与公式</button>
-        <button aria-pressed={sidebarMode === "annotations"} onClick={showAnnotations}>批注</button>
-      </div>
+      <button aria-pressed={agentOpen} aria-expanded={agentOpen} onClick={() => setAgentOpen(open => !open)}>侧栏</button>
       <div className="translation-modes" role="group" aria-label="翻译视图">
         {(Object.keys(views) as TranslationMode[]).map(value => <button key={value}
           aria-pressed={translationMode === value} onClick={() => setTranslationMode(value)}>{views[value]}</button>)}
@@ -786,14 +812,17 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     <div ref={workspaceRef} className={`viewer-workspace${resizingAgent ? " resizing-agent" : ""}`}>
       {agentOpen && <>
         <div className="agent-dock" style={{ width: agentWidth, flexBasis: agentWidth }}>
+          <SidebarTabs mode={sidebarMode} select={next => { setAgentOpen(true); setSidebarMode(next); }} close={() => setAgentOpen(false)} />
+          <div id="reader-sidebar-panel" className="agent-dock-panel" role="tabpanel" aria-label={sidebarTabs.find(tab => tab.mode === sidebarMode)?.label}>
           {restored && !opening && sidebarMode === "agent" && <AgentSidebar draft={draft} doc={doc} documentTitle={documentTitle} currentPage={current} pills={pills}
             removePill={removePill} onError={fail}
             onAnnotate={annotations.canAdd ? message => annotations.answer(message, current) : undefined}
-            onClose={() => setAgentOpen(false)} onCitation={onCitation}
+            onCitation={onCitation}
             onBacklinks={updateBacklinks} focusMessageId={focusMessageId} />}
           {restored && !opening && sidebarMode === "annotations" && <AnnotationPanel state={annotations} current={current}
             jump={anchor => ref.current?.scrollTo({ ...annotationPosition(pages, box, anchor), behavior: "instant" })} />}
-          {restored && !opening && (sidebarMode === "outline" || sidebarMode === "entities") && <AcademicPanel doc={doc} mode={sidebarMode as AcademicPanelMode} jump={jumpAcademic} onModeChange={setSidebarMode} onPin={pinEntity} />}
+          {restored && !opening && (sidebarMode === "outline" || sidebarMode === "entities") && <AcademicPanel doc={doc} mode={sidebarMode as AcademicPanelMode} jump={jumpAcademic} onPin={pinEntity} />}
+          </div>
         </div>
         <div className="pane-resizer" role="separator" aria-label="调整 PDF 与 Agent 分栏宽度"
           aria-orientation="vertical" aria-valuemin={Math.min(MIN_AGENT_PANE_WIDTH, agentMax)}

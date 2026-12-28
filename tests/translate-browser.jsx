@@ -270,8 +270,8 @@ async function dock() {
 }
 
 async function tabs() {
-  const tabCount = () => document.querySelectorAll("[role=tab]").length;
-  const current = () => find("[role=tab][aria-selected=true]").textContent;
+  const tabCount = () => document.querySelectorAll(".document-tabs [role=tab]").length;
+  const current = () => find(".document-tabs [role=tab][aria-selected=true]").textContent;
   check(tabCount() === 2 && current() === "Alpha", "file open");
   await click("清空");
   await click('[title="原始大小"]');

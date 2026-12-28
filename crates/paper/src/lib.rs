@@ -484,5 +484,33 @@ mod tests {
         data.push(0);
         assert!(decode::<PageText>(&data).is_err());
     }
+
+    #[test]
+    fn attaches_local_superscript_markers_to_their_body_line() {
+        let mut glyphs = vec![];
+        for (i, ch) in "Author".chars().enumerate() {
+            let x = 40. + i as f64 * 6.;
+            glyphs.push(Glyph {
+                raw: glyphs.len() as u32,
+                ch,
+                bbox: [x / 600., 92. / 800., (x + 5.) / 600., 100. / 800.],
+                turn: 0,
+                baseline: 100.,
+                em: 10.,
+            });
+        }
+        glyphs.push(Glyph {
+            raw: glyphs.len() as u32,
+            ch: '†',
+            bbox: [77. / 600., 92. / 800., 81. / 600., 96. / 800.],
+            turn: 0,
+            baseline: 96.,
+            em: 5.,
+        });
+        let page = Layout::new(0, glyphs, [600., 800.]).finish(&Context::default());
+        assert_eq!(page.text, "Author†");
+        assert_eq!(page.lines.len(), 1);
+        page.validate(0).unwrap();
+    }
 }
 pub mod academic;

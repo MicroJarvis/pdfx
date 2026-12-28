@@ -47,7 +47,7 @@ interface AgentSidebarProps {
   pills: EvidencePill[];
   removePill: (id: string) => void;
   onError: (error: unknown) => void;
-  onClose: () => void;
+  onClose?: () => void;
   onCitation: (citation: GroundedCitation, messageId: string) => void;
   onAnnotate?: ((message: AgentStoredMessage) => void) | undefined;
   onBacklinks: (backlinks: Record<number, string[]>) => void;
@@ -370,7 +370,6 @@ export function AgentSidebar({
   pills,
   removePill,
   onError,
-  onClose,
   onCitation,
   onAnnotate,
   onBacklinks,
@@ -835,7 +834,6 @@ export function AgentSidebar({
       {view === "conversation"
         ? <button type="button" onClick={() => setView(toggleAgentView(view))}>配置</button>
         : <button type="button" onClick={() => setView(toggleAgentView(view))}>返回对话</button>}
-      <button type="button" onClick={onClose}>收起</button>
     </header>
     {view === "settings" ? settingsView : <>
       {configurationNotice && <div className="agent-status-notice" role="status"><span>{discoveryError || noticeText}</span><button type="button" onClick={() => setView(toggleAgentView(view))}>打开配置</button></div>}

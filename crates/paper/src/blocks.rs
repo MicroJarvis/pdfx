@@ -146,7 +146,9 @@ impl PageText {
                 for g in glyphs.iter().filter(|g| !g.ch.is_whitespace()) {
                     let b = local(g.bbox, turn);
                     // A synthetic space can otherwise bridge cells or a gutter.
-                    if (b[0] - end) * scale > em || g.turn != turn {
+                    // Match layout.rs' connected-run threshold. A justified
+                    // line can legitimately contain a gap larger than one em.
+                    if (b[0] - end) * scale > 1.5 * em || g.turn != turn {
                         return None;
                     }
                     end = end.max(b[2]);
@@ -186,6 +188,8 @@ impl PageText {
             let mut bbox = first.ink;
             let mut lines = vec![bbox];
             i += 1;
+            let scale = size[first.turn as usize % 2];
+            let overlap_tolerance = 0.18 * first.em / scale;
             while let Some(Some(next)) = runs.get(i) {
                 let dy = (next.baseline - prev.baseline) / first.em;
                 let indent = (next.left - prev.left) / first.em;
@@ -198,7 +202,8 @@ impl PageText {
                     || (ended && (indent > 0.4 || prev.width < next.width * 0.78))
                     || next.bytes.end - first.bytes.start > 4096
                     || lines.len() >= 24
-                    || local(prev.ink, first.turn)[3] > local(next.ink, first.turn)[1]
+                    || local(prev.ink, first.turn)[3]
+                        > local(next.ink, first.turn)[1] + overlap_tolerance
                 {
                     break;
                 }

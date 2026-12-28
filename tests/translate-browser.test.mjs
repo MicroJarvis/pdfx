@@ -45,6 +45,25 @@ it.runIf(chrome)("keeps tabs isolated, resizes the left dock and preserves trans
     }
   }), 60000);
 
+it.runIf(chrome)("uses one accessible sidebar switch and four dock views", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ evaluate, pointer }) => {
+    expect(await evaluate(`Boolean(document.querySelector('[role="tablist"][aria-label="侧栏视图"]'))`)).toBe(true);
+    expect(await evaluate(`document.querySelectorAll('.agent-dock-tab').length`)).toBe(4);
+    expect(await evaluate(`document.querySelectorAll('.sidebar-modes').length`)).toBe(0);
+    await pointer('.agent-dock-tab:nth-child(2)');
+    expect(await evaluate(`document.querySelector('.agent-dock-tab:nth-child(2)').ariaSelected`)).toBe("true");
+    expect(await evaluate(`document.querySelector('#reader-sidebar-panel').ariaLabel`)).toBe("目录");
+    await evaluate(`document.querySelector('.agent-dock-tab:nth-child(1)').focus()`);
+    await evaluate(`document.querySelector('.agent-dock-tab:nth-child(1)').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
+    expect(await evaluate(`document.querySelector('.agent-dock-tab:nth-child(2)').ariaSelected`)).toBe("true");
+    await pointer('[aria-label="收起侧栏"]');
+    expect(await evaluate(`Boolean(document.querySelector('.agent-dock'))`)).toBe(false);
+    expect(await evaluate(`document.querySelector('nav button[aria-expanded]').ariaPressed`)).toBe("false");
+    await pointer('nav button[aria-expanded]');
+    expect(await evaluate(`document.querySelector('.agent-dock').getAttribute('aria-label')`)).toBe(null);
+    expect(await evaluate(`document.querySelector('nav button[aria-expanded]').ariaPressed`)).toBe("true");
+  })));
+
 // A private pipe lets Chrome generate trusted pointerdown/up/click and capture
 // events in browser order without a network listener or a driver dependency.
 async function withPointerPage(dir, page, run, query = "?pointer") {

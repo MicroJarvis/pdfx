@@ -79,7 +79,7 @@ type Ink = { x: number; y: number; w: number; h: number };
 // A form or page-sized background can hide multiple paints behind one PDFium
 // object. Sample both long edges of each actual run in backing-store pixels.
 // If the two sides disagree, leave that region in the original raster.
-function paperColors(page: HTMLElement, lines: Ink[], vertical: boolean) {
+export function paperColors(page: HTMLElement, lines: Ink[], vertical: boolean) {
   const origin = page.getBoundingClientRect();
   const tiles = Array.from(page.querySelectorAll<HTMLCanvasElement>("canvas[data-view]"), tile => {
     const box = tile.getBoundingClientRect();
@@ -88,33 +88,46 @@ function paperColors(page: HTMLElement, lines: Ink[], vertical: boolean) {
   return lines.map(line => {
     let color: number[] | undefined;
     const coverage = [0, 0];
+    // Sample against the actual expanded mask. This makes adjacent chart ink
+    // veto the whole run before the extra antialiasing margin is painted.
+    const source = line;
     for (const { tile, x, y, sx, sy } of tiles) {
-      const left = (line.x - x) * sx, right = left + line.w * sx;
-      const top = (line.y - y) * sy, bottom = top + line.h * sy;
+      const left = (source.x - x) * sx, right = left + source.w * sx;
+      const top = (source.y - y) * sy, bottom = top + source.h * sy;
       const start = Math.max(0, Math.floor(vertical ? top : left));
       const end = Math.min(vertical ? tile.height : tile.width, Math.ceil(vertical ? bottom : right));
       if (start >= end) continue;
-      const edges = [Math.floor(vertical ? left : top) - 1, Math.ceil(vertical ? right : bottom)];
+      const edges = [Math.floor(vertical ? left : top) - 3, Math.ceil(vertical ? right : bottom) + 2];
       for (const [side, edge] of edges.entries()) {
-        if (edge < 0 || edge >= (vertical ? tile.width : tile.height)) continue;
+        const limit = vertical ? tile.width : tile.height;
+        const bandStart = Math.max(0, edge);
+        const bandEnd = Math.min(limit, edge + 2);
+        if (bandStart >= bandEnd) continue;
         const ctx = tile.getContext("2d")!;
-        const { data } = vertical ? ctx.getImageData(edge, start, 1, end - start) : ctx.getImageData(start, edge, end - start, 1);
+        let data: Uint8ClampedArray;
+        try {
+          data = vertical
+            ? ctx.getImageData(bandStart, start, bandEnd - bandStart, end - start).data
+            : ctx.getImageData(start, bandStart, end - start, bandEnd - bandStart).data;
+        } catch {
+          return undefined;
+        }
         const rgb = [0,1,2].map(c => {
-          const values = Array.from({ length: end - start }, (_, i) => data[i*4+c]!).sort((a,b) => a-b);
+          const values = Array.from({ length: data.length / 4 }, (_, i) => data[i*4+c]!).sort((a,b) => a-b);
           return values[values.length >> 1]!;
         });
         color ??= rgb;
         let different = 0;
         for (let i = 0; i < data.length; i += 4) {
-          if (color.some((channel,c) => Math.abs(data[i+c]! - channel) > 24)) different++;
+          if (color.some((channel,c) => Math.abs(data[i+c]! - channel) > 34)) different++;
         }
         // Allow sparse antialiasing from adjacent text, not a second fill.
-        if (different > (end - start) * .08) return undefined;
+        if (different > data.length / 4 * .18) return undefined;
         coverage[side] = coverage[side]! + (end - start) / (vertical ? sy : sx);
       }
     }
     // Wait for all tiles spanned by the line before deciding it is safe.
-    if (!color || coverage.some(n => n + .01 < (vertical ? line.h : line.w))) return undefined;
+    if (!color || coverage.some(n => n + .01 < (vertical ? source.h : source.w))) return undefined;
     return { background: "rgb(" + color.join(",") + ")", color: color[1]! > 130 ? "#171b1b" : "white" };
   });
 }
@@ -125,10 +138,38 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
   const root = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const [paper, setPaper] = useState<ReturnType<typeof paperColors>>([]);
-  const lines = useMemo(() => block.lines.map(([l,t,r,b]) => {
-    const w = (r-l)*width, h = (b-t)*height;
-    return { x: l*width, y: t*height, w, h, length: block.turn % 2 ? h : w, size: block.turn % 2 ? w : h };
-  }), [block, width, height]);
+  const lines = useMemo(() => {
+    const [blockLeft, blockTop, blockRight, blockBottom] = block.bbox;
+    const bounds = { left: blockLeft * width, top: blockTop * height, right: blockRight * width, bottom: blockBottom * height };
+    const raw = block.lines.map(([l,t,r,b]) => {
+      const w = (r-l)*width, h = (b-t)*height;
+      return { x: l*width, y: t*height, w, h, length: block.turn % 2 ? h : w, size: block.turn % 2 ? w : h };
+    });
+    const expanded = raw.map(line => {
+      const pad = Math.min(2.4, Math.max(.8, Math.min(line.w, line.h) * .08));
+      const x = Math.max(bounds.left, line.x - pad);
+      const y = Math.max(bounds.top, line.y - pad);
+      const right = Math.min(bounds.right, line.x + line.w + pad);
+      const bottom = Math.min(bounds.bottom, line.y + line.h + pad);
+      return { ...line, x, y, w: Math.max(1, right - x), h: Math.max(1, bottom - y) };
+    });
+    for (let i = 0; i + 1 < expanded.length; i++) {
+      const line = expanded[i]!;
+      const next = expanded[i + 1]!;
+      const gap = block.turn % 2 ? next.x - (line.x + line.w) : next.y - (line.y + line.h);
+      if (gap <= 0 || gap > 3) continue;
+      if (block.turn % 2) {
+        line.w += gap / 2;
+        next.x -= gap / 2;
+        next.w += gap / 2;
+      } else {
+        line.h += gap / 2;
+        next.y -= gap / 2;
+        next.h += gap / 2;
+      }
+    }
+    return expanded;
+  }, [block, width, height]);
   useLayoutEffect(() => {
     const page = root.current!.parentElement!;
     const sample = () => setPaper(paperColors(page, lines, block.turn % 2 !== 0));
@@ -140,7 +181,9 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
   const weight = block.heading ? 600 : 400;
   const fit = useMemo(() => {
     const ctx = document.createElement("canvas").getContext("2d")!;
-    return typeset(lines.map(l => l.length), Math.min(...lines.map(l => l.size)), text, (s, size) => {
+    const heights = lines.map(l => l.size).sort((a, b) => a - b);
+    const median = heights[Math.floor(heights.length / 2)] ?? 1;
+    return typeset(lines.map(l => l.length), median, text, (s, size) => {
       ctx.font = weight + " " + size + "px system-ui, sans-serif";
       return ctx.measureText(s).width;
     });
