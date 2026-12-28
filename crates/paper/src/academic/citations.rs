@@ -150,12 +150,14 @@ fn author_keys(prefix: &str, inside: &str) -> Option<Vec<String>> {
         let (i, y) = year(part)?;
         let before = part[..i].trim_matches([' ', ',']);
         let author = if before.is_empty() {
-            let prefix = prefix
-                .trim_end()
-                .trim_end_matches(['.', ','])
-                .strip_suffix("et al")
-                .unwrap_or(prefix.trim_end().trim_end_matches(['.', ',']));
-            prefix.split_whitespace().last()?
+            let prefix = prefix.trim_end().trim_end_matches(['.', ',']);
+            if let Some(author) = prefix.strip_suffix("et al") {
+                author.split_whitespace().last()?
+            } else if let Some((author, _)) = prefix.rsplit_once(" and ") {
+                author.split_whitespace().last()?
+            } else {
+                prefix.split_whitespace().last()?
+            }
         } else {
             before.split_whitespace().next()?
         };
@@ -346,7 +348,10 @@ pub(super) fn bind<'a>(
             let complete = !m.keys.is_empty()
                 && matched.len() == m.keys.len()
                 && direct.iter().all(|i| matched.contains(i));
-            let confidence = if !complete {
+            let direct_complete = !direct.is_empty()
+                && (direct.len() == m.keys.len() || (m.keys.len() == 1 && direct.len() == 1));
+            let confirmed_ids = if direct_complete { &direct } else { &matched };
+            let confidence = if !complete && !direct_complete {
                 0.55
             } else if !direct.is_empty() {
                 0.99
@@ -355,8 +360,8 @@ pub(super) fn bind<'a>(
             };
             let id = format!("mention-{}", mentions.len() + 1);
             let mut ids = vec![];
-            if complete {
-                for i in matched {
+            if complete || direct_complete {
+                for &i in confirmed_ids {
                     if !ids.contains(&refs[i].id) {
                         ids.push(refs[i].id.clone());
                         refs[i].mentions.push(id.clone());
@@ -405,10 +410,97 @@ mod tests {
             ["muller:2017", "he:2016"]
         );
         assert_eq!(author_keys("Cho et al. ", "2014").unwrap(), ["cho:2014"]);
+        assert_eq!(
+            author_keys(
+                "Neural machine translation was proposed by Kalchbrenner and Blunsom ",
+                "2013"
+            )
+            .unwrap(),
+            ["kalchbrenner:2013"]
+        );
         assert!(author_keys("the result ", "2013").is_none());
         assert_eq!(
             first_author("Hermann and Blunsom, 2014"),
             Some("hermann".into())
         );
+    }
+
+    #[test]
+    fn unique_goto_overrides_narrative_author_year_parse() {
+        let body = LineInfo {
+            page_index: 0,
+            ordinal: 0,
+            text: "Kalchbrenner and Blunsom (2013)".into(),
+            bbox: [0.1, 0.1, 0.8, 0.12],
+            em: 0.01,
+            turn: 0,
+            bold: false,
+            math: false,
+            baseline: 0.11,
+            art: false,
+            ink: (0..34)
+                .map(|i| {
+                    (
+                        i,
+                        [
+                            0.1 + i as f64 * 0.02,
+                            0.1,
+                            0.1 + (i + 1) as f64 * 0.02,
+                            0.12,
+                        ],
+                    )
+                })
+                .collect(),
+        };
+        let references = LineInfo {
+            page_index: 1,
+            ordinal: 0,
+            text:
+                "Kalchbrenner, N. and Blunsom, P. (2013). Recurrent continuous translation models."
+                    .into(),
+            bbox: [0.1, 0.5, 0.9, 0.52],
+            em: 0.01,
+            turn: 0,
+            bold: false,
+            math: false,
+            baseline: 0.51,
+            art: false,
+            ink: vec![(0, [0.1, 0.5, 0.9, 0.52])],
+        };
+        let heading = LineInfo {
+            page_index: 1,
+            ordinal: 0,
+            text: "References".into(),
+            bbox: [0.1, 0.4, 0.2, 0.42],
+            em: 0.01,
+            turn: 0,
+            bold: true,
+            math: false,
+            baseline: 0.41,
+            art: false,
+            ink: vec![(0, [0.1, 0.4, 0.2, 0.42])],
+        };
+        let links = vec![Link {
+            bbox: [0.6, 0.1, 0.8, 0.12],
+            target: Target {
+                page: 1,
+                point: Some([0.5, 0.51]),
+                has_x: true,
+            },
+        }];
+        let mut features = BTreeMap::new();
+        features.insert(
+            0,
+            Features {
+                links,
+                ..Features::default()
+            },
+        );
+        features.insert(1, Features::default());
+        let (refs, mentions, _) = bind(&[body, heading, references], &features, 0.01);
+        assert_eq!(refs[0].mentions, ["mention-1"]);
+        assert_eq!(mentions[0].reference_ids, [refs[0].id.clone()]);
+        assert_eq!(mentions[0].confidence, 0.99);
+        assert!(mentions[0].confirmed);
     }
 }

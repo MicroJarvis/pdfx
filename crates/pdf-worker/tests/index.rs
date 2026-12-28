@@ -860,3 +860,50 @@ async fn academic_papers() {
         h.reset();
     }
 }
+
+#[tokio::test]
+#[ignore = "requires the private PDFX_PAPERS sample directory"]
+async fn academic_cache_corruption_rebuilds_without_writing_pdf() {
+    let root = PathBuf::from(std::env::var_os("PDFX_PAPERS").expect("PDFX_PAPERS"));
+    let file = root.join("1409.0473.pdf");
+    let before = std::fs::read(&file).unwrap();
+    let before_hash = sha256(&before);
+    let (cache_dir, first) = {
+        let (h, dir) = host();
+        h.prepare().await.unwrap();
+        let d = open(&h, 1, file.clone()).await.unwrap();
+        let cold = wait(&h, &d, 0, 0, true).await;
+        assert!(!cold.cached);
+        assert!(cold.tier1_us.is_some_and(|us| us > 0));
+        let index = h.academic_index(1, &d.doc_handle).unwrap();
+        assert!(!index.sections.is_empty());
+        assert!(!index.entities.is_empty());
+        assert!(dir.join("cache.sqlite").exists());
+        h.reset();
+        (dir, cold)
+    };
+    let db = rusqlite::Connection::open(cache_dir.join("cache.sqlite")).unwrap();
+    assert_eq!(
+        db.execute("UPDATE academic_index SET body=zeroblob(3)", [])
+            .unwrap(),
+        1
+    );
+    drop(db);
+
+    let h =
+        Supervisor::new(env!("CARGO_BIN_EXE_pdfx-pdf-worker").into()).with_cache(cache_dir.clone());
+    h.prepare().await.unwrap();
+    let epoch = h.epoch() + 1;
+    let d = open(&h, epoch, file.clone()).await.unwrap();
+    let rebuilt = wait(&h, &d, 0, 0, true).await;
+    let index = h.academic_index(epoch, &d.doc_handle).unwrap();
+    assert!(!rebuilt.cached, "corrupt academic row must force a rebuild");
+    assert!(rebuilt.tier1_us.is_some_and(|us| us > 0));
+    assert!(!index.sections.is_empty());
+    assert!(!index.entities.is_empty());
+    assert_eq!(before_hash, sha256(&std::fs::read(&file).unwrap()));
+    println!(
+        "academic cache recovery cold={first:?} rebuilt={rebuilt:?} dir={}",
+        cache_dir.display()
+    );
+}

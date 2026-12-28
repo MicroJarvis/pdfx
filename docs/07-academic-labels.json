@@ -93,16 +93,20 @@
       "source": "https://arxiv.org/pdf/1006.1024",
       "sha256": "560c10f97995b0491d0d32a8c8ecbd83a1f67e9765fecfd1570f7e266a4c6789",
       "pages": 5,
-      "linkMode": "no-link-annotations",
+      "linkMode": "native-internal-goto",
       "sections": [
         { "title": "I. INTRODUCTION", "pageIndex": 0 },
-        { "title": "II. SYSTEM MODEL", "pageIndex": 0 }
+        {
+          "title": "II. NONBINARY LDPC-CODED MODULATIONS",
+          "pageIndex": 0,
+          "reviewNote": "The earlier hand transcription 'II. SYSTEM MODEL' was incorrect. The visible page heading is 'II. NONBINARY LDPC-CODED MODULATIONS'; 'A. System Model' is its child heading. The denominator remains unchanged."
+        }
       ],
       "entities": [
         { "kind": "Figure", "number": "1", "pageIndex": 1, "bbox": [0.13, 0.07, 0.48, 0.20], "caption": "A nonbinary LDPC-coded modulation system" }
       ],
       "citations": [
-        { "pageIndex": 0, "text": "[1]", "referenceLabel": "1", "class": "numeric", "linkExpected": false }
+        { "pageIndex": 0, "text": "[1]", "referenceLabel": "1", "class": "numeric", "linkExpected": true }
       ]
     }
   ]
