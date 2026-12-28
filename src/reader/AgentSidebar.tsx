@@ -1,5 +1,6 @@
 import { cloneElement, createElement, isValidElement, useEffect, useMemo, useRef, useState } from "react";
 import type { AnchorHTMLAttributes, ReactNode } from "react";
+import type { Nodes, Root } from "mdast";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import rehypeSanitize from "rehype-sanitize";
@@ -231,17 +232,48 @@ export function normalizeLatexDelimiters(source: string): string {
   return output;
 }
 
+const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+const evidenceId = `(?:context_[0-9a-f]+_(?:current|first|home)|text_${uuid}_[0-9]+|crop_${uuid}|ctx_[a-z0-9_-]+|p[0-9]+_b[0-9]+)`;
+const rawEvidence = new RegExp(
+  String.raw`【[ \t]*${evidenceId}[ \t]*】|\[[ \t]*${evidenceId}[ \t]*\]|\b${evidenceId}\b`,
+  "gi",
+);
+
+// Only touch Markdown prose. Code and math are separate nodes, and citation
+// placeholders already refer to the original, unmodified message.
+function remarkHideEvidenceIds() {
+  function keep(node: Nodes, index: number, siblings: Nodes[]): boolean {
+    if (node.type === "text") {
+      const lines = node.value.split("\n");
+      node.value = lines.flatMap((line, row) => {
+        let clean = line.replace(rawEvidence, "");
+        if (clean === line) return [line];
+        if (row > 0 || index === 0) clean = clean.trimStart();
+        if (row < lines.length - 1 || index === siblings.length - 1) clean = clean.trimEnd();
+        if (!clean) return [];
+        return [clean.replace(/[ \t]{2,}/g, " ").replace(/[ \t]+(?=[，。；！？、])/g, "")];
+      }).join("\n");
+      return node.value.length > 0;
+    }
+    if ("children" in node) {
+      node.children = node.children.filter(keep);
+      if (node.type === "paragraph") return node.children.length > 0;
+    }
+    return true;
+  }
+  return (tree: Root) => { tree.children = tree.children.filter(keep); };
+}
+
 export function MessageText({ message, onCitation }: { message: AgentStoredMessage; onCitation: AgentSidebarProps["onCitation"] }) {
   if (message.role !== "assistant") {
     return <p>{message.text}</p>;
   }
-  const citations = message.citations ?? [];
+  const parts = groundingTextParts(message.text, message.citations ?? []);
+  const citations = parts.filter(part => part.kind === "citation");
   let citationSourceIndex = 0;
-  const source = citations.length
-    ? groundingTextParts(message.text, citations).map(part => part.kind === "text"
-      ? part.text
-      : `\uE000PDFXCITE${citationSourceIndex++}\uE001`).join("")
-    : message.text;
+  const source = parts.map(part => part.kind === "text"
+    ? part.text
+    : `\uE000PDFXCITE${citationSourceIndex++}\uE001`).join("");
   const marker = /\uE000PDFXCITE(\d+)\uE001/g;
   const renderChildren = (children: ReactNode): ReactNode => {
     if (Array.isArray(children)) {
@@ -255,11 +287,11 @@ export function MessageText({ message, onCitation }: { message: AgentStoredMessa
         if (match.index === undefined) continue;
         if (match.index > cursor) nodes.push(children.slice(cursor, match.index));
         const index = Number(match[1]);
-        const citation = citations[index];
-        if (citation) {
+        const part = citations[index];
+        if (part) {
+          const { citation, label } = part;
           const className = `grounding-citation ${citation.state}`;
-          const label = citation.state === "valid" ? `引用 ${citation.evidenceId}` : `未核实 ${citation.evidenceId}`;
-          nodes.push(citation.state === "valid"
+          nodes.push(citation.state === "valid" && citation.snapshot
             ? <button key={`citation-${index}`} type="button" className={className}
                 title={citation.reason ?? label} onClick={() => onCitation(citation, message.id)}>[{label}]</button>
             : <span key={`citation-${index}`} className={className} title={citation.reason ?? label}>[{label}]</span>);
@@ -306,7 +338,7 @@ export function MessageText({ message, onCitation }: { message: AgentStoredMessa
     },
   } as unknown as Components;
   return <div className="agent-markdown">
-    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[
+    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath, remarkHideEvidenceIds]} rehypePlugins={[
       rehypeSanitize,
       [rehypeKatex, { strict: false, throwOnError: false, trust: false }],
     ]} skipHtml

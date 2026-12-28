@@ -108,12 +108,15 @@ export function groundingTextParts(text: string, citations: readonly GroundedCit
       parts.push({ kind: "text", text: text.slice(cursor, marker.startOffset) });
     }
     for (const id of marker.ids) {
-      const citation = citations[citationIndex++];
-      if (!citation) continue;
+      const supplied = citations[citationIndex++];
+      const citation: GroundedCitation = supplied?.evidenceId === id &&
+        (supplied.state !== "valid" || supplied.snapshot) ? supplied : {
+          evidenceId: id, quote: marker.quote, startByte: marker.startByte, endByte: marker.endByte, state: "unverified",
+        };
       parts.push({
         kind: "citation",
         citation,
-        label: citation.state === "valid" ? `引用 ${id}` : `未核实 ${id}`,
+        label: citation.state === "valid" && citation.snapshot ? `P${citation.snapshot.pageIndex + 1}` : "未核实",
       });
     }
     cursor = marker.endOffset;
@@ -184,7 +187,20 @@ function scanMarkers(text: string): Marker[] {
   const markers: Marker[] = [];
   let cursor = 0;
   let codeDelimiter: number | undefined;
+  let tildeFence = 0;
   while (cursor < text.length) {
+    if (codeDelimiter === undefined && (cursor === 0 || text[cursor - 1] === "\n")) {
+      const lineEnd = text.indexOf("\n", cursor);
+      const line = text.slice(cursor, lineEnd < 0 ? text.length : lineEnd);
+      const fence = /^ *(~{3,})/.exec(line);
+      if (tildeFence || fence) {
+        const run = fence?.[1]?.length ?? 0;
+        if (!tildeFence) tildeFence = run;
+        else if (run >= tildeFence && line.trim().length === run) tildeFence = 0;
+        cursor += line.length + 1;
+        continue;
+      }
+    }
     if (text[cursor] === "`") {
       const runStart = cursor;
       while (cursor < text.length && text[cursor] === "`") cursor++;

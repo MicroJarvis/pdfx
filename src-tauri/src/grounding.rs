@@ -348,7 +348,23 @@ fn scan_markers(text: &str) -> Vec<ParsedMarker> {
     let mut markers = Vec::new();
     let mut cursor = 0;
     let mut code_delimiter = None;
+    let mut tilde_fence = 0;
     while cursor < text.len() {
+        if code_delimiter.is_none() && (cursor == 0 || text.as_bytes()[cursor - 1] == b'\n') {
+            let line = text[cursor..].split_inclusive('\n').next().unwrap();
+            let trimmed = line.trim_start_matches(' ');
+            let body = trimmed.trim_start_matches('~');
+            let run = trimmed.len() - body.len();
+            if tilde_fence > 0 || run >= 3 {
+                if tilde_fence == 0 {
+                    tilde_fence = run;
+                } else if run >= tilde_fence && body.trim().is_empty() {
+                    tilde_fence = 0;
+                }
+                cursor += line.len();
+                continue;
+            }
+        }
         if text.as_bytes()[cursor] == b'`' {
             let run_start = cursor;
             while cursor < text.len() && text.as_bytes()[cursor] == b'`' {
@@ -628,7 +644,7 @@ mod tests {
     #[test]
     fn code_fence_markers_are_plain_text() {
         let parsed = parse_grounding_answer(
-            "```md\n[[cite:p4_b7]]\n``` and [[cite:p4_b7]]",
+            "~~~md\n[[cite:p4_b7]]\n~~~~\n```md\n[[cite:p4_b7]]\n``` and [[cite:p4_b7]]",
             &evidence(),
             "sha256:doc",
             7,

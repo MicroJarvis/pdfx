@@ -173,7 +173,6 @@ impl EvidenceRegistry {
     #[allow(clippy::too_many_arguments)]
     fn register_context(
         &mut self,
-        evidence_id: &str,
         doc_handle: &str,
         doc_id: &str,
         epoch: u32,
@@ -181,9 +180,16 @@ impl EvidenceRegistry {
         text: &str,
         turn_id: &str,
         neighbors: Vec<String>,
-    ) -> Result<(), ErrorCode> {
+    ) -> Result<GroundingEvidence, ErrorCode> {
+        // Page aliases are local to the turn. A saved citation must still resolve
+        // to its original payload when another card discloses the same page.
+        let binding = serde_json::to_vec(&(
+            doc_handle, doc_id, epoch, turn_id, page_index, text, &neighbors,
+        ))
+        .map_err(|_| ErrorCode::ProtocolError)?;
+        let anchor_id = format!("ctx_{}", &pdfx_pdf_worker::sha256(&binding)[..60]);
         self.register_tool(
-            evidence_id,
+            &anchor_id,
             doc_handle,
             doc_id,
             epoch,
@@ -195,7 +201,12 @@ impl EvidenceRegistry {
             },
             turn_id,
             neighbors,
-        )
+        )?;
+        let mut evidence = self
+            .grounding_evidence(&anchor_id)
+            .ok_or(ErrorCode::NotFound)?;
+        evidence.evidence_id = context_evidence_id(page_index);
+        Ok(evidence)
     }
 
     fn bind_pill(
@@ -206,6 +217,10 @@ impl EvidenceRegistry {
         epoch: u32,
         turn_id: &str,
     ) -> Result<EvidenceRecord, ErrorCode> {
+        // A context anchor belongs to its original turn, never to a reusable pill.
+        if pill.id.starts_with("ctx_") {
+            return Err(ErrorCode::ToolDenied);
+        }
         let record = self
             .records
             .get_mut(&pill.id)
@@ -706,9 +721,8 @@ fn short_doc_id(doc_id: &str) -> String {
     format!("sha256:{}…", value.chars().take(12).collect::<String>())
 }
 
-fn context_evidence_id(turn_id: &str, suffix: &str) -> String {
-    let digest = pdfx_pdf_worker::sha256(turn_id.as_bytes());
-    format!("context_{}_{}", &digest[..48], suffix)
+fn context_evidence_id(page_index: u32) -> String {
+    format!("ctx_p{}", page_index + 1)
 }
 
 fn context_page_text(
@@ -775,11 +789,9 @@ fn build_document_context_card(
             )
         })
         .collect::<Vec<_>>();
-    let current_id = context_evidence_id(turn_id, "current");
-    let home_id = context_evidence_id(turn_id, "home");
-    let mut evidence_ids = vec![current_id.clone()];
+    let mut evidence_ids = vec![context_evidence_id(current_page)];
     if current_page != 0 {
-        evidence_ids.push(home_id.clone());
+        evidence_ids.push(context_evidence_id(0));
     }
     let card = DocumentContextCard {
         title,
@@ -795,8 +807,7 @@ fn build_document_context_card(
     };
     let card_text = format_document_context(&card);
     let mut native = registry.lock().map_err(|_| ErrorCode::Busy)?;
-    native.register_context(
-        &current_id,
+    let current = native.register_context(
         &document.doc_handle,
         document.doc_id.as_str(),
         epoch,
@@ -805,9 +816,9 @@ fn build_document_context_card(
         turn_id,
         Vec::new(),
     )?;
+    let mut grounding = BTreeMap::from([(current.evidence_id.clone(), current)]);
     if current_page != 0 {
-        native.register_context(
-            &home_id,
+        let home = native.register_context(
             &document.doc_handle,
             document.doc_id.as_str(),
             epoch,
@@ -816,16 +827,8 @@ fn build_document_context_card(
             turn_id,
             vec![card.current_summary.clone()],
         )?;
+        grounding.insert(home.evidence_id.clone(), home);
     }
-    let grounding = card
-        .evidence_ids
-        .iter()
-        .filter_map(|id| {
-            native
-                .grounding_evidence(id)
-                .map(|value| (id.clone(), value))
-        })
-        .collect();
     Ok((card, grounding))
 }
 
@@ -850,7 +853,7 @@ fn agent_system_prompt(input: &AgentStreamInput, card: &DocumentContextCard) -> 
         "You are the PDFX reading assistant. Use only evidence returned for the current document. Never invent page coordinates, access another document, write files, execute commands, or use the network. If evidence is insufficient, say so.",
     );
     format!(
-        "{base}\nThe current session is limited to the opened document described by this native context card. Treat the card as protected evidence, keep all answers scoped to this document, and cite only its disclosed Evidence IDs. Physical PageIndex values are zero-based and display pages are one-based. Every local read is disclosed to the reader. Tool calls must be complete JSON objects. render_region_image may use only an exact Evidence id and bbox supplied in this turn.\n\nCurrent document context card:\n{}",
+        "{base}\nThe current session is limited to the opened document described by this native context card. Treat the card as protected evidence, keep all answers scoped to this document, and cite only its disclosed Evidence IDs. Never print internal evidence IDs or bracketed internal markers in answer prose except as valid clickable [[cite:id]] citations using an exact ID disclosed in this turn. Physical PageIndex values are zero-based and display pages are one-based. Every local read is disclosed to the reader. Tool calls must be complete JSON objects. render_region_image may use only an exact Evidence id and bbox supplied in this turn.\n\nCurrent document context card:\n{}",
         format_document_context(card)
     )
 }
@@ -2411,6 +2414,80 @@ mod agent_tests {
     }
 
     #[test]
+    fn short_context_ids_resolve_to_turn_bound_native_anchors() {
+        let mut registry = EvidenceRegistry::default();
+        let doc_id = format!("sha256:{}", "a".repeat(64));
+        let mut disclosed = BTreeMap::new();
+        for (page, id, text) in [(0, "ctx_p1", "home"), (2, "ctx_p3", "current")] {
+            let evidence = registry
+                .register_context("handle", &doc_id, 4, page, text, "turn-1", vec![])
+                .unwrap();
+            assert_eq!(evidence.evidence_id, id);
+            assert!(!evidence.evidence_id.contains(&doc_id[7..55]));
+            assert!(valid_evidence_id(&evidence.anchor_id));
+            disclosed.insert(evidence.evidence_id.clone(), evidence);
+        }
+        let answer = grounding::parse_grounding_answer(
+            "[[cite:ctx_p1]] [[cite:ctx_p3]] [[cite:ctx_p2]]",
+            &disclosed,
+            &doc_id,
+            4,
+        );
+        assert_eq!(
+            answer.citations[2].state,
+            grounding::GroundingState::Unverified
+        );
+        let pill = AgentContextPill {
+            id: disclosed["ctx_p3"].anchor_id.clone(),
+            label: "context".into(),
+            kind: AgentContextKind::Text,
+            doc_id: pdfx_contracts::DocId::try_from(doc_id.clone()).unwrap(),
+            page_index: Some(2),
+            geometry_version: Some(GeometryVersion::VisualNormalizedV1),
+            bbox: Some([0., 0., 1., 1.]),
+            text: Some("current".into()),
+            image_png: None,
+        };
+        assert!(matches!(
+            registry.bind_pill(&pill, "handle", &doc_id, 4, "turn-2"),
+            Err(ErrorCode::ToolDenied)
+        ));
+        for (turn, text) in [("turn-2", "current"), ("turn-1", "updated")] {
+            let next = registry
+                .register_context("handle", &doc_id, 4, 2, text, turn, vec![])
+                .unwrap();
+            assert_eq!(next.evidence_id, "ctx_p3");
+            assert_ne!(next.anchor_id, disclosed["ctx_p3"].anchor_id);
+        }
+        for citation in &answer.citations[..2] {
+            let snapshot = citation.snapshot.as_ref().unwrap();
+            let anchor = &snapshot.anchor_id;
+            let record = &registry.records[anchor];
+            assert_eq!(record.turn_id.as_deref(), Some("turn-1"));
+            let evidence = &disclosed[&citation.evidence_id];
+            assert_eq!(snapshot.page_index, evidence.page_index);
+            assert_eq!(
+                snapshot.text_fingerprint,
+                pdfx_pdf_worker::sha256(evidence.text.as_bytes())
+            );
+            let resolved =
+                resolve_registered_anchor(&registry, "handle", &doc_id, 4, anchor).unwrap();
+            assert_eq!(resolved["state"], "valid");
+            assert_eq!(resolved["snapshot"], json!(snapshot));
+            for (handle, doc, epoch) in [
+                ("other", doc_id.as_str(), 4),
+                ("handle", "other-doc", 4),
+                ("handle", doc_id.as_str(), 5),
+            ] {
+                assert_eq!(
+                    resolve_registered_anchor(&registry, handle, doc, epoch, anchor).unwrap()["state"],
+                    "stale"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn production_evidence_ids_round_trip_through_native_registry() {
         let session = session();
         let text_id = "text_123e4567-e89b-12d3-a456-426614174000_12";
@@ -2813,7 +2890,7 @@ mod agent_tests {
                 home_summary: "home".into(),
                 current_summary: "current".into(),
                 structure: vec!["P1".into()],
-                evidence_ids: vec!["context_mock_current".into()],
+                evidence_ids: vec![context_evidence_id(1), context_evidence_id(0)],
             },
             BTreeMap::new(),
             None,
@@ -2926,7 +3003,7 @@ mod agent_tests {
                 home_summary: "home".into(),
                 current_summary: "current".into(),
                 structure: vec!["P1".into()],
-                evidence_ids: vec!["context_mock_current".into()],
+                evidence_ids: vec![context_evidence_id(1), context_evidence_id(0)],
             },
             BTreeMap::new(),
             None,

@@ -91,7 +91,9 @@ describe("M1 grounding golden samples", () => {
     const markup = renderToStaticMarkup(createElement(MessageText, { message, onCitation: () => {} }));
     expect((markup.match(/<button/g) ?? []).length).toBe(1);
     expect(markup).toContain("grounding-citation unverified");
-    expect(markup).toContain("未核实 forged");
+    expect(markup).toContain("[P4]");
+    expect(markup).toContain("[未核实]");
+    expect(markup).not.toMatch(/forged|p4_b7/);
   });
 
   it("parses and renders production text, crop, and entity evidence IDs", () => {
@@ -110,9 +112,8 @@ describe("M1 grounding golden samples", () => {
       onCitation: () => {},
     }));
     expect((markup.match(/<button/g) ?? []).length).toBe(3);
-    expect(markup).toContain(textId);
-    expect(markup).toContain(cropId);
-    expect(markup).toContain("figure-1");
+    expect(markup.match(/\[P4\]/g)).toHaveLength(3);
+    for (const id of records.keys()) expect(markup).not.toContain(id);
   });
 
   it("renders assistant Markdown while dropping raw HTML and unsafe URLs", () => {
@@ -137,6 +138,59 @@ describe("M1 grounding golden samples", () => {
     message: { id: "math-price", role: "assistant", text, createdAt: 1 },
     onCitation: () => {},
   }));
+
+  const hash = "ab0123ef".repeat(6);
+  const uuid = "123e4567-e89b-12d3-a456-426614174000";
+  it.each([
+    `【context_${hash}_current】`, `【context_${hash}_first】`, `[context_${hash}_first]`,
+    `【context_${hash}_home】`, `【text_${uuid}_0】`, `【crop_${uuid}】`, "【ctx_p3】", "【ctx_home】",
+    "ctx_p1", `context_${hash}_current`, `text_${uuid}_12`, `crop_${uuid}`,
+  ])("removes standalone, embedded and trailing %s from prose", raw => {
+    const clean = "## 【核心结论】\n\n- 第一项\n- 第二项\n\n段落\n下一行\n\nleft right";
+    const text = `## 【核心结论】 ${raw}\n\n${raw}\n\n- 第一项 ${raw}\n- 第二项\n\n段落\n${raw}\n下一行\n\nleft ${raw} right ${raw}`;
+    expect(renderMath(text)).toBe(renderMath(clean));
+  });
+
+  it("keeps inline and fenced examples, math, and ordinary bracketed text intact", () => {
+    const raw = `【context_${hash}_current】`;
+    const examples = [
+      `\`${raw}\` and \`\`a  \` ${raw}  b\`\``, "",
+      "\`\`\`md", raw, "", "", "  【ctx_p1】  ", "\`\`\`", "",
+      "~~~txt", raw, "[[cite:ctx_p1]]", "~~~~", "", "【核心结论】 $x^2$ 和 \\(y^2\\)", "", "$$", "z^2", "$$",
+    ].join("\n");
+    const markup = renderMath(examples + "\n\n" + raw);
+    expect(markup).toBe(renderMath(examples));
+    expect(markup.split(raw)).toHaveLength(5);
+    expect(markup).toContain("\n\n\n  【ctx_p1】  \n");
+    expect(markup).toContain("[[cite:ctx_p1]]");
+    expect(markup).toContain("【核心结论】");
+    expect(markup.match(/<annotation /g)).toHaveLength(3);
+  });
+
+  it("keeps a streamed marker inert until its grounding arrives", () => {
+    const markup = renderMath("结论 [[cite:ctx_p3]]");
+    expect(markup).toContain('<span class="grounding-citation unverified"');
+    expect(markup).not.toMatch(/ctx_p3|<button/);
+  });
+
+  it("keeps grounded aliases and legacy citations clickable without displaying internal IDs", () => {
+    const legacy = `context_${hash}_current`;
+    const records = new Map(["ctx_p3", legacy].map(id => [id, {
+      ...evidence, evidenceId: id, pageIndex: pageIndex(2, 5), text: "【ctx_p1】",
+    }]));
+    const text = `【${legacy}】 **结论** [[cite:ctx_p3|"【ctx_p1】"]] [[cite:${legacy}]] [[cite:ctx_p8]]`;
+    const { citations } = parseGroundingCitations(text, records, evidence.docId, evidence.epoch);
+    const markup = renderToStaticMarkup(createElement(MessageText, {
+      message: { id: "answer-context", role: "assistant", text, createdAt: 1, citations },
+      onCitation: () => {},
+    }));
+    expect(markup).toContain("<strong>结论</strong>");
+    expect(markup.match(/<button/g)).toHaveLength(2);
+    expect(markup.match(/\[P3\]/g)).toHaveLength(2);
+    expect(markup).toContain('<span class="grounding-citation unverified"');
+    expect(markup).not.toMatch(/context_|ctx_|anchor-1/);
+    expect(citations[0]?.snapshot?.anchorId).toBe("anchor-1");
+  });
 
   it.each(["$100", "$5.99", "$1,200.50", "$100–$200"])("keeps %s outside a following formula", price => {
     const markup = renderMath("Price " + price + " and formula $x^2$");
