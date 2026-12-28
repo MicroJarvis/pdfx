@@ -2,10 +2,47 @@
 
 Generated from package-lock.json on 2026-12-28.
 
-The lockfile contains 211 installed package entries, including 15 direct entries and 196 transitive entries.
-Licenses are copied from each lockfile package entry. A package path is included so duplicate versions remain visible.
+The lockfile lists 211 package paths excluding the project root, including 15 direct and 196 transitive entries across all platforms. Each row shows the license declared at that path. A `>` separates nested packages.
 
-Forbidden GPL-family entries found: 0.
+## Math dependencies
+
+| Scope | Count | MIT | BSD-2-Clause | ISC | GPLv3 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| New lockfile paths relative to `68d5a3a2f3aa13e05aed888471e0da9a422a9d1d` | 19 | 17 | 1 | 1 | 0 |
+| Distinct reachable package names including `remark-math`, `rehype-katex` and `katex` | 72 | 70 | 1 | 1 | 0 |
+
+All 19 new paths belong to the math dependency graph. The other 53 reachable names already existed at the baseline. In both rows, `entities` uses BSD-2-Clause and `hast-util-from-dom` uses ISC. Every other math package uses MIT.
+
+Run the following from the repository root to reproduce both counts and print each package and license. All dependency edges reachable from these roots resolve at the top level in this lockfile. The only nested entry, under `parse-entities`, lies outside the graph.
+
+```sh
+node <<'NODE'
+const { execFileSync } = require("node:child_process")
+const base = "68d5a3a2f3aa13e05aed888471e0da9a422a9d1d"
+const before = JSON.parse(execFileSync("git", ["show", base + ":package-lock.json"])).packages
+const current = require("./package-lock.json").packages
+const added = Object.keys(current).filter(path => !(path in before))
+const names = new Set(["remark-math", "rehype-katex", "katex"])
+for (const name of names) {
+  const pkg = current["node_modules/" + name]
+  for (const dep of Object.keys(pkg.dependencies ?? {})) names.add(dep)
+}
+const reachable = Array.from(names, name => "node_modules/" + name)
+for (const [scope, paths] of [["new paths", added], ["reachable names", reachable]]) {
+  const counts = {}
+  for (const path of paths.sort()) {
+    const { version, license } = current[path]
+    console.log(path, version, license)
+    counts[license] = (counts[license] ?? 0) + 1
+  }
+  console.log(scope, paths.length, counts)
+}
+NODE
+```
+
+## Complete npm inventory
+
+No lockfile entry declares a GPL-family license. The 12 existing MPL-2.0 entries for `lightningcss` and its platform packages belong to the Vite toolchain and lie outside the math dependency graph.
 
 | Dependency path | Version | License | Kind |
 | --- | --- | --- | --- |
@@ -220,7 +257,3 @@ Forbidden GPL-family entries found: 0.
 | `web-namespaces` | `2.0.1` | MIT | transitive |
 | `why-is-node-running` | `2.3.0` | MIT | transitive |
 | `zwitch` | `2.0.4` | MIT | transitive |
-
-Added math packages are `katex` (MIT), `rehype-katex` (MIT), and `remark-math` (MIT). Their direct and transitive closure contains 39 package entries, all licensed MIT, Apache-2.0, BSD, or ISC. No GPLv3 package is present.
-
-The full application lockfile retains the existing `lightningcss` MPL-2.0 entries used by Vite. They are unrelated to the added math dependency closure.

@@ -127,6 +127,18 @@ export function AgentSettingsPanel({ children }: { children: ReactNode }) {
   return <div className="agent-settings-panel">{children}</div>;
 }
 
+function startsPrice(source: string, index: number): boolean {
+  if (source[index - 1] === "\\" || source[index - 1] === "$") return false;
+  const amount = /^\$\d+(?:,\d{3})*(?:\.\d+)?/.exec(source.slice(index));
+  if (!amount) return false;
+
+  // Keep numeric TeX, coefficients, and operators. A dash before another
+  // dollar sign instead separates prices, as in "$100 - $200".
+  const rest = source.slice(index + amount[0].length);
+  if (/^[ \t]*[-+][ \t]*\$/.test(rest)) return true;
+  return !/^(?:\$|[A-Za-z]|[ \t]*(?:[+*/=^_<>!|({-]|\\[A-Za-z]))/.test(rest);
+}
+
 /**
  * remark-math intentionally only recognizes dollar delimiters. Agent output
  * also commonly uses the TeX delimiters \(...\) and \[...\]. Convert those
@@ -181,6 +193,12 @@ export function normalizeLatexDelimiters(source: string): string {
         index += run;
         continue;
       }
+    }
+    if (source[index] === "$" && startsPrice(source, index)) {
+      // Markdown consumes the escape before remark-math can pair this dollar.
+      output += "\\$";
+      index += 1;
+      continue;
     }
     const delimiter = source.startsWith("\\[", index) ? "\\["
       : source.startsWith("\\(", index) ? "\\(" : undefined;

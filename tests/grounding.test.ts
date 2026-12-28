@@ -133,6 +133,45 @@ describe("M1 grounding golden samples", () => {
     expect(markup).not.toContain("data:image");
   });
 
+  const renderMath = (text: string) => renderToStaticMarkup(createElement(MessageText, {
+    message: { id: "math-price", role: "assistant", text, createdAt: 1 },
+    onCitation: () => {},
+  }));
+
+  it.each(["$100", "$5.99", "$1,200.50", "$100–$200"])("keeps %s outside a following formula", price => {
+    const markup = renderMath("Price " + price + " and formula $x^2$");
+    expect(markup).toContain("Price " + price + ' and formula <span class="katex">');
+    expect(markup.match(/<annotation[^>]*>.*?<\/annotation>/g)).toEqual([
+      '<annotation encoding="application/x-tex">x^2</annotation>',
+    ]);
+  });
+
+  it.each(["$100 and $200", "$5.99 and $100", "$100–$200", "$100 - $200"])("leaves %s as prose", text => {
+    expect(renderMath(text)).toBe('<div class="agent-markdown"><p>' + text + "</p></div>");
+  });
+
+  it.each(["1 + 2 = 3", "2^n", "\\frac{1}{2}", "123", "2x", "3.5 - 1"])("preserves the formula %s", tex => {
+    expect(renderMath("$" + tex + "$")).toContain('<annotation encoding="application/x-tex">' + tex + "</annotation>");
+  });
+
+  it("leaves amounts in code and citation quotes untouched while rendering adjacent math", () => {
+    const protectedText = [
+      "`$100 and $200`", "", "~~~txt", "$5.99 and $100", "~~~", "", '[[cite:p4_b7|"$100 and $200"]]',
+    ].join("\n");
+    expect(normalizeLatexDelimiters(protectedText)).toBe(protectedText);
+    const text = protectedText + "\n\n$100 [[cite:p4_b7]] and \\(2^n\\)";
+    const { citations } = parseGroundingCitations(text, new Map([[evidence.evidenceId, evidence]]), evidence.docId, evidence.epoch);
+    const markup = renderToStaticMarkup(createElement(MessageText, {
+      message: { id: "price-citation", role: "assistant", text, createdAt: 1, citations },
+      onCitation: () => {},
+    }));
+    expect(markup).toContain("<code>$100 and $200</code>");
+    expect(markup).toContain('<pre><code class="language-txt">$5.99 and $100');
+    expect(markup).toContain("grounding-citation unverified");
+    expect(markup).toContain('$100 <button type="button" class="grounding-citation valid"');
+    expect(markup).toContain('<annotation encoding="application/x-tex">2^n</annotation>');
+  });
+
   it("renders inline and block dollar-delimited formulas with KaTeX", () => {
     const markup = renderToStaticMarkup(createElement(MessageText, {
       message: { id: "math-dollar", role: "assistant", text: "Inline $a^2+b^2=c^2$\n\n$$\n\\int_0^1 x^2 dx\n$$", createdAt: 1 },
