@@ -36,16 +36,47 @@ def failures(raw, zoom, cycle, target, mode):
     return [key for key, ok in checks.items() if not ok]
 
 
+def jump_top(zoom, target, height):
+    # Closed-form oracle for 10k identical pages and the bounded track.
+    scale = 1080 / 816 * 1.2**5 if zoom == 329 else 8
+    stride = 1056 * scale + 20
+    return math.floor((target - 1) * stride * (16000000 - height) / (10000 * stride + 20 - height) + .5)
+
+
 def decode(lines):
-    events, landings, started, gaps = [], {}, set(), []
+    events, landings, started, gaps = [], defaultdict(list), set(), []
     end = None
+    explicit = any(line.startswith("WebView smoke: start ") for line in lines)
+    starts = set()
+
+    def slot(i):
+        if type(i) is not int or not 1 <= i <= 12:
+            raise ValueError
+        return i
     for line_no, line in enumerate(lines, 1):
         try:
-            if line.startswith("WebView smoke: turn to "):
-                started.add(len(landings) + 1)
+            if line.startswith("WebView smoke: start "):
+                i = slot(json.loads(line.split("start ", 1)[1])["id"])
+                if i in starts:
+                    gaps.append(f"duplicate start {i} line {line_no}")
+                starts.add(i)
+                started.add(i)
+            elif not explicit and line.startswith("WebView smoke: turn to "):
+                started.add(max(landings, default=0) + 1)
             elif line.startswith("WebView smoke: landing "):
                 raw = json.loads(line.split("landing ", 1)[1])
-                landings[len(landings) + 1] = (line_no, raw)
+                if explicit or "id" in raw:
+                    i = slot(raw["id"])
+                    if i not in starts:
+                        gaps.append(f"missing start {i} line {line_no}")
+                else:
+                    # Legacy shells used a fixed itinerary. Never shift later
+                    # clicks left to fill a missing or malformed landing.
+                    i = slot({329: 0, 800: 6}[raw["percent"]] + 2 * (raw["cycle"] - 1)
+                             + {9999: 1, 10000: 2}[raw["target"]])
+                if landings[i]:
+                    gaps.append(f"duplicate landing {i} line {line_no}")
+                landings[i].append((line_no, raw))
             elif line.startswith("TRACE_END "):
                 end = json.loads(line[10:])
             elif line.startswith("TRACE "):
@@ -53,7 +84,7 @@ def decode(lines):
                 e["line"] = line_no
                 d = e["data"]
                 if e["source"] == "WK" and d["kind"] == "button":
-                    started.add(d["turn"])
+                    started.add(slot(d["turn"]))
                 events.append(e)
         except (ValueError, KeyError, TypeError):
             gaps.append(f"invalid line {line_no}")
@@ -128,14 +159,36 @@ def ledger(name, lines, rc, traced):
         zoom, cycle, target = (329 if i <= 6 else 800), (i - 1) % 6 // 2 + 1, (9999 if i % 2 else 10000)
         row = dict(name=name, turn=i, zoom=zoom, cycle=cycle, target=target,
                    state="interrupted" if i in started else "not-started")
+        samples = sorted((e["data"] for e in events if e["source"] == "WK" and e["data"]["turn"] == i),
+                         key=lambda d: d["seq"])
+        sync = next((d for d in samples if d["kind"] == "sync"), None)
+        if sync:
+            first = next((d for d in samples if d["seq"] > sync["seq"] and "top" in d
+                          and d["top"] != sync.get("top")), None)
+            if first:
+                row.update(first_seq=first["seq"], first_kind=first["kind"], first_ms=first["t"]-sync["t"])
         if i in landed:
-            line, raw = landed[i]
+            line, raw = landed[i][0]
             failed = failures(raw, zoom, cycle, target, name.split("-")[-2])
+            if len(landed[i]) != 1:
+                row["duplicates"] = json.dumps(landed[i][1:], ensure_ascii=False)
+                failed.append("duplicate")
+            if "id" in raw and traced:
+                if not sync or sync.get("top") != raw.get("initial"):
+                    failed.append("sync")
+                if sync and (not number(sync.get("height")) or sync.get("track") != 16000000
+                             or sync.get("top") != jump_top(zoom, target, sync["height"])):
+                    failed.append("projection")
+                if "first_seq" in row:
+                    failed.append("drift")
+                ends = [d for d in samples if d["kind"] == "end"]
+                if len(ends) != 1 or ends[0].get("top") != raw.get("top"):
+                    failed.append("end")
             row.update(state="fail" if failed else "pass", failures=failed, line=line,
                        inset_present="inset" in raw, landing=raw)
         rows.append(row)
-    if count and count not in landed:
-        gaps.append("in-flight turn")
+    for i in sorted(started - landed.keys()):
+        gaps.append(f"in-flight turn {i}")
     coverage = "incomplete" if gaps else "window only"
     if not lines:
         coverage = "no records"
@@ -148,17 +201,31 @@ def ledger(name, lines, rc, traced):
         # assertion still failing. A passing or unrelated failure is not proof.
         third = rows[2].get("landing", {})
         records = [e["data"] for e in events if e["turn"] == 3]
+        height = next((e.get("height") for e in records if e.get("call") == "jump" and e["kind"] == "call"), None)
         result["positive"] = (
             coverage == "window only" and rc == 1 and count == 3
+            and number(height) and third.get("initial") == jump_top(329, 9999, height)
             and rows[0]["state"] == rows[1]["state"] == "pass"
             and [e.get("dy") for e in records if e["kind"] == "control-wheel"] == [212]
             and [e.get("dy") for e in records if e["kind"] == "wheel" and e.get("viewport")] == [-212]
             and [e.get("call") for e in records if e["kind"] == "call"] == ["jump"]
-            and any(e.get("first") and e.get("top") == 15996215 for e in records)
-            and third.get("initial") == 15996427 and third.get("top") == 15996215
+            and number(third.get("initial")) and number(third.get("top"))
+            and any(e.get("first") and e.get("top") == third["top"] for e in records)
+            and third["top"] == third["initial"] - 212
             and third.get("actual") == "第 9998 页" and third.get("actualRgba") == "255,0,0,255"
             and rows[2]["state"] == "fail" and "deadline" in rows[2]["failures"]
             and "visibility" not in rows[2]["failures"] and "plan" not in rows[2]["failures"]
+        )
+    if "-offset-" in name:
+        last = rows[-1].get("landing", {})
+        records = [e["data"] for e in events if e["turn"] == 12]
+        result["positive"] = (
+            coverage == "window only" and rc == 1 and count == 12
+            and all(row["state"] == "pass" for row in rows[:-1])
+            and [e.get("dy") for e in records if e["kind"] == "offset-control"] == [9]
+            and number(last.get("initial")) and last.get("top") == last["initial"] + 9
+            and rows[-1].get("first_kind") == "set-return"
+            and set(rows[-1]["failures"]) == {"deadline", "position", "inset", "drift"}
         )
     return rows, result, events
 
@@ -184,7 +251,7 @@ def replay(directory, plan, output):
                 continue  # A truncated final status must not discard completed clicks.
     summaries = []
     with (output / "turns.csv").open("w", newline="") as file:
-        writer = csv.DictWriter(file, "name turn zoom cycle target state failures line inset_present landing".split())
+        writer = csv.DictWriter(file, "name turn zoom cycle target state failures line inset_present landing duplicates first_seq first_kind first_ms".split())
         writer.writeheader()
         for name in plan.read_text().splitlines():
             log = directory / (name + ".log")

@@ -15,6 +15,15 @@ unsafe extern "C" {
     fn reader_clock() -> f64;
     fn reader_install(window: *mut c_void, sink: extern "C" fn(*const c_char));
     fn reader_control();
+    fn reader_background(window: *mut c_void);
+}
+
+pub fn background() -> bool {
+    std::env::var("PDFX_TRACE_BACKGROUND").as_deref() == Ok("1")
+}
+
+pub fn show_background(window: &WebviewWindow) {
+    unsafe { reader_background(window.ns_window().unwrap()) };
 }
 
 pub fn mode(label: &str) -> Option<bool> {
@@ -27,7 +36,7 @@ pub fn mode(label: &str) -> Option<bool> {
         return None;
     }
     match std::env::var("PDFX_READER_TRACE").as_deref() {
-        Ok("observe") => Some(false),
+        Ok("observe" | "offset") => Some(false),
         Ok("wheel") => Some(true),
         _ => None,
     }
@@ -35,8 +44,9 @@ pub fn mode(label: &str) -> Option<bool> {
 
 pub fn script(smoke: &str, control: bool) -> String {
     let install = include_str!("../../tests/reader-trace.js");
+    let offset = std::env::var("PDFX_READER_TRACE").as_deref() == Ok("offset");
     format!(
-        "({install})({control}).then(() => {{ {smoke} }}).catch(() =>
+        "({install})({control}, {offset}).then(() => {{ {smoke} }}).catch(() =>
            window.__TAURI_INTERNALS__.invoke('smoke_exit',
              {{passed:false, report:'trace setup failed'}}))"
     )
@@ -92,6 +102,7 @@ pub fn landing(report: &str) {
     if OUTPUT.get().is_some() && report.starts_with("landing ") {
         let ms = unsafe { reader_clock() };
         record("NS", json!({"ms":ms, "kind":"landing"}));
+        TURN.store(0, Relaxed);
     }
 }
 

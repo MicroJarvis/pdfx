@@ -4144,8 +4144,16 @@ fn main() {
     tauri::async_runtime::spawn(async move {
         let _ = warm.prepare().await;
     });
-    let app = tauri::Builder::default()
+    let app = tauri::Builder::default();
+    #[cfg(all(reader_trace, debug_assertions))]
+    let app = app.activate_ignoring_other_apps(!trace::background());
+    let app = app
         .setup(move |app| {
+            #[cfg(all(reader_trace, debug_assertions))]
+            if trace::background() {
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                trace::show_background(&app.get_webview_window("main").unwrap());
+            }
             #[cfg(all(debug_assertions, feature = "reader-smoke"))]
             let cache = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../target/reader-cache")
@@ -4267,6 +4275,8 @@ fn main() {
         cancel_stream,
         resolve_anchor,
         list_backlinks,
+        #[cfg(reader_trace)]
+        trace::reader_trace,
         smoke_hide,
         smoke_delay,
         smoke_exit
@@ -4329,6 +4339,14 @@ fn main() {
         }
         // Keep the entire 1120 × 760 fixture viewport available on macOS.
         context.config_mut().app.windows[0].decorations = false;
+        #[cfg(all(reader_trace, debug_assertions))]
+        if trace::background() {
+            let window = &mut context.config_mut().app.windows[0];
+            window.focus = false;
+            window.focusable = false;
+            window.visible = false;
+            window.incognito = true;
+        }
         // A shown but occluded WK window can remain hidden to the page.
         // Only the visibility tests require controlled foreground exposure.
         if matches!(

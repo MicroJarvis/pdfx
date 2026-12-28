@@ -7,7 +7,7 @@ import { geometryVersion, pageIndex } from "../src/ipc/region";
 import vectors from "./contracts.json";
 import { documentPacket, tilePixels, type Page, type Tile } from "../src/ipc/pdf";
 import { filterPapers, paperProgress, type PaperRecord } from "../src/ipc/library";
-import { layout, pageAt, project, readingPoint, visible } from "../src/reader/layout";
+import { layout, pageAt, project, projectedPoint, readingPoint, visible } from "../src/reader/layout";
 import { browseReaderMode, escapeReaderMode, isReaderModePressed, toggleReaderMode, type ReaderMode } from "../src/reader/selectionMode";
 import { clampAgentPaneWidth, loadAgentPaneWidth, maxAgentPaneWidth, MIN_AGENT_PANE_WIDTH, MIN_PDF_PANE_WIDTH, resetAgentPaneWidth, saveAgentPaneWidth } from "../src/reader/agentPane";
 
@@ -151,6 +151,39 @@ it("keeps all 10000 pages addressable across bounded scroll and zoom", () => {
       const next = readingPoint(small, { ...box, ...project(small, box, point) });
       if (next.index !== i) throw new Error("lost page " + i);
     }
+  }
+});
+
+it.each([[1120, 638], [1103, 620]])("keeps sub-track precision across 10k zoom cycles at %ipx", (width, height) => {
+  const pages = Array.from({ length: 10000 }, (_, i): Page => ({
+    ...unitPage, pageIndex: pageIndex(i, 10000), width: 612, height: 792,
+  }));
+  const box = { width, height, top: 0, left: 0 };
+  const fixed = 1080 / 816 * 1.2 ** 5;
+  const fit = (width - 40) / 816 * 1.2 ** 5;
+  for (const zoom of [fixed, fit, 8]) {
+    const start = layout(pages, zoom, width, height);
+    const stride = 1056 * zoom + 20;
+    expect(start.track).toBe(16000000);
+    expect(start.height).toBeCloseTo(10000 * stride + 20, 3);
+    const ratio = (10000 * stride + 20 - height) / (16000000 - height);
+    const top = Math.round(9999 * stride / ratio);
+    let point = readingPoint(start, { ...box, top });
+    expect(point.index).toBe(9999);
+    const path = zoom === 8 ? [4.5, 4, 5.5, 6, zoom] : [5, 7, 5.5, 4.5, zoom];
+    const layouts = path.map(z => layout(pages, z, width, height));
+    for (let cycle = 0; cycle < 3; cycle++) {
+      for (const next of layouts) {
+        const y = Math.round(project(next, box, point).top);
+        point = projectedPoint(next, { ...box, top: y }, point);
+        expect(point.index).toBe(9999);
+      }
+      expect(Math.round(project(start, box, point).top)).toBe(top);
+    }
+    const moved = { ...box, top: top + 9 };
+    expect(projectedPoint(start, moved, point)).toEqual(readingPoint(start, moved));
+    const end = { ...box, top: start.track - height };
+    expect(projectedPoint(start, end, { ...point, y: 1 })).toEqual(readingPoint(start, end));
   }
 });
 

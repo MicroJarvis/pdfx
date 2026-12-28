@@ -85,7 +85,8 @@ button:disabled { opacity: .5; cursor: default; }
 svg { color: #155949; }
 h1 { margin: 18px 0 6px; font-size: 22px; font-weight: 600; }
 p { margin: 8px 0 22px; color: #50655f; }
-.viewport { overflow: auto; overscroll-behavior: contain; overflow-anchor: none; }
+/* Stable classic gutters avoid toggling fit and vertical overflow near a page boundary. */
+.viewport { overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; overflow-anchor: none; }
 .viewer-workspace { flex: 1 1 auto; min-height: 0; display: flex; overflow: hidden; }
 .viewer-workspace.resizing-agent { cursor: col-resize; }
 .pdf-pane { position: relative; display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; flex-direction: column; }

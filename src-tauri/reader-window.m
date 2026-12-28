@@ -71,7 +71,9 @@ void reader_control(void) {
       }
       sent = YES;
       NSView *root = w.contentView;
-      NSPoint p = NSMakePoint(NSMidX(root.bounds), NSMidY(root.bounds));
+      // In background mode only the last two pixels are on screen.
+      CGFloat x = w.ignoresMouseEvents ? NSMaxX(root.bounds) - 1 : NSMidX(root.bounds);
+      NSPoint p = NSMakePoint(x, NSMidY(root.bounds));
       NSView *hit = [root hitTest:[root convertPoint:p toView:root.superview]];
       if (!hit || hit.window != w) {
           event("no-local-hit", nil);
@@ -93,4 +95,34 @@ void reader_control(void) {
       [hit scrollWheel:wheel];
       CFRelease(cg);
     });
+}
+
+// Debug only. A narrow exposed strip gives WK real window occlusion changes
+// without activating the app, accepting input or covering the working area.
+void reader_background(void *raw) {
+    NSWindow *w = (__bridge NSWindow *)raw;
+    NSRect screen = NSScreen.screens.firstObject.frame;
+    w.ignoresMouseEvents = YES;
+    w.hasShadow = NO;
+    [w setFrameOrigin:NSMakePoint(NSMinX(screen)-NSWidth(w.frame)+2, NSMidY(screen)-NSHeight(w.frame)/2)];
+    for (NSScreen *other in NSScreen.screens) {
+        if (NSWidth(NSIntersectionRect(w.frame, other.frame)) > 2) {
+            fprintf(stderr, "Background reader test requires a free left screen edge.\n");
+            exit(1);
+        }
+    }
+    [w orderFrontRegardless];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *key = @"AppleShowScrollBars";
+    NSDictionary *config = @{
+        @"pid": @(NSProcessInfo.processInfo.processIdentifier),
+        @"argument": [defaults volatileDomainForName:NSArgumentDomain][key] ?: NSNull.null,
+        @"effective": [defaults objectForKey:key] ?: NSNull.null,
+        @"preferred": NSScroller.preferredScrollerStyle == NSScrollerStyleOverlay ? @"overlay" : @"legacy",
+        @"dpr": @(w.backingScaleFactor), @"screen": NSStringFromRect(w.screen.frame),
+        @"frame": NSStringFromRect(w.frame)
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:config options:0 error:nil];
+    printf("SCROLLER %.*s\n", (int)data.length, (const char *)data.bytes);
+    fflush(stdout);
 }

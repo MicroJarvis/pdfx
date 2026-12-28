@@ -40,8 +40,8 @@
   const fit = () => find("nav [aria-pressed]").click();
   const actual = () => find('[title="原始大小"]').click();
   const pinch = target => {
-    el.dispatchEvent(new Event("gesturestart"));
-    el.dispatchEvent(Object.assign(new Event("gesturechange"), {scale: target / zoom()}));
+    el.dispatchEvent(new Event("gesturestart", { bubbles: true }));
+    el.dispatchEvent(Object.assign(new Event("gesturechange", { bubbles: true }), {scale: target / zoom()}));
   };
   async function turn(n, label, restored = () => true) {
     const compressed = Number(el.dataset.height) > el.scrollHeight;
@@ -95,7 +95,7 @@
   function continuous(n) {
     return preserve(n,"continuous",async () => {
       for (const deltaY of [-30,-45,-20,35,25,10]) {
-        el.dispatchEvent(new WheelEvent("wheel",{ctrlKey:true,deltaY,cancelable:true}));
+        el.dispatchEvent(new WheelEvent("wheel",{ctrlKey:true,deltaY,cancelable:true,bubbles:true}));
         await delay(35);
         check(current(n), "continuous page changed");
       }
@@ -137,11 +137,14 @@
     await continuous(2);
     await turn(3, "下一页");
   }
+  let turnId = 0;
   async function longTurn(n, label, cycle) {
     const mode = window.pdfxLongMode;
     if (!mode) return turn(n, label);
     check(!document.hidden && !matchMedia("(prefers-reduced-motion: reduce)").matches,
       "requires visible window and motion enabled");
+    const id = ++turnId;
+    await log("start " + JSON.stringify({id, cycle, target:n, t:performance.now()}));
     const changes = [];
     const start = performance.now();
     const record = () => changes.push([document.visibilityState, performance.now() - start]);
@@ -159,12 +162,13 @@
       const actual = document.elementFromPoint(...center())?.closest("section");
       const actualPage = Number(actual?.ariaLabel?.split(" ")[1]);
       const result = {
-        mode, cycle, percent: Math.round(zoom()*100), target: n, changes,
+        id, start, mode, cycle, percent: Math.round(zoom()*100), target: n, changes,
         elapsed: performance.now()-start, nav: find("nav span").textContent,
         actual: actual?.ariaLabel, initial, top: el.scrollTop,
         inset: page(n) && area(page(n)).top-area(el).top, rgba: sample(n),
         actualRgba: sample(actualPage),
       };
+      window.pdfxTrace?.end(id);
       await log("landing " + JSON.stringify(result));
     }
     check(performance.now()-start < 18000, "turn exceeded 18s");
@@ -203,11 +207,37 @@
       await log("reopened at page 9999 without stale alerts, RGBA " + sample(9999));
       return;
     }
+    const fitWidth = el.clientWidth;
+    const fitSample = async step => {
+      const css = getComputedStyle(el);
+      const dimensions = node => ({
+        rect: [area(node).width, area(node).height],
+        offset: [node.offsetWidth, node.offsetHeight],
+        client: [node.clientWidth, node.clientHeight],
+        scroll: [node.scrollWidth, node.scrollHeight],
+      });
+      const expected = (fitWidth - 40) / 816 * 1.2 ** step;
+      await log("fit " + JSON.stringify({step, t:performance.now(), inner:[innerWidth,innerHeight],
+        parent:dimensions(el.parentElement), split:dimensions(el.closest(".reading-split")), viewport:dimensions(el),
+        borders:[css.borderLeftWidth,css.borderRightWidth,css.borderTopWidth,css.borderBottomWidth],
+        gutter:css.scrollbarGutter, overflow:[css.overflowX,css.overflowY],
+        expected, zoom:zoom(), logical:Number(el.dataset.height)}));
+      check(Math.abs(zoom() - expected) < 1e-10, "fit step " + step);
+      check(Math.abs(Number(el.dataset.height) - (1056 * expected + 20) * 10000 - 20) < 1, "fit height " + step);
+      if (!step) check(el.scrollWidth === fitWidth, "horizontal overflow on fit");
+    };
+    await fitSample(0);
     for (let i=0;i<5;i++) {
       const prior = zoom();
       click("放大");
       await wait("zoom in", () => zoom()>prior);
+      await fitSample(i+1);
     }
+    // Exercise the historical 329% independently, even on classic scrollbars.
+    await wait("fit redraw", () => el.dataset.renderZoom === el.dataset.zoom);
+    check(el.scrollHeight === 16000000, "fit track");
+    const fixed = 1080 / 816 * 1.2 ** 5;
+    if (fitWidth !== 1120) pinch(fixed);
     for (const [percent,height] of [[329,34977951],[800,84680020]]) {
       const old = revision();
       if (percent===800) pinch(8);
@@ -216,7 +246,7 @@
       for (let cycle=1; cycle <= (window.pdfxLongMode ? 3 : 1); cycle++) {
         await bottom(10000);
         check(Math.abs(Number(el.dataset.height)-height)<1 && el.scrollHeight <= 16000000, "track " + el.dataset.height);
-        check(!page(1) && Math.abs(area(page(10000)).bottom-area(el).bottom+20)<2, "truncated end");
+        check(!page(1) && Math.abs(area(page(10000)).bottom-area(el).top-el.clientHeight+20)<2, "truncated end");
         const red = sample(10000);
         check(red === "255,0,0,255","last red " + red);
         await longTurn(9999, "上一页", cycle);
@@ -228,6 +258,7 @@
           " 10000 -> 9999 -> 10000 RGBA " + red + " / " + blue + " / " + sample(10000));
       }
     }
+    if (window.pdfxTrace) await window.pdfxTrace.stress(el, {pinch, bottom, delay, log, check, wait});
   }
   async function units() {
     for (const [z,dpr,w,h,edgeW,edgeH] of [[1.125,2,2400,1800,352,776],[1,1.25,1333,1000,309,1000]]) {
@@ -328,7 +359,8 @@
     // Pixel fixtures use the full 1120px viewport. The browser suite separately
     // measures the default left dock and its interaction with translation.
     find('nav [aria-expanded="true"]')?.click();
-    await wait("full width", () => el.clientWidth === innerWidth && el.dataset.renderZoom === el.dataset.zoom);
+    await wait("full width", () => el.offsetWidth === innerWidth && el.dataset.renderZoom === el.dataset.zoom);
+    check([0,17].includes(el.offsetWidth - el.clientWidth), "unexpected scrollport width");
     el.scrollTop = 0;
     await landed(1);
     check(innerWidth === 1120 && innerHeight === 760 && devicePixelRatio === 2, "expected 1120x760 Retina");

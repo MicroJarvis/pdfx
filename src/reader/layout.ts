@@ -69,6 +69,22 @@ export function project(pages: Layout, box: Bounds, point: ReturnType<typeof rea
   };
 }
 
+// Integer scrollTop rounds in track pixels. A single step can span several
+// logical pixels, so keep the exact center only when the native readback
+// matches the requested projection and that center was reachable.
+export function projectedPoint(pages: Layout, box: Bounds, point?: ReturnType<typeof readingPoint>) {
+  const actual = readingPoint(pages, box);
+  if (point && actual.index === point.index) {
+    const row = pages.rows[point.index]!;
+    if (Math.abs(point.x - actual.x) * row.width < 1) actual.x = point.x;
+    const y = row.top + point.y * row.height - box.height / 2;
+    if (y >= 0 && y <= pages.height - box.height && Math.round(pages.physical(y)) === box.top) {
+      actual.y = point.y;
+    }
+  }
+  return actual;
+}
+
 // Only materialize the viewport and nearby tiles. Scroll offsets and zoom
 // are display inputs and never become part of a persistent region.
 export function visible(layout: Layout, box: Bounds, view: View) {

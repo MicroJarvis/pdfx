@@ -219,6 +219,16 @@ it.runIf(chrome)("exercises citation popovers and one fixed Portal with real Chr
     expect(returned.scroll).toBe(source.scroll);
     evidence.citation.navigation = { before: source, jumped, returned, exact: true };
 
+    // New input between the return commit and the next paint must win.
+    await clickText("前往参考文献", ".citation-popover");
+    await evaluate(`(() => {
+      const button = [...document.querySelectorAll(".citation-popover button")].find(b => b.textContent === "返回原位");
+      button.click();
+      requestAnimationFrame(() => { document.querySelector(".viewport").scrollTop = 312; });
+    })()`);
+    await settle();
+    expect(await evaluate("document.querySelector('.viewport').scrollTop")).toBe(312);
+
     await evaluate("window.fixture.setPick('sha256:" + "b".repeat(64) + "')");
     await click(".open");
     await waitFor('[title="Beta"]');

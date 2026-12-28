@@ -105,6 +105,23 @@ class LedgerTest(unittest.TestCase):
         good[-1] = good[-1].replace('"lost": 0', '"lost": 1')
         self.assertEqual(ledger("9-obs-hide-1", good, 0, True)[1]["coverage"], "incomplete")
 
+    def test_ids_survive_duplicates_gaps_and_invalid_records(self):
+        start = lambda i: 'WebView smoke: start ' + json.dumps({"id": i})
+        lines = [
+            start(1), line(landing() | {"id": 1}), line(landing() | {"id": 1, "inset": None}),
+            start(2), line(landing(10000) | {"id": None}), start(3),
+            line(landing() | {"id": 3, "cycle": 2})]
+        rows, result, _ = ledger("9-raw-hide-1", lines, 1, False)
+        self.assertEqual([r["state"] for r in rows[:4]], ["fail", "interrupted", "pass", "not-started"])
+        self.assertEqual(rows[0]["failures"], ["duplicate"])
+        self.assertIsNone(json.loads(rows[0]["duplicates"])[0][1]["inset"])
+        self.assertIn("invalid line 5", result["gaps"])
+        self.assertIn("in-flight turn 2", result["gaps"])
+
+    def test_legacy_landing_does_not_fill_gap(self):
+        rows, _, _ = ledger("9-raw-hide-1", [line(landing(10000))], 1, False)
+        self.assertEqual([r["state"] for r in rows[:2]], ["not-started", "pass"])
+
     def test_original_limits(self):
         for change in (dict(elapsed=18000), dict(inset=24), dict(inset=True),
                        dict(changes=[["hidden", 49], ["visible", 700]]),
