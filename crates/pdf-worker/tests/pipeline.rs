@@ -660,3 +660,69 @@ async fn decimal_units_in_object_streams_and_incremental_revisions() {
     }
     assert_eq!(std::fs::read(path).unwrap(), before);
 }
+
+#[tokio::test]
+async fn cached_pixels_are_revision_local_and_close_reaps_the_engine() {
+    let host = host();
+    let original = open(&host, 1).await;
+    let child = pid(&host, 1, 1).await;
+    for rev in 1..=2 {
+        let Output::Rendered(tile, pixels) = host
+            .execute(key(1, rev + 1), render(&original, 0, rev), BUDGET)
+            .await
+            .unwrap()
+            .result
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(tile.view_rev, rev);
+        assert_eq!(pixels.as_chunks::<4>().0[38 * 180 + 38], [255, 0, 0, 255]);
+    }
+    // Same geometry and origin, different content in the new epoch.
+    let mut bytes = std::fs::read(fixture()).unwrap();
+    let start = bytes.windows(8).position(|s| s == b"1 0 0 rg").unwrap();
+    bytes[start..start + 8].copy_from_slice(b"0 0 1 rg");
+    let Output::Opened(next) = host
+        .execute(
+            key(2, 0),
+            Action::OpenBytes("copy.pdf".into(), bytes),
+            BUDGET,
+        )
+        .await
+        .unwrap()
+        .result
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(pid(&host, 2, 1).await, child);
+    let Output::Rendered(_, pixels) = host
+        .execute(key(2, 2), render(&next, 0, 1), BUDGET)
+        .await
+        .unwrap()
+        .result
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(pixels.as_chunks::<4>().0[38 * 180 + 38], [0, 0, 255, 255]);
+    host.close_document(2, &next.doc_handle).unwrap();
+    assert_eq!(
+        host.current_document(2, &next.doc_handle).unwrap_err(),
+        ErrorCode::StaleHandle
+    );
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while Command::new("/bin/kill")
+            .args(["-0", &child.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}

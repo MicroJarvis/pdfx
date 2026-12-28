@@ -299,3 +299,40 @@ it("isolates missing state and unsafe Portal coordinates from an otherwise usabl
     expect(parseSnapshot({ ...state, portal: { pageIndex: 0, bbox, title: "Old" } }, 2)).toEqual(reading);
   }
 });
+
+it.each([800, 1100])("evicts only offscreen tiles in paired %i px panes", width => {
+  const pages = Array.from({ length: 12 }, (_, i): Page => ({
+    ...unitPage, pageIndex: pageIndex(i, 12), width: 612, height: 792,
+  }));
+  const box = { top: 4800, left: 150, width, height: 900 };
+  const strip = layout(pages, 2, box.width, box.height);
+  const render = { zoom: 2, dpr: 3, viewRev: 1 };
+  const rows = visible(strip, box, render, 2);
+  const bytes = rows.flatMap(row => row.tiles).reduce((n,t) => n + t.width * t.height * 4, 0);
+  // At 1100px the visible tiles alone cost 128 MiB. Prefer complete
+  // coverage, and admit no speculative tile in that case.
+  expect(bytes * 2).toBe((width === 800 ? 96 : 128) << 20);
+  for (const row of strip.rows) {
+    for (let y = 0; y < 6336; y += 1024) {
+      for (let x = 0; x < 4896; x += 1024) {
+        const left = 20 + x / 3, top = row.top + y / 3;
+        if (left < box.left + box.width && top < box.top + box.height &&
+            left + 1024 / 3 > box.left && top + 1024 / 3 > box.top) {
+          expect(rows.find(r => r.page === row.page)?.tiles.map(t => t.tileOrigin)).toContainEqual([x,y]);
+        }
+      }
+    }
+  }
+});
+
+it("charges tile rounding against the scrollport prefetch budget", () => {
+  const pages = Array.from({ length: 8 }, (_, i): Page => ({
+    ...unitPage, pageIndex: pageIndex(i, 8), width: 612, height: 792,
+  }));
+  const box = { top: 1608, left: 170, width: 881, height: 678 };
+  const rows = visible(layout(pages, 1.5, box.width, box.height), box, { zoom: 1.5, dpr: 2, viewRev: 2 });
+  const bytes = rows.flatMap(row => row.tiles).reduce((n, t) => n + t.width * t.height * 4, 0);
+  expect(bytes).toBeLessThanOrEqual(3 * box.width * box.height * 16);
+  expect(rows.find(row => row.page.pageIndex === 1)?.tiles.map(t => t.tileOrigin))
+    .toEqual(expect.arrayContaining([[0, 0], [1024, 0], [2048, 0], [0, 1024], [1024, 1024], [2048, 1024]]));
+});

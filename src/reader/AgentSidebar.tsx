@@ -766,8 +766,15 @@ export function AgentSidebar({
     }
     const current = streamId.current;
     if (!current) return;
-    await cancelAgent(current).catch(onError);
+    // A terminal may win while cancellation is in flight. Never replace
+    // the completed/cancelled outcome with a late "stopping" indication.
     setStatus("正在停止…");
+    try {
+      await cancelAgent(current);
+    } catch (error) {
+      if (streamId.current === current) setStatus(errorText(error));
+      onError(error);
+    }
   }
 
   const selectedModel = models.find(model => model.id === modelId);
@@ -879,7 +886,9 @@ export function AgentSidebar({
       </div>
       <form className="agent-compose" onSubmit={event => { event.preventDefault(); void send(); }}>
         <textarea value={question} onChange={event => setQuestion(event.target.value)} disabled={busy} placeholder="只向当前文档提问…" rows={3} />
-        <div><span>{pills.length} 个 Context Pills</span>{busy ? <button key="stop" type="button" onClick={() => void stop()}>停止</button> : <button type="submit" disabled={!question.trim()}>发送</button>}</div>
+        <div><span>{pills.length} 个 Context Pills</span>
+          {(status === errorText("CANCELLED") || status === "已停止") && <span role="status">{status}</span>}
+          {busy ? <button key="stop" type="button" onClick={() => void stop()}>停止</button> : <button type="submit" disabled={!question.trim()}>发送</button>}</div>
       </form>
     </>}
   </div>;

@@ -92,7 +92,17 @@ fn generate(name: &str, count: usize, side: usize) -> PathBuf {
         "trailer\n<< /Root 1 0 R /Size {size} >>\nstartxref\n{xref}\n%%EOF"
     )
     .unwrap();
-    std::fs::write(&path, &pdf).unwrap();
+    if path.exists() {
+        assert_eq!(sha256(&std::fs::read(&path).unwrap()), sha256(&pdf));
+    } else {
+        std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .write_all(&pdf)
+            .unwrap();
+    }
     println!(
         "{name} {count} pages shared {side}x{side}, {} bytes SHA-256 {}",
         pdf.len(),

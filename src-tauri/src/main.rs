@@ -18,9 +18,6 @@ use pdfx_pdf_worker::{AcademicIndex, Action, Outcome, Output, Supervisor, wire::
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
-    io::Read,
-    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -3419,27 +3416,6 @@ async fn paper_library_load_state(
         .map(|value| value.and_then(|raw| serde_json::from_str(&raw).ok()))
 }
 
-const PDF_FILE_LIMIT: u64 = pdfx_library::import::MAX_PDF_BYTES;
-
-fn metadata_bytes(path: &Path) -> Result<Vec<u8>, ErrorCode> {
-    let file = fs::File::open(path).map_err(|_| ErrorCode::IoFailed)?;
-    let metadata = file.metadata().map_err(|_| ErrorCode::IoFailed)?;
-    if !metadata.is_file() || metadata.len() > PDF_FILE_LIMIT {
-        return Err(ErrorCode::Limit);
-    }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.take(PDF_FILE_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| ErrorCode::IoFailed)?;
-    if bytes.len() as u64 > PDF_FILE_LIMIT {
-        return Err(ErrorCode::Limit);
-    }
-    if !bytes.starts_with(b"%PDF-") {
-        return Err(ErrorCode::BadInput);
-    }
-    Ok(bytes)
-}
-
 #[cfg(all(debug_assertions, feature = "reader-smoke"))]
 fn access_fixture() -> Option<String> {
     let mode = std::env::var("PDFX_SMOKE_FIXTURE").ok()?;
@@ -3562,12 +3538,20 @@ async fn open_document(
                 .to_owned(),
         };
         tauri::async_runtime::spawn_blocking(move || {
-            let bytes = metadata_bytes(&path)?;
+            let bytes = pdfx_pdf_worker::read_snapshot(&path)?;
+            if !bytes.starts_with(b"%PDF-") {
+                return Err(ErrorCode::BadInput);
+            }
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
             Ok::<_, ErrorCode>((
-                path.clone(),
+                path,
                 extract_metadata_title(&bytes),
                 extract_metadata_author(&bytes),
-                Action::Open(path),
+                Action::OpenBytes(name, bytes),
             ))
         })
         .await

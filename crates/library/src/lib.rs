@@ -601,51 +601,88 @@ pub fn filename_title(path: &Path) -> String {
     clean_title(&without_extension.replace(['_', '-'], " ")).unwrap_or_else(|| "未命名论文".into())
 }
 
+// Binary image streams can dominate the file. Locate ASCII delimiters before
+// decoding the selected field so an invalid byte in a scan never expands the
+// entire snapshot into a lossy UTF-8 allocation.
+fn after<'a, const N: usize>(bytes: &'a [u8], token: &[u8; N]) -> Option<&'a [u8]> {
+    let at = bytes.windows(token.len()).position(|s| s == token)?;
+    Some(&bytes[at + token.len()..])
+}
+
+fn metadata_value(bytes: &[u8]) -> Option<String> {
+    let mut input = bytes;
+    while let Some(&b) = input.first() {
+        if b.is_ascii_whitespace() || b == 11 {
+            input = &input[1..];
+        } else if !b.is_ascii() {
+            let s = String::from_utf8_lossy(&input[..input.len().min(4)]);
+            let ch = s.chars().next()?;
+            if !ch.is_whitespace() {
+                return None;
+            }
+            input = &input[ch.len_utf8()..];
+        } else {
+            break;
+        }
+    }
+    if let Some(hex) = input.strip_prefix(b"<") {
+        let end = hex.iter().position(|&b| b == b'>')?;
+        return parse_hex_string(&String::from_utf8_lossy(&hex[..=end]));
+    }
+    let literal = input.strip_prefix(b"(")?;
+    let mut depth = 0;
+    let mut escaped = false;
+    for (i, &b) in literal.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match b {
+            b'\\' => escaped = true,
+            b'(' => depth += 1,
+            b')' if depth == 0 => {
+                return parse_literal_string(&String::from_utf8_lossy(&input[..i + 2]));
+            }
+            b')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
 pub fn extract_metadata_title(bytes: &[u8]) -> Option<String> {
-    let raw = String::from_utf8_lossy(bytes);
-    let xmp = raw.find("<dc:title").and_then(|start| {
-        let rest = &raw[start..];
-        let item = rest.find("<rdf:li").and_then(|li| {
-            let rest = &rest[li..];
-            let begin = rest.find('>').map(|index| index + 1)?;
-            let end = rest[begin..].find("</rdf:li>")? + begin;
-            Some(&rest[begin..end])
-        });
-        item.and_then(clean_title)
+    let xmp = after(bytes, b"<dc:title").and_then(|title| {
+        let body = after(after(title, b"<rdf:li")?, b">")?;
+        let close = b"</rdf:li>";
+        let end = body.windows(close.len()).position(|s| s == close)?;
+        clean_title(&String::from_utf8_lossy(&body[..end]))
     });
     if xmp.is_some() {
         return xmp;
     }
-    let mut offset = 0;
-    while let Some(relative) = raw[offset..].find("/Title") {
-        let start = offset + relative + "/Title".len();
-        let tail = raw[start..].trim_start();
-        if tail.starts_with('(')
-            && let Some(value) = parse_literal_string(tail)
-            && let Some(value) = clean_title(&value)
-        {
+    let mut rest = bytes;
+    while let Some(tail) = after(rest, b"/Title") {
+        if let Some(value) = metadata_value(tail).and_then(|v| clean_title(&v)) {
             return Some(value);
         }
-        if let Some(value) = tail.strip_prefix('<').and_then(parse_hex_string)
-            && let Some(value) = clean_title(&value)
-        {
-            return Some(value);
-        }
-        offset = start;
+        rest = tail;
     }
     None
 }
 
 pub fn extract_metadata_author(bytes: &[u8]) -> Option<String> {
-    let raw = String::from_utf8_lossy(bytes);
-    let value = raw.split("/Author").skip(1).find_map(|part| {
-        let tail = part.trim_start();
-        if tail.starts_with('(') {
-            parse_literal_string(tail)
-        } else {
-            tail.strip_prefix('<').and_then(parse_hex_string)
+    let key = b"/Author";
+    let mut rest = after(bytes, key)?;
+    let value = loop {
+        let end = rest
+            .windows(key.len())
+            .position(|s| s == key)
+            .unwrap_or(rest.len());
+        if let Some(value) = metadata_value(&rest[..end]) {
+            break value;
         }
-    })?;
+        rest = rest.get(end + key.len()..)?;
+    };
     let value = value
         .chars()
         .filter(|character| !character.is_control())
@@ -969,6 +1006,23 @@ mod tests {
         assert_eq!(
             extract_title(&page, None, "fallback"),
             "A readable title for testing"
+        );
+    }
+
+    #[test]
+    fn binary_metadata_keeps_xmp_precedence_and_nested_fields() {
+        let mut bytes = vec![0xff; 1 << 20];
+        bytes.extend_from_slice(b"/Title (Fallback) /Author 12 0 R /Author (A \\(B\\) C) <dc:title><rdf:li>Better Paper Title</rdf:li>");
+        bytes.extend_from_slice(&[0xfe; 1024]);
+        assert_eq!(
+            extract_metadata_title(&bytes).as_deref(),
+            Some("Better Paper Title")
+        );
+        assert_eq!(extract_metadata_author(&bytes).as_deref(), Some("A (B) C"));
+        assert_eq!(extract_metadata_title(b"/Title (unfinished"), None);
+        assert_eq!(
+            extract_metadata_author("/Author　<4142>".as_bytes()).as_deref(),
+            Some("AB")
         );
     }
 

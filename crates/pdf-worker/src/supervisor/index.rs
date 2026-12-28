@@ -235,7 +235,7 @@ const GLYPH_BUDGET: usize = 320_000;
 struct Run {
     features: BTreeMap<u32, pdfx_paper::academic::Features>,
     host: Weak<Mutex<Session>>,
-    pipe: Arc<AsyncMutex<Option<Process>>>,
+    pipe: Arc<AsyncMutex<()>>,
     exe: PathBuf,
     snap: Arc<Snapshot>,
     epoch: u32,
@@ -262,7 +262,7 @@ impl Job {
         let mut run = Run {
             features: BTreeMap::new(),
             host: Arc::downgrade(&host.session),
-            pipe: host.process.clone(),
+            pipe: host.pipe.clone(),
             exe: host.exe.clone(),
             snap,
             epoch,
@@ -322,26 +322,25 @@ impl Run {
         let pipe = &self.pipe;
         let exe = &self.exe;
         let host = &self.host;
-        let check = || {
-            let h = host.upgrade().ok_or(ErrorCode::Cancelled)?;
-            h.lock().unwrap().authorize(epoch, &doc.data.doc_handle)?;
-            Ok::<_, ErrorCode>(())
-        };
         let work = async {
-            let mut slot = pipe.lock().await;
-            check()?;
-            let mut child = match slot.take() {
+            let _permit = pipe.lock().await;
+            let idle = {
+                let h = host.upgrade().ok_or(ErrorCode::Cancelled)?;
+                let mut session = h.lock().unwrap();
+                session.authorize(epoch, &doc.data.doc_handle)?;
+                session.idle.take()
+            };
+            let mut child = match idle {
                 Some(p) => p,
                 None => Process::start(exe, epoch).await?,
             };
             let extraction = child
                 .extract(epoch, id, &doc.bytes, &doc.data.pages)
                 .await?;
-            *slot = Some(child);
-            if let Err(error) = check() {
-                slot.take();
-                return Err(error);
-            }
+            let h = host.upgrade().ok_or(ErrorCode::Cancelled)?;
+            let mut session = h.lock().unwrap();
+            session.authorize(epoch, &doc.data.doc_handle)?;
+            session.idle = Some(child);
             Ok(extraction)
         };
         let Extraction { glyphs, features } = Handle::current().block_on(async {

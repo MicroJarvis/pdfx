@@ -2,6 +2,7 @@
 mod access;
 mod extract;
 mod geometry;
+mod tiles;
 use pdfium_render::prelude::*;
 use pdfx_contracts::{ErrorCode, stream::Cursor};
 use pdfx_pdf_worker::wire::*;
@@ -27,6 +28,7 @@ fn load() -> Result<Pdfium, &'static str> {
 }
 
 struct Open<'a> {
+    tiles: tiles::Tiles,
     pdf: access::CheckedPdf<'a>,
     pages: Vec<Page>,
     epoch: u32,
@@ -67,11 +69,20 @@ fn open(engine: &Pdfium, bytes: Vec<u8>, epoch: u32) -> Result<Open<'_>, ErrorCo
             }
         }
     }
-    Ok(Open { pdf, pages, epoch })
+    Ok(Open {
+        pdf,
+        pages,
+        epoch,
+        tiles: tiles::Tiles::default(),
+    })
 }
 
-fn render(doc: &Open<'_>, args: Render, pixels: &mut Vec<u8>) -> Reply {
+fn render(doc: &mut Open<'_>, args: Render, pixels: &mut Vec<u8>) -> Reply {
     let info = args.bitmap(&doc.pages)?;
+    if let Some(hit) = doc.tiles.take(&info) {
+        *pixels = hit;
+        return Ok(Response::Rendered(info));
+    }
     let page = doc
         .pdf
         .document()
@@ -195,11 +206,12 @@ fn main() -> Result<(), &'static str> {
                 if size > FILE_LIMIT {
                     return Err("oversize snapshot");
                 }
+                // Retire the old engine state before allocating the next snapshot.
+                doc = None;
                 let mut bytes = vec![0; size];
                 input
                     .read_exact(&mut bytes)
                     .map_err(|_| "broken snapshot")?;
-                doc = None;
                 open(&engine, bytes, epoch).map(|opened| {
                     let response = Response::Opened {
                         access: opened.pdf.access,
@@ -213,7 +225,7 @@ fn main() -> Result<(), &'static str> {
                 Some(d) if d.epoch == epoch => extract::extract(d, page_index, &mut pixels),
                 _ => Err(ErrorCode::StaleHandle),
             },
-            Command::Render(args) => match &doc {
+            Command::Render(args) => match &mut doc {
                 Some(d) if d.epoch == epoch => render(d, args, &mut pixels),
                 _ => Err(ErrorCode::StaleHandle),
             },
@@ -225,7 +237,7 @@ fn main() -> Result<(), &'static str> {
         envelope.seq = 1;
         let data = serde_json::to_vec(&Frame {
             envelope,
-            body: reply,
+            body: &reply,
         })
         .map_err(|_| "bad reply")?;
         output
@@ -234,5 +246,8 @@ fn main() -> Result<(), &'static str> {
             .and_then(|_| output.write_all(&pixels))
             .and_then(|_| output.flush())
             .map_err(|_| "broken reply")?;
+        if let (Some(doc), Ok(Response::Rendered(info))) = (&mut doc, reply) {
+            doc.tiles.put(info, pixels);
+        }
     }
 }

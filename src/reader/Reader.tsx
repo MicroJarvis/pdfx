@@ -1,7 +1,7 @@
 import { flushSync } from "react-dom";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { closeDocument, indexViewport, openDocument, renderTile, shortDigest, type Document, type Tile, type View } from "../ipc/pdf";
 import { listPapers, listWatchedDirectories, pickWatchedDirectory, removeWatchedDirectory, removePaper, setPaperTitle, updatePaperProgress, type PaperRecord, type WatchedDirectory } from "../ipc/library";
 import { cropRegion, selectText, type EvidencePill, type TextSelectionRequest } from "../ipc/selection";
@@ -49,11 +49,27 @@ function scheduler() {
   const queue = new Map<HTMLCanvasElement, () => Promise<void>>();
   function pump() {
     if (active >= 2 || !queue.size) return;
-    const distance = (canvas: HTMLCanvasElement) => {
-      const r = canvas.getBoundingClientRect();
-      return Math.max(0, r.top - innerHeight, -r.bottom);
-    };
-    const canvas = [...queue.keys()].sort((a, b) => distance(a) - distance(b))[0]!;
+    // Read each candidate at most once. Prefer the actual scrollport, even
+    // when the toolbar, dock or paired translation narrows the visible area.
+    let canvas: HTMLCanvasElement | undefined;
+    let best = Infinity;
+    for (const candidate of queue.keys()) {
+      const viewport = candidate.closest(".viewport");
+      if (!viewport || !candidate.isConnected) {
+        queue.delete(candidate);
+        continue;
+      }
+      const r = candidate.getBoundingClientRect();
+      const v = viewport.getBoundingClientRect();
+      const distance = Math.max(0, r.top - v.top - viewport.clientHeight, v.top - r.bottom,
+        r.left - v.left - viewport.clientWidth, v.left - r.right);
+      if (distance < best) {
+        best = distance;
+        canvas = candidate;
+        if (!distance) break;
+      }
+    }
+    if (!canvas) return;
     const run = queue.get(canvas)!;
     queue.delete(canvas);
     active++;
@@ -229,11 +245,17 @@ function PillPreview({ pill, remove, translate, annotate }: { pill: EvidencePill
   </article>;
 }
 
-function PageTile({ doc, tile, view, schedule, retry, fail }: TileProps) {
+const PageTile = memo(function PageTile({ doc, tile, view, schedule, retry, fail }: TileProps) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [x, y] = tile.tileOrigin;
   const [w, h] = tile.fullSize;
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const canvas = ref.current!;
+    // Release WebKit backing stores at unmount. A view change or an open
+    // dialog still needs the old pixels until the replacement is ready.
+    return () => { canvas.width = canvas.height = 0; };
+  }, []);
+  useLayoutEffect(() => {
     if (!schedule) return;
     const canvas = ref.current!;
     const abort = new AbortController();
@@ -245,6 +267,13 @@ function PageTile({ doc, tile, view, schedule, retry, fail }: TileProps) {
         canvas.height = image.height;
         canvas.getContext("2d", { alpha: false })!.putImageData(image, 0, 0);
         canvas.dataset.view = String(view.viewRev);
+        // putImageData copies synchronously. Discard the single-use IPC
+        // response now instead of waiting for WebKit to collect each 4 MiB
+        // packet. Unsupported/non-transferable buffers can still be GC'd.
+        const bytes = image.data.buffer;
+        if ("transfer" in bytes && typeof bytes.transfer === "function") {
+          try { bytes.transfer(0); } catch { /* Host-owned backing store. */ }
+        }
       } catch (error) {
         if (!abort.signal.aborted) fail(error);
       }
@@ -253,7 +282,11 @@ function PageTile({ doc, tile, view, schedule, retry, fail }: TileProps) {
   }, [doc, tile.pageIndex, x, y, view, retry, schedule, fail]);
   return <canvas ref={ref} style={{ left: x / w * 100 + "%", top: y / h * 100 + "%",
     width: tile.width / w * 100 + "%", height: tile.height / h * 100 + "%" }} />;
-}
+}, (a, b) => a.doc === b.doc && a.view === b.view && a.schedule === b.schedule &&
+  a.retry === b.retry && a.fail === b.fail && a.tile.pageIndex === b.tile.pageIndex &&
+  a.tile.width === b.tile.width && a.tile.height === b.tile.height &&
+  a.tile.tileOrigin[0] === b.tile.tileOrigin[0] && a.tile.tileOrigin[1] === b.tile.tileOrigin[1] &&
+  a.tile.fullSize[0] === b.tile.fullSize[0] && a.tile.fullSize[1] === b.tile.fullSize[1]);
 
 function bounds(el: HTMLElement): Bounds {
   return { width: el.clientWidth, height: el.clientHeight, left: el.scrollLeft, top: el.scrollTop };
@@ -417,6 +450,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   useLayoutEffect(() => {
     const el = ref.current!;
     const measure = () => {
+      const previousPage = saved.current?.point.index;
       const width = splitRef.current!.clientWidth;
       const next = bounds(el);
       if (!width || !next.width || !next.height) {
@@ -436,7 +470,14 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
         }
         setResume(n => n + 1);
       } else remember(next);
-      setBox(next);
+      // Commit page transitions before the browser paints the scrolled
+      // strip. Ordinary motion within a page can still be batched.
+      if (previousPage !== saved.current?.point.index) {
+        flushSync(() => setBox(next));
+      } else {
+        setBox(old => old.top === next.top && old.left === next.left &&
+          old.width === next.width && old.height === next.height ? old : next);
+      }
       setDpr(window.devicePixelRatio);
     };
     const observer = new ResizeObserver(measure);
@@ -500,7 +541,8 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     // resolution once input settles, independently of page layout.
     const timer = setTimeout(() => {
       setError("");
-      setView(old => ({ zoom, dpr, viewRev: old.viewRev + 1 }));
+      setView(old => old.viewRev && old.zoom === zoom && old.dpr === dpr
+        ? old : { zoom, dpr, viewRev: old.viewRev + 1 });
     }, view.viewRev ? 100 : 0);
     return () => clearTimeout(timer);
   }, [zoom, dpr, box.width]);
@@ -692,10 +734,10 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     return () => { stopped = true; clearTimeout(timer); };
   }, [doc, first, last, box.height, opening, restored, revoke]);
 
-  const rows = view.viewRev ? visible(pages, { ...box, top: logicalTop }, view) : [];
+  const pair = dual && !panelOpen;
+  const rows = view.viewRev ? visible(pages, { ...box, top: logicalTop }, view, pair ? 2 : 1) : [];
   const translating = translationMode !== "original" && restored && !opening;
   const queue = usePageTranslation(doc, translating ? viewportPages(rows, { ...box, top: logicalTop }) : [], translationMode);
-  const pair = dual && !panelOpen;
   // Both panes share one layout, zoom and logical track. Only the primary
   // drives projection. A scroll on the right feeds the same primary viewport.
   useLayoutEffect(() => {

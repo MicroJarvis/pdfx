@@ -104,6 +104,9 @@ impl Pending {
 
 #[derive(Default)]
 struct Session {
+    // An idle engine belongs to the same grant as its document and index.
+    // In flight, the future owns it instead and cancellation drops both pipes.
+    idle: Option<Process>,
     index: Option<index::Job>,
     epoch: u32,
     view_rev: u32,
@@ -139,7 +142,11 @@ impl Session {
             if self.epoch.checked_add(1) != Some(key.epoch) {
                 return Err(ErrorCode::StaleHandle);
             }
+            // Reuse a healthy pipe. Open drops the previous document before
+            // reading the new payload, even if the new access check fails.
+            let prepared = self.idle.take();
             self.invalidate(key.epoch);
+            self.idle = prepared;
         }
         if self.epoch != key.epoch {
             return Err(ErrorCode::StaleHandle);
@@ -195,8 +202,10 @@ impl Session {
     }
 }
 
-fn snapshot(path: PathBuf) -> Result<(String, Vec<u8>, String), ErrorCode> {
-    let file = File::open(&path).map_err(|_| ErrorCode::IoFailed)?;
+/// Read once from an authorized path. The catalog and worker must observe
+/// the same bytes, including any binary streams after document metadata.
+pub fn read_snapshot(path: &std::path::Path) -> Result<Vec<u8>, ErrorCode> {
+    let file = File::open(path).map_err(|_| ErrorCode::IoFailed)?;
     let before = file.metadata().map_err(|_| ErrorCode::IoFailed)?;
     if !before.is_file() || before.len() > FILE_LIMIT as u64 {
         return Err(ErrorCode::Limit);
@@ -219,15 +228,7 @@ fn snapshot(path: PathBuf) -> Result<(String, Vec<u8>, String), ErrorCode> {
     {
         return Err(ErrorCode::Corrupt);
     }
-    let hash = sha256(&bytes);
-    Ok((
-        path.file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned(),
-        bytes,
-        hash,
-    ))
+    Ok(bytes)
 }
 
 /// The short session lock owns cancellation vs publication. A separate async
@@ -237,7 +238,7 @@ pub struct Supervisor {
     exe: PathBuf,
     session: Arc<Mutex<Session>>,
     cache: Option<cache::Store>,
-    process: Arc<AsyncMutex<Option<Process>>>,
+    pipe: Arc<AsyncMutex<()>>,
 }
 
 impl Supervisor {
@@ -246,21 +247,25 @@ impl Supervisor {
             exe,
             session: Arc::default(),
             cache: None,
-            process: Arc::default(),
+            pipe: Arc::default(),
         }
     }
     /// Warm only the verified engine while the empty reader loads. No file
     /// grant, document or cached text is acquired before a successful Open.
     pub async fn prepare(&self) -> Result<(), ErrorCode> {
         let epoch = self.epoch();
-        let mut slot = self.process.lock().await;
-        if slot.is_none() && self.epoch() == epoch {
+        let _permit = self.pipe.lock().await;
+        let needed = {
+            let session = self.session.lock().unwrap();
+            session.epoch == epoch && session.idle.is_none()
+        };
+        if needed {
             let process = timeout(Duration::from_secs(10), Process::start(&self.exe, epoch))
                 .await
                 .map_err(|_| ErrorCode::Timeout)??;
-            let session = self.session.lock().unwrap();
-            if session.epoch == epoch || !session.pending.is_empty() {
-                *slot = Some(process);
+            let mut session = self.session.lock().unwrap();
+            if session.epoch == epoch || session.pending.keys().any(|(e, _)| *e == session.epoch) {
+                session.idle = Some(process);
             }
         }
         Ok(())
@@ -295,20 +300,17 @@ impl Supervisor {
     pub fn close_document(&self, epoch: u32, handle: &str) -> Result<(), ErrorCode> {
         let mut session = self.session.lock().unwrap();
         session.authorize(epoch, handle)?;
-        self.reset_session(&mut session);
+        Self::reset_session(&mut session);
         Ok(())
     }
 
     pub fn reset(&self) {
-        self.reset_session(&mut self.session.lock().unwrap());
+        Self::reset_session(&mut self.session.lock().unwrap());
     }
 
-    fn reset_session(&self, session: &mut Session) {
+    fn reset_session(session: &mut Session) {
         let next = session.epoch.saturating_add(1);
         session.invalidate(next);
-        if let Ok(mut slot) = self.process.try_lock() {
-            slot.take();
-        }
     }
 
     /// Only admitted calls own a terminal. An invalid or replayed request
@@ -320,6 +322,7 @@ impl Supervisor {
         budget: Duration,
     ) -> Result<Outcome, ErrorCode> {
         let started = std::time::Instant::now();
+        let opening = matches!(action, Action::Open(_) | Action::OpenBytes(..));
         let mut stop = self.session.lock().unwrap().begin(&key, &action)?;
         let work = timeout(budget, self.perform(&key, action));
         let result = tokio::select! {
@@ -334,6 +337,9 @@ impl Supervisor {
             .expect("admitted task")
             .stream;
         let (terminal, result) = if let Some(cancelled) = stream.finish_cancel() {
+            if opening && session.epoch == key.epoch {
+                session.idle = None;
+            }
             (cancelled, Err(ErrorCode::Cancelled))
         } else {
             match result {
@@ -354,6 +360,9 @@ impl Supervisor {
                     (stream.finish_commit(Ok(())).unwrap(), Ok(output))
                 }
                 Err(code) => {
+                    if opening && session.epoch == key.epoch {
+                        session.idle = None;
+                    }
                     // A failed access check during recovery revokes this epoch's handle.
                     if matches!(code, ErrorCode::PdfLocked | ErrorCode::Denied)
                         && key.epoch == session.epoch
@@ -382,10 +391,17 @@ impl Supervisor {
             let selection = self.select_text_cached(key.epoch, &doc_handle, input)?;
             return Ok((Output::Selected(selection), None));
         }
-        let mut slot = self.process.lock().await;
+        let _permit = self.pipe.lock().await;
+        let idle = {
+            let mut session = self.session.lock().unwrap();
+            if session.epoch != key.epoch {
+                return Err(ErrorCode::Cancelled);
+            }
+            session.idle.take()
+        };
         // A cancelled or timed-out future drops the child with both pipes.
         // Never return a half-read process to the next request.
-        let mut active = match slot.take() {
+        let mut active = match idle {
             Some(child) => child,
             None => Process::start(&self.exe, key.epoch).await?,
         };
@@ -399,7 +415,16 @@ impl Supervisor {
             }
             Action::Open(_) | Action::OpenBytes(..) => {
                 let (name, bytes, doc_sha256) = tokio::task::spawn_blocking(move || match action {
-                    Action::Open(path) => snapshot(path),
+                    Action::Open(path) => {
+                        let bytes = read_snapshot(&path)?;
+                        let hash = sha256(&bytes);
+                        let name = path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned();
+                        Ok((name, bytes, hash))
+                    }
                     Action::OpenBytes(name, bytes) => {
                         if bytes.len() > FILE_LIMIT || !bytes.starts_with(b"%PDF-") {
                             return Err(ErrorCode::BadInput);
@@ -464,7 +489,10 @@ impl Supervisor {
             }
             Action::SelectText { .. } => unreachable!("selected text handled before worker access"),
         };
-        *slot = Some(active);
+        let mut session = self.session.lock().unwrap();
+        if session.epoch == key.epoch {
+            session.idle = Some(active);
+        }
         Ok(result)
     }
 }

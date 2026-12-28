@@ -87,12 +87,17 @@ export function projectedPoint(pages: Layout, box: Bounds, point?: ReturnType<ty
 
 // Only materialize the viewport and nearby tiles. Scroll offsets and zoom
 // are display inputs and never become part of a persistent region.
-export function visible(layout: Layout, box: Bounds, view: View) {
+export function visible(layout: Layout, box: Bounds, view: View, panes: 1 | 2 = 1) {
   const scale = pointsToCss * view.zoom;
   const extent = (points: number) => Math.max(1, Math.round(points * scale * view.dpr));
   const first = pageAt(layout, box.top - box.height);
   const last = pageAt(layout, box.top + 2 * box.height);
-  return layout.rows.slice(first, last + 1).map(row => {
+  // Tile rounding can more than double the one-screen margin on small
+  // scrollports. Charge exact pixels against three viewport areas (at most
+  // 96 MiB across both panes), with room for at least two whole tiles.
+  const viewportBytes = box.width * box.height * view.dpr ** 2 * 4;
+  let remaining = Math.min((96 << 20) / panes, Math.max(8 << 20, 3 * viewportBytes));
+  const rows = layout.rows.slice(first, last + 1).map(row => {
     const left = (layout.width - row.width) / 2;
     const w = extent(row.page.width);
     const h = extent(row.page.height);
@@ -104,10 +109,33 @@ export function visible(layout: Layout, box: Bounds, view: View) {
     const tiles: Tile[] = [];
     for (let y = y0; y < y1; y += edge) {
       for (let x = x0; x < x1; x += edge) {
-        tiles.push({ pageIndex: row.page.pageIndex, tileOrigin: [x, y], fullSize: [w, h],
-          width: Math.min(edge, w - x), height: Math.min(edge, h - y) });
+        const tile = { pageIndex: row.page.pageIndex, tileOrigin: [x, y], fullSize: [w, h],
+          width: Math.min(edge, w - x), height: Math.min(edge, h - y) } satisfies Tile;
+        remaining -= tile.width * tile.height * 4;
+        tiles.push(tile);
       }
     }
     return { ...row, left, tiles };
   });
+  // Apply pressure only to speculative neighbors. Even if an unusually
+  // large viewport alone exceeds the target, retain every intersecting tile.
+  if (remaining < 0) {
+    const candidates = rows.flatMap(row => row.tiles.map(tile => {
+      const [x, y] = tile.tileOrigin, [w, h] = tile.fullSize;
+      const distance = Math.max(
+        box.left - (row.left + (x + tile.width) * row.width / w),
+        row.left + x * row.width / w - box.left - box.width,
+        box.top - (row.top + (y + tile.height) * row.height / h),
+        row.top + y * row.height / h - box.top - box.height);
+      return { tile, distance };
+    })).sort((a,b) => b.distance - a.distance);
+    const dropped = new Set<Tile>();
+    for (const { tile, distance } of candidates) {
+      if (remaining >= 0 || distance <= 1) break;
+      remaining += tile.width * tile.height * 4;
+      dropped.add(tile);
+    }
+    for (const row of rows) row.tiles = row.tiles.filter(t => !dropped.has(t));
+  }
+  return rows;
 }

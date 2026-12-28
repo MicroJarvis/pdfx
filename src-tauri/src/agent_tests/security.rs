@@ -3,6 +3,7 @@ use super::*;
 use crate::hard_pdf::{Sample, pdf};
 use std::{
     cell::Cell,
+    fs,
     time::{Instant, SystemTime},
 };
 
