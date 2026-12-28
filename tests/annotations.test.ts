@@ -34,7 +34,7 @@ describe("local annotations", () => {
     }
   });
 
-  it("copies verified UTF-8 answer anchors, discards invalid spans and never copies tool or image data", () => {
+  it("copies verified UTF-8 answer anchors, discards invalid spans and never copies tool or image data", async () => {
     const text = '证明 [[cite:e1|"test"]] [[cite:e2]] [[cite:fake]]';
     const e1: GroundingEvidence = { evidenceId: "e1", anchorId: "src1", epoch: 2, docId: doc.docId, geometryVersion,
       pageIndex: pageIndex(1, 4), bbox: [.1, .3, .7, .4], text: "test" };
@@ -42,17 +42,89 @@ describe("local annotations", () => {
     const { citations } = parseGroundingCitations(text, { e1, e2 }, doc.docId, doc.epoch);
     const message = { id: "m", role: "assistant" as const, text, citations, createdAt: 1, imageBytes: [0,1],
       process: [{ id: "thought", kind: "thinking" as const, text: "private" }] };
-    const note = answerNote(doc, 0, message);
+    vi.mocked(invoke).mockResolvedValueOnce([true,true,false]);
+    const { note } = await answerNote(doc, 0, message);
+    expect(invoke).toHaveBeenCalledWith("verify_annotation_citations", {
+      docHandle: doc.docHandle, epoch: doc.epoch, source: { messageId: "m", citations }
+    });
     expect(note.anchors.map(a => a.pageIndex)).toEqual([1, 3]);
     expect(note.anchors[0]?.citation).toMatchObject({ anchorId: "src1", evidenceId: "e1", quote: "test", startByte: 7 });
     expect(note.body).toBe("证明 [P2] [P4] [未核实]");
     expect(JSON.stringify(note)).not.toMatch(/private|imageBytes|fake/);
-    expect(answerNote({ ...doc, docId: `sha256:${"b".repeat(64)}` }, 0, message).anchors[0]!.citation).toBeUndefined();
+    vi.mocked(invoke).mockResolvedValueOnce([true,true,false]);
+    expect((await answerNote({ ...doc, docId: `sha256:${"b".repeat(64)}` }, 0, message)).note.anchors[0]!.citation).toBeUndefined();
     citations[0]!.snapshot!.bbox[0] = -1;
     expect(note.anchors[0]!.bbox[0]).toBe(.1);
     citations[1]!.startByte++;
-    const fallback = answerNote(doc, 2, message);
+    vi.mocked(invoke).mockResolvedValueOnce([true,true,false]);
+    const { note: fallback } = await answerNote(doc, 2, message);
+    expect(fallback.manual).toBe(true);
     expect(fallback.anchors).toEqual(pageNote(doc, 2).anchors);
+  });
+
+  it("keeps rejected citations non-jumpable and redacts raw IDs and path-shaped pseudo-citations before IPC", async () => {
+    const text = 'Result [[cite:ctx_p3|"test"]] ctx_p3 【ctx_home】 [p9_b4] [[cite:/Users/name/private.pdf]] [[cite:C:\\secret.pdf]]';
+    const evidence: GroundingEvidence = { evidenceId: "ctx_p3", anchorId: "ctx_123", epoch: 2, docId: doc.docId,
+      geometryVersion, pageIndex: pageIndex(2, 4), bbox: [0,0,1,1], text: "test" };
+    const { citations } = parseGroundingCitations(text, { ctx_p3: evidence }, doc.docId, doc.epoch);
+    const message = { id: "answer", role: "assistant" as const, text, citations, createdAt: 1 };
+    for (const change of [{ pageIndex: 1 }, { anchorId: "other" }, { textFingerprint: "1".repeat(64) }, { quote: "tes" }]) {
+      const forged = structuredClone(message);
+      Object.assign(forged.citations[0]!.snapshot!, change);
+      vi.mocked(invoke).mockResolvedValueOnce([false]);
+      const { note, source } = await answerNote(doc, 0, forged);
+      expect(source).toBeUndefined();
+      expect(note.manual).toBe(true);
+      expect(note.anchors[0]!.citation).toBeUndefined();
+      expect(note.body).toContain("[未核实]");
+      expect(note.body).not.toMatch(/ctx_|p9_b4|cite:|private|secret|\[P/);
+    }
+    vi.mocked(invoke).mockRejectedValueOnce("NOT_FOUND");
+    const { note } = await answerNote(doc, 1, message);
+    expect(note.manual).toBe(true);
+    const submission = { tabId: "alpha", requestId: "save" };
+    const data = { docId: doc.docId, revision: 0, annotations: [note] };
+    vi.mocked(invoke).mockResolvedValueOnce({ data: { ...data, revision: 1 }, submission });
+    await annotations(doc, data, submission);
+    expect(JSON.stringify(vi.mocked(invoke).mock.lastCall)).not.toMatch(/ctx_|p9_b4|cite:|private|secret/);
+  });
+
+  it("requires confirmation even for an answer with no markers or citations", async () => {
+    const { note, source } = await answerNote(doc, 3, {
+      id: "m", role: "assistant", text: "uncited [../private.pdf] 【/tmp/secret】", createdAt: 1,
+    });
+    expect(note.manual).toBe(true);
+    expect(note.anchors).toEqual(pageNote(doc, 3).anchors);
+    expect(note.body).toBe("uncited [未核实] [未核实]");
+    expect(source).toBeUndefined();
+  });
+
+  it("rejects mismatched save acknowledgements even at the expected revision", async () => {
+    const data = { docId: doc.docId, revision: 0, annotations: [] };
+    const token = { tabId: "tab", requestId: "save" };
+    for (const submission of [undefined, { ...token, tabId: "beta" }, { ...token, requestId: "other" }]) {
+      vi.mocked(invoke).mockResolvedValueOnce({ data: { ...data, revision: 1 }, submission });
+      await expect(annotations(doc, data, token)).rejects.toThrow("PROTOCOL_ERROR");
+    }
+  });
+
+  it("rejects duplicate, flat, crossing and concave glyphs before write and after read in either winding", async () => {
+    const note = selectionNote({ id: "s", geometryVersion, pageIndex: pageIndex(0, 4), text: "abc", bbox: [0,0,1,1] });
+    const data = { docId: doc.docId, revision: 0, annotations: [note] };
+    for (const points of [
+      [[0,0],[0,0],[1,1],[0,1]], [[0,0],[.2,0],[.5,0],[1,0]], [[0,0],[.5,0],[1,0],[0,1]],
+      [[0,0],[1,1],[1,0],[0,1]], [[0,0],[1,0],[.2,.2],[0,1]],
+    ]) {
+      Object.assign(note.anchors[0]!, { quads: [points] });
+      vi.mocked(invoke).mockClear();
+      await expect(annotations(doc, data, { tabId: "alpha", requestId: "save" })).rejects.toThrow();
+      expect(invoke).not.toHaveBeenCalled();
+      vi.mocked(invoke).mockResolvedValueOnce({ data });
+      await expect(annotations(doc)).rejects.toThrow();
+    }
+    note.anchors[0]!.quads = [[[0,0],[0,1],[1,1],[1,0]],[[0,0],[1,0],[1,1],[0,1]]];
+    vi.mocked(invoke).mockResolvedValueOnce({ data });
+    expect((await annotations(doc)).data).toEqual(data);
   });
 
   it("rejects wrong identity, malformed anchors and unknown colors in native replies", async () => {

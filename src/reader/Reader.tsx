@@ -333,7 +333,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     const el = ref.current!;
     remember({ ...box, top: el.scrollTop, left: el.scrollLeft });
     const point = saved.current?.point ?? readingPoint(pages, box);
-    return { point, manual, mode, translationMode, sidebarMode, agentOpen, draft: draft.current, annotations: annotations.view };
+    return { point, manual, mode, translationMode, sidebarMode, agentOpen, draft: draft.current, annotations: annotations.tab };
   });
   const changeZoom = (value: React.SetStateAction<number | null>) => {
     // Include even a scroll that hasn't delivered its scroll event yet.

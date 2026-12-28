@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { answerBody } from "../evidenceText";
 import { SafeMarkdown } from "../AgentSidebar";
 import { kinds, pageNote, palette, type Anchor, type Annotation, type Color } from "./model";
 import type { AnnotationController } from "./useAnnotations";
@@ -8,9 +9,11 @@ const colors = Object.keys(palette) as Color[];
 
 function Editor({ state, note }: { state: AnnotationController; note: Annotation }) {
   const change = (value: Partial<Annotation>) => state.patch({ draft: { ...note, ...value } });
+  const confirm = note.manual && !state.items.some(item => item.id === note.id);
   const requiresText = note.kind === "note" || note.kind === "answer";
   return <fieldset className="annotation-editor" disabled={state.saving}>
-    <legend>{kinds[note.kind]} · P{note.anchors[0]!.pageIndex + 1}</legend>
+    <legend>{kinds[note.kind]}{note.manual && " · 手动锚定"} · P{note.anchors[0]!.pageIndex + 1}</legend>
+    {confirm && <p>没有可核实的引用。请确认将此回答手动锚定到第 {note.anchors[0]!.pageIndex + 1} 页，或取消保存。</p>}
     <div className="annotation-row" role="group" aria-label="批注颜色">
       {colors.map(color => <button key={color} aria-pressed={note.color === color}
         onClick={() => change({ color })}><i style={{ backgroundColor: palette[color][1] }} />{palette[color][0]}</button>)}
@@ -21,7 +24,7 @@ function Editor({ state, note }: { state: AnnotationController; note: Annotation
     {note.body && <SafeMarkdown source={note.body} />}
     <div className="annotation-row">
       <button className="open" disabled={!state.ready || (requiresText && !note.body.trim())}
-        onClick={() => void state.commit(note)}>{state.saving ? "保存中…" : "保存批注"}</button>
+        onClick={() => void state.commit(note)}>{state.saving ? "保存中…" : confirm ? `确认手动锚定到 P${note.anchors[0]!.pageIndex + 1}` : "保存批注"}</button>
       <button onClick={() => state.patch({ draft: undefined })}>取消</button>
     </div>
   </fieldset>;
@@ -59,8 +62,8 @@ export function AnnotationPanel({ state, current, jump }: {
     {visible.map(item => <article key={item.id} aria-current={view.selected === item.id}
       style={{ borderLeftColor: palette[item.color][1] }}>
       <div className="annotation-row">
-        <b>{kinds[item.kind]}</b>
-        {item.anchors.map((anchor, i) => <button key={i} title={anchor.citation?.quote ?? "定位到原文"}
+        <b>{kinds[item.kind]}{item.manual && " · 手动锚定"}</b>
+        {item.anchors.map((anchor, i) => <button key={i} title={answerBody(anchor.citation?.quote ?? "") || "定位到原文"}
           onClick={() => { patch({ selected: item.id }); jump(anchor); }}>P{anchor.pageIndex + 1}</button>)}
       </div>
       {item.excerpt && <blockquote>{item.excerpt}</blockquote>}

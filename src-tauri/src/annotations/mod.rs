@@ -3,10 +3,12 @@
 mod schema;
 #[cfg(test)]
 mod tests;
+pub(crate) mod verification;
 
-use pdfx_contracts::{DocId, ErrorCode};
+use pdfx_contracts::{DocId, ErrorCode, PageIndex};
 use pdfx_pdf_worker::Supervisor;
 use schema::Snapshot;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File, OpenOptions},
@@ -15,27 +17,71 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{Manager, State, WebviewWindow};
+use verification::Source;
+pub(crate) use verification::remember;
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 type Result<T> = std::result::Result<T, ErrorCode>;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct Submission {
+    tab_id: String,
+    request_id: String,
+    #[serde(skip_serializing)]
+    source: Option<Source>,
+}
 
 #[tauri::command]
 pub(crate) async fn annotations(
     window: WebviewWindow,
     host: State<'_, Supervisor>,
+    runtime: State<'_, crate::GatewayRuntime>,
     epoch: u32,
     doc_handle: String,
     update: Option<Value>,
+    submission: Option<Submission>,
 ) -> Result<Value> {
     super::authorize(&window)?;
     let doc = host.current_document(epoch, &doc_handle)?;
+    if update.is_some() != submission.is_some()
+        || submission.as_ref().is_some_and(|s| {
+            !crate::grounding::valid_evidence_id(&s.tab_id)
+                || !crate::grounding::valid_evidence_id(&s.request_id)
+        })
+    {
+        return Err(ErrorCode::BadInput);
+    }
+    let trusted = if let Some(source) = submission.as_ref().and_then(|s| s.source.as_ref()) {
+        let registry = runtime
+            .evidence_registry
+            .lock()
+            .map_err(|_| ErrorCode::Busy)?;
+        source
+            .verify(
+                &registry,
+                &doc_handle,
+                &doc.doc_id,
+                epoch,
+                doc.page_count as u32,
+            )
+            .into_iter()
+            .flatten()
+            .collect()
+    } else {
+        vec![]
+    };
     let root = window
         .path()
         .app_local_data_dir()
         .map_err(|_| ErrorCode::IoFailed)?
         .join("annotations");
     tauri::async_runtime::spawn_blocking(move || {
-        Store::new(&root, &doc.doc_id, doc.page_count as u32).access(update)
+        let mut store = Store::new(&root, &doc.doc_id, doc.page_count as u32);
+        store.trusted = trusted;
+        let mut reply = store.access(update)?;
+        reply["submission"] = json!(submission);
+        Ok(reply)
     })
     .await
     .map_err(|_| ErrorCode::IoFailed)?
@@ -46,6 +92,7 @@ struct Store<'a> {
     count: u32,
     primary: PathBuf,
     backup: PathBuf,
+    trusted: Vec<schema::Anchor<PageIndex>>,
 }
 
 impl<'a> Store<'a> {
@@ -58,6 +105,7 @@ impl<'a> Store<'a> {
             count,
             primary,
             backup,
+            trusted: vec![],
         }
     }
 
@@ -75,6 +123,7 @@ impl<'a> Store<'a> {
             if next.revision != data.revision {
                 return Err(ErrorCode::Conflict);
             }
+            next.authorize(&data, &self.trusted)?;
             next.revision = next.revision.checked_add(1).ok_or(ErrorCode::Limit)?;
             let bytes = next.encode()?;
             if bytes.len() as u64 > MAX_BYTES {

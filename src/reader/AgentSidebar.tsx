@@ -1,3 +1,4 @@
+import { redactEvidence, stripMarkers } from "./evidenceText";
 import { cloneElement, createElement, isValidElement, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AnchorHTMLAttributes, ReactNode } from "react";
 import type { Nodes, Root } from "mdast";
@@ -237,13 +238,6 @@ export function normalizeLatexDelimiters(source: string): string {
   return output;
 }
 
-const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
-const evidenceId = `(?:context_[0-9a-f]+_(?:current|first|home)|text_${uuid}_[0-9]+|crop_${uuid}|ctx_[a-z0-9_-]+|p[0-9]+_b[0-9]+)`;
-const rawEvidence = new RegExp(
-  String.raw`【[ \t]*${evidenceId}[ \t]*】|\[[ \t]*${evidenceId}[ \t]*\]|\b${evidenceId}\b`,
-  "gi",
-);
-
 // Only touch Markdown prose. Code and math are separate nodes, and citation
 // placeholders already refer to the original, unmodified message.
 function remarkHideEvidenceIds() {
@@ -251,7 +245,7 @@ function remarkHideEvidenceIds() {
     if (node.type === "text") {
       const lines = node.value.split("\n");
       node.value = lines.flatMap((line, row) => {
-        let clean = line.replace(rawEvidence, "");
+        let clean = redactEvidence(stripMarkers(line));
         if (clean === line) return [line];
         if (row > 0 || index === 0) clean = clean.trimStart();
         if (row < lines.length - 1 || index === siblings.length - 1) clean = clean.trimEnd();
