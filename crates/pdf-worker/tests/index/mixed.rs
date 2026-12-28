@@ -16,6 +16,13 @@ BT /F 14 Tf 115 308 Td (Validation loss by epoch) Tj ET
 BT /F 14 Tf 116 215 Td (Training data distribution) Tj ET
 BT /F 12 Tf 310 193 Td (83.5) Tj ET
 BT /F 12 Tf 67 118 Td (Figure 1. Scores across the three experiments.) Tj ET\n";
+    rotated_pdf(
+        content,
+        "/MediaBox [0 0 500 640] /CropBox [20 30 460 590] /UserUnit 1.25",
+    )
+}
+
+fn rotated_pdf(content: &str, geometry: &str) -> Vec<u8> {
     let image =
         "E4ECE1 548EAE 94C2C8 D6E1EF 79BB9E C7EBCA 8BB4C3 5285AB 9BD8B2 DCEDD2 81C3A0 B4CADE>";
     let mut objects = vec![
@@ -32,7 +39,7 @@ BT /F 12 Tf 67 118 Td (Figure 1. Scores across the three experiments.) Tj ET\n";
         ),
     ];
     for turn in [0, 90, 180, 270] {
-        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 640] /CropBox [20 30 460 590] /UserUnit 1.25 /Rotate {turn} /Resources << /Font << /F 3 0 R >> /XObject << /Plot 4 0 R >> >> /Contents 5 0 R >>"));
+        objects.push(format!("<< /Type /Page /Parent 2 0 R {geometry} /Rotate {turn} /Resources << /Font << /F 3 0 R >> /XObject << /Plot 4 0 R >> >> /Contents 5 0 R >>"));
     }
     let mut pdf = String::from("%PDF-1.7\n");
     let n = objects.len() + 1;
@@ -46,6 +53,34 @@ BT /F 12 Tf 67 118 Td (Figure 1. Scores across the three experiments.) Tj ET\n";
         "{table}trailer\n<< /Size {n} /Root 1 0 R >>\nstartxref\n{offset}\n%%EOF\n"
     ));
     pdf.into_bytes()
+}
+
+async fn render_page(h: &Supervisor, doc: &Document, i: u32) -> ([u32; 2], Vec<u8>) {
+    let args = Render {
+        page_index: i,
+        view_rev: 1,
+        zoom: 0.75,
+        dpr: 1.,
+        tile_origin: [0, 0],
+    };
+    let Output::Rendered(bitmap, rgba) = h
+        .execute(
+            key(1, i + 1),
+            Action::Render {
+                doc_handle: doc.doc_handle.clone(),
+                args,
+            },
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap()
+        .result
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(bitmap.full_size, [bitmap.width, bitmap.height]);
+    (bitmap.full_size, rgba)
 }
 
 #[tokio::test]
@@ -108,30 +143,7 @@ async fn mixed_page_graphics() {
             assert!(sources.iter().any(|s| s.starts_with(prefix)));
         }
         violations.push(mask_count);
-        let args = Render {
-            page_index: i,
-            view_rev: 1,
-            zoom: 0.75,
-            dpr: 1.,
-            tile_origin: [0, 0],
-        };
-        let Output::Rendered(bitmap, rgba) = h
-            .execute(
-                key(1, i + 1),
-                Action::Render {
-                    doc_handle: doc.doc_handle.clone(),
-                    args,
-                },
-                Duration::from_secs(10),
-            )
-            .await
-            .unwrap()
-            .result
-            .unwrap()
-        else {
-            panic!()
-        };
-        assert_eq!(bitmap.full_size, [bitmap.width, bitmap.height]);
+        let (_, rgba) = render_page(&h, &doc, i).await;
         let count = |rgb: [u8; 3]| {
             rgba.as_chunks::<4>()
                 .0
@@ -181,17 +193,19 @@ async fn mixed_page_graphics() {
                 .any(|prefix| b.source.starts_with(prefix))
         }));
     }
-    // Simulate a complete pre-hotfix key. Its stale pages cannot be reused.
+    // Neither the original paper-4 nor R1's incomplete table bounds are safe to reuse.
     let db = rusqlite::Connection::open(dir.join("cache.sqlite")).unwrap();
-    for table in ["text_page", "academic_index"] {
-        db.execute(
-            &format!("UPDATE {table} SET cache_key=replace(cache_key,'/mask-1/','/')"),
-            [],
-        )
-        .unwrap();
+    for (epoch, old) in [(3, "/"), (4, "/mask-1/")] {
+        for table in ["text_page", "academic_index"] {
+            db.execute(
+                &format!("UPDATE {table} SET cache_key=replace(cache_key,'/mask-2/',?1)"),
+                [old],
+            )
+            .unwrap();
+        }
+        let reopened = open(&h, epoch, path.clone()).await.unwrap();
+        assert!(!wait(&h, &reopened, 1, 0, true).await.cached);
     }
-    let reopened = open(&h, 3, path.clone()).await.unwrap();
-    assert!(!wait(&h, &reopened, 1, 0, true).await.cached);
     let after = sha256(&fs::read(path).unwrap());
     println!("mixed.pdf before={before} after={after}");
     assert_eq!(before, after);
@@ -234,34 +248,10 @@ async fn export_rotated_papers() {
                 .translation_blocks(1, &doc.doc_handle, doc.doc_id.as_str(), i)
                 .unwrap();
             let data: Vec<_> = blocks.iter().map(|b| json!({"source":b.source,"bbox":b.bbox,"lines":b.lines,"limits":b.limits,"turn":b.turn,"heading":b.heading})).collect();
-            let args = Render {
-                page_index: i,
-                view_rev: 1,
-                zoom: 0.75,
-                dpr: 1.,
-                tile_origin: [0, 0],
-            };
-            let Output::Rendered(bitmap, rgba) = h
-                .execute(
-                    key(1, i + 1),
-                    Action::Render {
-                        doc_handle: doc.doc_handle.clone(),
-                        args,
-                    },
-                    Duration::from_secs(10),
-                )
-                .await
-                .unwrap()
-                .result
-                .unwrap()
-            else {
-                panic!()
-            };
-            assert_eq!(bitmap.full_size, [bitmap.width, bitmap.height]);
+            let (raster, rgba) = render_page(&h, &doc, i).await;
             fs::write(
                 out.join(format!("{turn}.json")),
-                json!({"page":doc.pages[i as usize],"blocks":data,"raster":bitmap.full_size})
-                    .to_string(),
+                json!({"page":doc.pages[i as usize],"blocks":data,"raster":raster}).to_string(),
             )
             .unwrap();
             fs::write(
@@ -282,4 +272,93 @@ async fn export_rotated_papers() {
         }
         h.reset();
     }
+}
+
+// A full-width booktabs table between two columns of prose. PDFium must
+// expose all ten cell labels even though none may enter a translation plan.
+#[tokio::test]
+async fn booktabs_graphics() {
+    let labels = [
+        ["Model family", "Evaluation tasks"],
+        ["Language model", "Task group"],
+        ["Base LM", "Word prediction"],
+        ["Large LM", "Text completion"],
+        ["Fine tuning", "Question answering"],
+    ];
+    let mut content = String::from(
+        "BT /F 11 Tf 80 660 Td (We evaluate language models.) Tj ET
+BT /F 11 Tf 325 660 Td (The scores are shown below.) Tj ET
+BT /F 11 Tf 80 350 Td (We repeat each experiment.) Tj ET
+BT /F 11 Tf 325 350 Td (Both models improve accuracy.) Tj ET
+1 w 80 600 m 532 600 l S
+0.5 w 280 570 m 532 570 l S
+0.7 w 80 542 m 532 542 l S
+1 w 80 399 m 532 399 l S
+",
+    );
+    for (row, y) in labels.iter().zip([580, 552, 512, 468, 424]) {
+        for (label, x) in row.iter().zip([92, 325]) {
+            content.push_str(&format!("BT /F 12 Tf {x} {y} Td ({label}) Tj ET\n"));
+        }
+    }
+    let (h, dir) = host();
+    let out = std::env::var_os("PDFX_BOOKTABS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dir.with_extension("booktabs"));
+    fs::create_dir_all(&out).unwrap();
+    let path = out.join("booktabs.pdf");
+    let bytes = rotated_pdf(&content, "/MediaBox [0 0 612 792]");
+    if path.exists() {
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    } else {
+        fs::write(&path, &bytes).unwrap();
+    }
+    let doc = open(&h, 1, path.clone()).await.unwrap();
+    let mut violations = vec![];
+    for i in 0..4 {
+        wait(&h, &doc, i + 1, i, true).await;
+        let page = h.text_page(1, &doc.doc_handle, i).unwrap();
+        page.validate(i).unwrap();
+        for label in labels.iter().flatten() {
+            assert!(
+                page.text.contains(label),
+                "missing {label} in {}",
+                page.text
+            );
+        }
+        let blocks = h
+            .translation_blocks(1, &doc.doc_handle, doc.doc_id.as_str(), i)
+            .unwrap();
+        let sources: Vec<_> = blocks.iter().map(|b| b.source.as_str()).collect();
+        for prefix in ["We evaluate", "The scores", "We repeat", "Both models"] {
+            assert!(sources.iter().any(|s| s.starts_with(prefix)), "{sources:?}");
+        }
+        println!("booktabs turn={i} labels=10 sources={sources:?}");
+        violations.push(
+            labels
+                .iter()
+                .flatten()
+                .filter(|label| sources.iter().any(|s| s.contains(**label)))
+                .count(),
+        );
+        let (raster, rgba) = render_page(&h, &doc, i).await;
+        let data: Vec<_> = blocks.iter().map(|b| json!({"source":b.source,"bbox":b.bbox,"lines":b.lines,"limits":b.limits,"turn":b.turn,"heading":b.heading})).collect();
+        fs::write(
+            out.join(format!("{i}.json")),
+            json!({"page":doc.pages[i as usize],"blocks":data,"raster":raster}).to_string(),
+        )
+        .unwrap();
+        fs::write(out.join(format!("{i}.rgba")), rgba).unwrap();
+    }
+    let warm = open(&h, 2, path.clone()).await.unwrap();
+    for i in 0..4 {
+        assert!(wait(&h, &warm, i + 1, i, true).await.cached);
+        let blocks = h
+            .translation_blocks(2, &warm.doc_handle, warm.doc_id.as_str(), i)
+            .unwrap();
+        assert_eq!(blocks.len(), 4);
+    }
+    h.reset();
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    assert_eq!(violations, [0; 4]);
 }

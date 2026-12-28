@@ -15,9 +15,9 @@ use std::{
     time::Duration,
 };
 
-// The original paper-4 rows lack the object bounds needed for safe masking.
+// Older paper-4 rows lack either object bounds or grouped booktabs rules.
 // A distinct key rebuilds both text and academic results on first reopen.
-const VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-4/mask-1";
+const VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-4/mask-2";
 type CachedPage = (PageText, Vec<[f64; 4]>);
 const GEOMETRY: &str = "visual-normalized-v1";
 

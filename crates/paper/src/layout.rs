@@ -443,17 +443,45 @@ impl Layout {
                 .copied()
                 .filter(|r| r[axis + 2] - r[axis] > 0.1 && r[cross + 2] - r[cross] < 0.008)
                 .collect();
-            rules.sort_by(|a, b| a[cross].total_cmp(&b[cross]));
-            for trio in rules.windows(3) {
-                let a = trio[0];
-                let c = trio[2];
-                if c[cross] - a[cross] < 0.25
-                    && trio.iter().all(|r| {
-                        (r[axis] - a[axis]).abs() < 0.005
-                            && (r[axis + 2] - a[axis + 2]).abs() < 0.005
-                    })
-                {
-                    self.graphics.push(super::blocks::union(a, c));
+            // Group by both endpoints before looking at row spacing. A
+            // cmidrule or a rule in the other column belongs to a different
+            // group, regardless of where it falls in the page's paint order.
+            const ALIGN: f64 = 0.005;
+            rules.sort_by(|a, b| a[axis].total_cmp(&b[axis]));
+            let mut groups: Vec<Vec<[f64; 4]>> = Vec::new();
+            for &rule in &rules {
+                let aligned = groups
+                    .iter_mut()
+                    .rev()
+                    .take_while(|g| rule[axis] - g[0][axis] < ALIGN)
+                    .find(|g| (rule[axis + 2] - g[0][axis + 2]).abs() < ALIGN);
+                if let Some(group) = aligned {
+                    group.push(rule);
+                } else {
+                    groups.push(vec![rule]);
+                }
+            }
+            for mut group in groups {
+                group.sort_by(|a, b| a[cross].total_cmp(&b[cross]));
+                // A stroked edge may also have a separate fill.
+                group.dedup_by(|b, a| b[cross] <= a[cross + 2]);
+                for trio in group.windows(3) {
+                    let (a, mid, b) = (trio[0], trio[1], trio[2]);
+                    // Permit a taller table only with a contained subrule
+                    // and bounded gaps on both sides of the middle rule.
+                    if b[cross] - a[cross] < 0.25
+                        || (mid[cross] - a[cross] < 0.25
+                            && b[cross] - mid[cross] < 0.25
+                            && rules.iter().any(|r| {
+                                r[cross] > a[cross + 2]
+                                    && r[cross + 2] < b[cross]
+                                    && r[axis] >= a[axis] - ALIGN
+                                    && r[axis + 2] <= a[axis + 2] + ALIGN
+                                    && r[axis + 2] - r[axis] < a[axis + 2] - a[axis] - 2. * ALIGN
+                            }))
+                    {
+                        self.graphics.push(super::blocks::union(a, b));
+                    }
                 }
             }
         }

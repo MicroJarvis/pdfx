@@ -27,3 +27,9 @@ export const regions = {
   "1006.1024-1": { text: [[75,70,925,244],[70,320,498,927],[502,320,930,630]],
     protected: [[580,902,930,930]] },
 };
+
+// The separate 612 × 792 table fixture has four independent prose regions.
+export const booktabs = {
+  text: [[115,140,490,190],[515,140,890,190],[115,535,490,580],[515,535,890,580]],
+  protected: [[120,235,880,505]],
+};

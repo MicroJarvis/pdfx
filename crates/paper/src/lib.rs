@@ -591,6 +591,33 @@ mod tests {
     }
 
     #[test]
+    fn partial_rules_do_not_split_a_table_or_extend_it_into_the_next_column() {
+        let rules = [
+            [0.05, 0.11, 0.46, 0.112],
+            [0.22, 0.13, 0.46, 0.132],
+            [0.54, 0.15, 0.95, 0.152],
+            [0.051, 0.16, 0.46, 0.162],
+            [0.05, 0.28, 0.46, 0.282],
+        ];
+        let page = layout(&[
+            ("Above the table", 60, 75),
+            ("Column title", 60, 103),
+            ("Base LM", 60, 160),
+            ("Adjacent prose", 340, 160),
+            ("Below the table", 60, 245),
+        ])
+        .with_graphics(&rules)
+        .finish(&Context::default());
+        assert!(page.text.contains("Base LM"));
+        let blocks = page.translation_blocks([600., 800.]);
+        let sources: Vec<_> = blocks.iter().map(|b| b.source.as_str()).collect();
+        assert_eq!(sources.len(), 3);
+        for prose in ["Above the table", "Adjacent prose", "Below the table"] {
+            assert!(sources.contains(&prose), "{sources:?}");
+        }
+    }
+
+    #[test]
     fn ruled_table_keeps_cell_labels_selectable_but_unmasked() {
         let rules = [0.11, 0.14, 0.19].map(|y| [0.05, y, 0.7, y + 0.002]);
         let page = layout(&[

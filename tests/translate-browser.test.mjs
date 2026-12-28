@@ -1,4 +1,4 @@
-import { regions } from "./mask-regions.js";
+import { booktabs, regions } from "./mask-regions.js";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
@@ -462,50 +462,94 @@ it.runIf(chrome)("leaves a run spanning two background colors uncovered even wit
   }, "?pages")), 30000);
 
 // Rebuild native evidence each run. No checked-in PDF, bitmap or expected block list.
-it.runIf(chrome && process.platform === "darwin" && process.arch === "arm64")(
-  "preserves real PDFium chart pixels in both translation modes at all four rotations", () =>
-  withFixture(async (dir,page) => {
+const nativeBrowser = it.runIf(chrome && process.platform === "darwin" && process.arch === "arm64");
+nativeBrowser("preserves real PDFium chart pixels in both translation modes at all four rotations",
+  () => checkPages("mixed", "mixed_page_graphics", "PDFX_MIXED_DIR"), 240000);
+nativeBrowser("protects a PDFium booktabs table and translates both outside columns",
+  () => checkPages("booktabs", "booktabs_graphics", "PDFX_BOOKTABS_DIR"), 30000);
+
+// Force layout before waiting for fonts, then allow a paint after each
+// stylesheet change. Record line geometry to separate reflow from clipping.
+async function paintState() {
+  const section = document.querySelector('[aria-label="PDF 原址译文"] section');
+  section.getBoundingClientRect();
+  await document.fonts.ready;
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const rect = el => {
+    const { left, top, right, bottom } = el.getBoundingClientRect();
+    return [left, top, right, bottom];
+  };
+  const inks = [...section.querySelectorAll(".page-ink")];
+  const lines = inks.map(ink => {
+    const span = ink.querySelector("span");
+    const style = getComputedStyle(span);
+    const range = document.createRange();
+    range.selectNodeContents(span);
+    return { box:rect(ink), textBox:rect(span), glyphRange:rect(range), size:style.fontSize,
+      spacing:style.lineHeight, wrap:style.whiteSpace, chars:span.textContent.length };
+  });
+  return { lines, overflow:[...new Set(inks.map(ink => getComputedStyle(ink).overflow))] };
+}
+
+function checkPages(fixture, test, variable) {
+  return withFixture(async (dir,page) => {
     const exported = process.env.PDFX_RASTER_DIR;
     const root = exported ?? dir;
     if (!exported) await promisify(execFile)("cargo", ["test","--offline","--locked","-p","pdfx-pdf-worker","--test","index",
-      "mixed_page_graphics","--","--nocapture"], { env:{...process.env,PDFX_MIXED_DIR:join(root,"mixed")} });
-    for (const sample of exported ? Object.keys(regions) : ["mixed"]) {
+      test,"--","--nocapture"], { env:{...process.env,[variable]:join(root,fixture)} });
+    const samples = fixture === "booktabs" ? { booktabs } : exported ? regions : { mixed:regions.mixed };
+    for (const [sample, areas] of Object.entries(samples)) {
       const source=join(root,sample);
       await withPointerPage(dir,page,async ({evaluate,resize,pointer,screenshot}) => {
         const pause=()=>evaluate("new Promise(resolve => setTimeout(resolve, 160))");
         for (let turn=0;turn<4;turn++) {
           const metadata = JSON.parse(await readFile(join(source,turn+".json"),"utf8"));
           const rgba = (await readFile(join(source,turn+".rgba"))).toString("base64");
-          const real=sample!=="mixed";
-          await resize(real ? (turn%2 ? 1261 : 1073) : (turn%2 ? 1139 : 989), real ? 1320 : 1000);
-          await evaluate('fixture.loadMixed('+JSON.stringify({...metadata,regions:regions[sample]})+',"'+rgba+'")');
+          const letterSize=sample!=="mixed";
+          await resize(letterSize ? (turn%2 ? 1261 : 1073) : (turn%2 ? 1139 : 989), letterSize ? 1320 : 1000);
+          await evaluate('fixture.loadMixed('+JSON.stringify({...metadata,regions:areas})+',"'+rgba+'")');
           for (const mode of [2,3]) {
-            if (mode===3) await resize(real ? 1650 : 1420, real ? 1320 : 1000);
+            if (mode===3) await resize(letterSize ? 1650 : 1420, letterSize ? 1320 : 1000);
             await pointer(".translation-modes button:nth-child("+mode+")");
             await pause();
             await evaluate('(()=>{const main=document.querySelector("main");main.scrollTop=(main.scrollHeight-main.clientHeight)/2})()');
             await pause();
             const name=sample+"-"+(90*turn)+(mode===2 ? "-inplace" : "-dual");
-            const painted=await screenshot(name);
-            await evaluate(`document.head.appendChild(document.createElement("style")).textContent =
-              ".page-ink { overflow:visible !important }"`);
-            const unclipped=await screenshot(name+"-unclipped");
-            await evaluate(`document.head.lastElementChild.textContent =
-              ".page-ink span,.page-ink::after { visibility:hidden }"`);
-            const masked=await screenshot(name+"-mask");
-            await evaluate('document.querySelectorAll(".page-paragraph").forEach(el => el.style.visibility="hidden")');
-            const original=await screenshot(name+"-original");
-            await evaluate('document.head.lastElementChild.remove();document.querySelectorAll(".page-paragraph").forEach(el => el.style.visibility="")');
-            const metrics=await evaluate('fixture.compare("'+original+'","'+masked+'","'+painted+'","'+unclipped+'")');
+            // Alternate text and text-free frames so Chrome repaints the
+            // rotated glyphs instead of reusing a previously clipped layer.
+            const frame = async (suffix, css) => {
+              await evaluate('document.getElementById("capture-style").textContent='+JSON.stringify(css));
+              const state = await evaluate("("+paintState.toString()+")()");
+              return { state, png:await screenshot(name+suffix) };
+            };
+            await evaluate('document.head.appendChild(document.createElement("style")).id="capture-style"');
+            const { state:normal, png:painted } = await frame("", "");
+            const { png:original } = await frame("-original", ".page-paragraph { visibility:hidden }");
+            const { state:free, png:unclipped } = await frame("-unclipped", ".page-ink { overflow:visible !important }");
+            const { png:masked } = await frame("-mask", ".page-ink span,.page-ink::after { visibility:hidden }");
+            const { state:back, png:restored } = await frame("-restored", "");
+            await evaluate('document.getElementById("capture-style").remove()');
+            const frames = [original, masked, painted, unclipped, restored];
+            const metrics = await evaluate('fixture.compare(...'+JSON.stringify(frames)+')');
+            expect.soft(normal.overflow,name).toEqual(["hidden"]);
+            expect.soft(free.overflow,name).toEqual(["visible"]);
+            expect.soft(free.lines,name).toEqual(normal.lines);
+            expect.soft(back,name).toEqual(normal);
+            metrics.rightmost = normal.lines.sort((a,b) => b.box[2]-a.box[2])[0];
             console.log(name, JSON.stringify(metrics));
             if (exported) await writeFile(join(root,name+".json"), JSON.stringify(metrics));
-            expect.soft(metrics,name).toMatchObject({visible:true,angle:turn*90,chartMasks:0,changed:0,clipped:0,ruleDamage:0,residual:0,orphan:0});
-            if (regions[sample].rules) expect.soft(metrics.ruleInk,name).toBeGreaterThan(60);
+            expect.soft(metrics,name).toMatchObject({visible:true,angle:turn*90,chartInk:0,chartMasks:0,changed:0,clipped:0,unstable:0,ruleDamage:0,residual:0,orphan:0});
+            if (areas.rules) expect.soft(metrics.ruleInk,name).toBeGreaterThan(60);
             expect.soft(metrics.rendered,name).toBe(metrics.candidates);
             expect.soft(metrics.lines,name).toBe(metrics.expected);
             expect.soft(metrics.translatedInk,name).toBeGreaterThan(100);
             expect.soft(metrics.source,name).toBeGreaterThan(500);
-            if (!real) {
+            if (sample==="booktabs") {
+              expect.soft(metrics.rendered,name).toBe(4);
+              expect.soft(metrics.area,name).toBeGreaterThan(40000);
+              expect.soft(metrics.textInk.every(n => n>100),name).toBe(true);
+            }
+            if (sample==="mixed") {
               expect.soft(metrics.translated).toEqual([true,true,true]);
               expect.soft(metrics.area).toBeGreaterThan(40000);
             }
@@ -513,4 +557,5 @@ it.runIf(chrome && process.platform === "darwin" && process.arch === "arm64")(
         }
       });
     }
-  }), 240000);
+  });
+}
