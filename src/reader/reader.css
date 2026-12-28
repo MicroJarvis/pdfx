@@ -39,6 +39,7 @@ header {
 }
 header span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; flex: 1; }
 strong { color: #155949; font-size: 18px; letter-spacing: .08em; }
+footer.has-notice { min-height: calc(1.5em + 16px); }
 footer { justify-content: space-between; border-top: 1px solid #d9e2dd; padding: 6px 18px; }
 nav {
   position: absolute;

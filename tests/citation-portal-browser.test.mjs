@@ -482,3 +482,25 @@ it.runIf(chrome)("keeps the bottom anchor when fit removes a horizontal scrollba
       return Math.abs(v.scrollHeight - v.clientHeight - v.scrollTop);
     })()`)).toBeLessThan(1.25);
   })), 30000);
+
+it.runIf(chrome)("holds the scan notice height while the next viewport has no diagnostics", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ click, waitFor, evaluate, settle }) => {
+    await waitFor('[title="Alpha"]');
+    await evaluate(`(() => {
+      const api = window.__TAURI_INTERNALS__, invoke = api.invoke.bind(api);
+      api.invoke = async (command, args) => {
+        if (command !== 'index_viewport') return invoke(command, args);
+        return { ready: true, pages: 5, error: null, scannedPages: 1,
+          diagnostics: args.first === 0 ? { 0: { kind: 'scan', hint: '扫描页', hidden: 0,
+            corrupted: 0, imagePercent: 100 } } : {} };
+      };
+    })()`);
+    await click('[title="Alpha"]');
+    await waitFor('footer button[title="扫描页"]');
+    const height = await evaluate("document.querySelector('.viewport').clientHeight");
+    await evaluate("document.querySelector('.viewport').scrollTop = 999999");
+    await settle();
+    expect(await evaluate("document.querySelector('nav span').textContent")).toBe("5 / 5");
+    expect(await evaluate("!!document.querySelector('footer button[title]')")).toBe(false);
+    expect(await evaluate("document.querySelector('.viewport').clientHeight")).toBe(height);
+  })), 30000);

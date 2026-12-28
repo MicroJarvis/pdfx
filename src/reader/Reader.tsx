@@ -727,6 +727,13 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const qualityHint = selectionIssue || (quality?.scannedPages === doc.pageCount
     ? "扫描文档，无法检索文字。请手动框选原图。"
     : notice?.hint || "");
+  // Index requests clear per-page hints while changing the visible range.
+  // Reserve the button height after its first appearance in this document.
+  // Never keep stale diagnostics or a clickable hidden control.
+  const [reserveNotice, setReserveNotice] = useState(false);
+  useLayoutEffect(() => {
+    if (qualityHint) setReserveNotice(true);
+  }, [qualityHint]);
   const selectRegion = () => setMode("region");
   useEffect(() => {
     if (!restored || !box.height || opening) return;
@@ -1000,7 +1007,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
           close={dismissTranslation} onPanelChange={setPanelOpen} onPin={pinPill} />}
       </div>
     </div>
-    <footer>{qualityHint && <button type="button" title={qualityHint} onClick={selectRegion}>
+    <footer className={reserveNotice ? "has-notice" : undefined}>{qualityHint && <button type="button" title={qualityHint} onClick={selectRegion}>
       {qualityHint.split("。")[0]} · 框选看图
     </button>}{translating ? <TranslationStatus queue={queue} doc={doc} cancel={() => setTranslationMode("original")} />
       : <><span>只读 · {dpr}×</span><span data-index={index}>{index}</span><code title={doc.docId}>SHA-256　{shortDigest(doc.docId)}…</code></>}</footer>
