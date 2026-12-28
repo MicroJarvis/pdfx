@@ -1,4 +1,4 @@
-import { booktabs, regions } from "./mask-regions.js";
+import { ruledPages, regions } from "./mask-regions.js";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
@@ -466,7 +466,11 @@ const nativeBrowser = it.runIf(chrome && process.platform === "darwin" && proces
 nativeBrowser("preserves real PDFium chart pixels in both translation modes at all four rotations",
   () => checkPages("mixed", "mixed_page_graphics", "PDFX_MIXED_DIR"), 240000);
 nativeBrowser("protects a PDFium booktabs table and translates both outside columns",
-  () => checkPages("booktabs", "booktabs_graphics", "PDFX_BOOKTABS_DIR"), 30000);
+  () => checkPages("booktabs", "mixed::booktabs_graphics", "PDFX_BOOKTABS_DIR"), 30000);
+nativeBrowser("protects a tall PDFium booktabs table and translates both outside columns",
+  () => checkPages("tall", "tall_booktabs_graphics", "PDFX_TALL_DIR"), 30000);
+nativeBrowser("translates prose between PDFium header and footer separators",
+  () => checkPages("separators", "separators_graphics", "PDFX_SEPARATORS_DIR"), 30000);
 
 // Force layout before waiting for fonts, then allow a paint after each
 // stylesheet change. Record line geometry to separate reflow from clipping.
@@ -497,7 +501,7 @@ function checkPages(fixture, test, variable) {
     const root = exported ?? dir;
     if (!exported) await promisify(execFile)("cargo", ["test","--offline","--locked","-p","pdfx-pdf-worker","--test","index",
       test,"--","--nocapture"], { env:{...process.env,[variable]:join(root,fixture)} });
-    const samples = fixture === "booktabs" ? { booktabs } : exported ? regions : { mixed:regions.mixed };
+    const samples = ruledPages[fixture] ? { [fixture]:ruledPages[fixture] } : exported ? regions : { mixed:regions.mixed };
     for (const [sample, areas] of Object.entries(samples)) {
       const source=join(root,sample);
       await withPointerPage(dir,page,async ({evaluate,resize,pointer,screenshot}) => {
@@ -558,9 +562,9 @@ function checkPages(fixture, test, variable) {
             expect.soft(metrics.lines,name).toBe(metrics.expected);
             expect.soft(metrics.translatedInk,name).toBeGreaterThan(100);
             expect.soft(metrics.source,name).toBeGreaterThan(500);
-            if (sample==="booktabs") {
-              expect.soft(metrics.rendered,name).toBe(4);
-              expect.soft(metrics.area,name).toBeGreaterThan(40000);
+            if (ruledPages[sample]) {
+              expect.soft(metrics.rendered,name).toBe(areas.text.length);
+              expect.soft(metrics.area,name).toBeGreaterThan(sample==="separators" ? 20000 : 40000);
               expect.soft(metrics.textInk.every(n => n>100),name).toBe(true);
             }
             if (sample==="mixed") {

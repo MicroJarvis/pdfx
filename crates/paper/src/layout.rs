@@ -24,6 +24,14 @@ pub(super) struct Segment {
 }
 
 impl Segment {
+    fn bounds(&self) -> [f64; 4] {
+        self.glyphs
+            .iter()
+            .map(|g| g.bbox)
+            .reduce(super::blocks::union)
+            .unwrap()
+    }
+
     pub(super) fn edge(&self, page: u32) -> Option<(Edge, [f64; 2])> {
         if self.margin == 0 || self.artifact {
             return None;
@@ -427,6 +435,35 @@ impl Layout {
         }
     }
 
+    // A tall body needs repeated rows of short cells spread down the
+    // interval. Two columns of continuous prose can also share baselines.
+    fn has_cell_rows(&self, axis: usize, rule: [f64; 4], start: f64, end: f64) -> bool {
+        let cross = 1 - axis;
+        let width = rule[axis + 2] - rule[axis];
+        let mut first: Option<f64> = None;
+        for row in self.lines.chunk_by(|a, b| a.row == b.row) {
+            let mut cells = row.iter().filter_map(|line| {
+                if line.artifact || usize::from(line.glyphs[0].turn) % 2 != axis {
+                    return None;
+                }
+                let r = line.bounds();
+                (r[cross] > start
+                    && r[cross + 2] < end
+                    && r[axis] >= rule[axis]
+                    && r[axis + 2] <= rule[axis + 2]
+                    && r[axis + 2] - r[axis] < width / 3.)
+                    .then_some(r[cross])
+            });
+            if let Some(y) = cells.nth(1) {
+                // Row order is reversed on the opposite page rotation.
+                if (y - *first.get_or_insert(y)).abs() >= (end - start) / 3. {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Compare each actual line (including inter-word spaces) to visual page
     /// objects. Retain the bounds as hard limits for antialiasing margins.
     pub fn with_graphics(mut self, graphics: &[[f64; 4]]) -> Self {
@@ -467,31 +504,42 @@ impl Layout {
                 group.dedup_by(|b, a| b[cross] <= a[cross + 2]);
                 for trio in group.windows(3) {
                     let (a, mid, b) = (trio[0], trio[1], trio[2]);
-                    // Permit a taller table only with a contained subrule
-                    // and bounded gaps on both sides of the middle rule.
-                    if b[cross] - a[cross] < 0.25
-                        || (mid[cross] - a[cross] < 0.25
-                            && b[cross] - mid[cross] < 0.25
-                            && rules.iter().any(|r| {
-                                r[cross] > a[cross + 2]
-                                    && r[cross + 2] < b[cross]
-                                    && r[axis] >= a[axis] - ALIGN
-                                    && r[axis + 2] <= a[axis + 2] + ALIGN
-                                    && r[axis + 2] - r[axis] < a[axis + 2] - a[axis] - 2. * ALIGN
-                            }))
+                    let subrule = |start: f64, end: f64| {
+                        rules.iter().any(|r| {
+                            r[cross] > start
+                                && r[cross + 2] < end
+                                && r[axis] >= a[axis] - ALIGN
+                                && r[axis + 2] <= a[axis + 2] + ALIGN
+                                && r[axis + 2] - r[axis] < a[axis + 2] - a[axis] - 2. * ALIGN
+                        })
+                    };
+                    let before = mid[cross] - a[cross];
+                    let after = b[cross] - mid[cross];
+                    // Beyond the usual quarter-page gap, require a compact
+                    // subdivided header at either end and actual cell rows.
+                    // Never pair a running head with a footer across the page.
+                    let protect = if b[cross] - a[cross] < 0.25 {
+                        true
+                    } else if before.max(after) < 0.25 {
+                        subrule(a[cross + 2], b[cross])
+                    } else if before.min(after) >= 0.15 || (a[cross] <= 0.1 && b[cross + 2] >= 0.9)
                     {
+                        false
+                    } else if before < after {
+                        subrule(a[cross + 2], mid[cross])
+                            && self.has_cell_rows(axis, a, mid[cross + 2], b[cross])
+                    } else {
+                        subrule(mid[cross + 2], b[cross])
+                            && self.has_cell_rows(axis, a, a[cross + 2], mid[cross])
+                    };
+                    if protect {
                         self.graphics.push(super::blocks::union(a, b));
                     }
                 }
             }
         }
         for line in &mut self.lines {
-            let [l, t, r, b] = line
-                .glyphs
-                .iter()
-                .map(|g| g.bbox)
-                .reduce(super::blocks::union)
-                .unwrap();
+            let [l, t, r, b] = line.bounds();
             line.overlaps_graphic = self
                 .graphics
                 .iter()

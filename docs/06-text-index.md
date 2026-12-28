@@ -138,17 +138,18 @@ node tests/index-bench.mjs target/smoke/pdfx
 
 ### 逐行遮罩回归
 
-`paper-4/mask-2` 在正文缓存中另存图形边界，含按主横线两端分组识别的三线表。旧的 `paper-4` 和 `paper-4/mask-1` 键不会命中，首次重开按需重建正文和学术索引。新索引继续使用原字形坐标。译文计划中的 `lines` 是原文行框，`limits` 逐行限制遮罩外扩，选区和溯源不使用外扩后的框。
+`paper-4/mask-3` 在正文缓存中另存图形边界，含按主横线两端分组识别的三线表。高表体还需紧凑的分组表头和多行短单元格。旧的 `paper-4`、`paper-4/mask-1` 和 `paper-4/mask-2` 键不会命中，首次重开按需重建正文和学术索引。新索引继续使用原字形坐标。译文计划中的 `lines` 是原文行框，`limits` 逐行限制遮罩外扩，选区和溯源不使用外扩后的框。
 
 默认浏览器测试会在 Apple Silicon 上调用本地 PDFium 生成混排和三线表夹具。真实论文回归另需按 `docs/07-academic-labels.json` 核对五篇 PDF 的哈希。取 Transformer 第 1、3、4、6 页和其余四篇的第 1 页。每个页面分别导出四个单页副本，设置固有旋转 0、90、180、270 度，保留原始内容流和裁剪框。文件名使用 `<样本名>-<从 1 开始的页码>-<0 至 3 的转数>.pdf`。样本名见 `tests/mask-regions.js`，例如 `1706.03762-1-0.pdf` 和 `alexnet-1-3.pdf`。不要在同一文档重复插入四个相同页面，否则重复边缘检测会将相同的脚注判作页眉页脚。
 
 ```sh
 export PDFX_ROTATED_PAGES=/path/to/isolated/single-pages
 export PDFX_RASTER_DIR="$(mktemp -d)"
-PDFX_BOOKTABS_DIR="$PDFX_RASTER_DIR/booktabs" cargo test --offline --locked -p pdfx-pdf-worker --test index booktabs_graphics
-PDFX_MIXED_DIR="$PDFX_RASTER_DIR/mixed" cargo test --offline --locked -p pdfx-pdf-worker --test index mixed_page_graphics
+export PDFX_BOOKTABS_DIR="$PDFX_RASTER_DIR/booktabs" PDFX_TALL_DIR="$PDFX_RASTER_DIR/tall"
+export PDFX_MIXED_DIR="$PDFX_RASTER_DIR/mixed" PDFX_SEPARATORS_DIR="$PDFX_RASTER_DIR/separators"
+cargo test --offline --locked -p pdfx-pdf-worker --test index _graphics
 cargo test --offline --locked -p pdfx-pdf-worker --test index export_rotated_papers -- --ignored
-PDFX_TEST_SCREENSHOTS="$PDFX_RASTER_DIR" node_modules/.bin/vitest run tests/translate-browser.test.mjs -t 'preserves real PDFium|protects a PDFium booktabs'
+PDFX_TEST_SCREENSHOTS="$PDFX_RASTER_DIR" node_modules/.bin/vitest run tests/translate-browser.test.mjs -t 'preserves real PDFium|protects a .*PDFium booktabs|translates prose between PDFium'
 ```
 
 原生测试保存 PDFium 位图、字形、行框和译文候选，并检查缓存重开。Chrome 在真实 Reader 中使用相同位图缩放生成瓦片，以离线中文模拟缓存回复。每种视图保存原文、只留遮罩、正常译文、解除行内裁切和恢复裁切五张图。每次切换都等待字体就绪与两次动画帧回调，核对行框、字号和换行方式。解除与恢复裁切两张图各自与正常译文逐像素比较。测试区域独立标注于原文，不依赖译文候选。白纸区的每一个非白原文像素都参与残墨检查，按单独投影的原始横线与邮箱像素扣除相邻内容。逐像素比较图表、公式和脚注线，对照解除裁切前后译文，并检查每段都有中文字形、每行都有遮罩。临时目录含原文和整页截图，不能提交到仓库。

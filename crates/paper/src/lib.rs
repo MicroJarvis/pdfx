@@ -618,6 +618,49 @@ mod tests {
     }
 
     #[test]
+    fn tall_tables_need_a_divided_header_and_repeated_cell_rows() {
+        for bottom in [0.62, 0.82] {
+            let rules = [
+                [0.05, 0.12, 0.49, 0.122],
+                [0.23, 0.15, 0.49, 0.152],
+                [0.05, 0.18, 0.49, 0.182],
+                [0.05, bottom, 0.49, bottom + 0.002],
+            ];
+            let last = (bottom * 800.) as u32 - 20;
+            let rows = [
+                ("Model family", 45, 113),
+                ("Base LM", 45, 170),
+                ("Text scores", 175, 170),
+                ("Large LM", 45, 300),
+                ("More scores", 175, 300),
+                ("Fine tuning", 45, last),
+                ("Final score", 175, last),
+                ("Adjacent prose", 330, 170),
+                ("Following prose", 45, last + 50),
+            ];
+            let page = layout(&rows)
+                .with_graphics(&rules)
+                .finish(&Context::default());
+            let blocks = page.translation_blocks([600., 800.]);
+            assert_eq!(blocks.len(), 2);
+            for text in ["Adjacent prose", "Following prose"] {
+                assert!(blocks.iter().any(|b| b.source == text));
+            }
+
+            let mut no_header = rules;
+            no_header[1] = [0.23, 0.25, 0.49, 0.252];
+            assert_eq!(layout(&rows).with_graphics(&no_header).graphics, no_header);
+            let prose = layout(&[
+                ("The results are shown in the figure.", 45, 170),
+                ("More results appear in the appendix.", 45, last),
+                ("Adjacent prose", 330, 170),
+                ("Adjacent prose", 330, last),
+            ]);
+            assert_eq!(prose.with_graphics(&rules).graphics, rules);
+        }
+    }
+
+    #[test]
     fn ruled_table_keeps_cell_labels_selectable_but_unmasked() {
         let rules = [0.11, 0.14, 0.19].map(|y| [0.05, y, 0.7, y + 0.002]);
         let page = layout(&[

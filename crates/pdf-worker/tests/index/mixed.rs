@@ -193,12 +193,12 @@ async fn mixed_page_graphics() {
                 .any(|prefix| b.source.starts_with(prefix))
         }));
     }
-    // Neither the original paper-4 nor R1's incomplete table bounds are safe to reuse.
+    // Older paper-4 entries may have incomplete table bounds.
     let db = rusqlite::Connection::open(dir.join("cache.sqlite")).unwrap();
-    for (epoch, old) in [(3, "/"), (4, "/mask-1/")] {
+    for (epoch, old) in [(3, "/"), (4, "/mask-1/"), (5, "/mask-2/")] {
         for table in ["text_page", "academic_index"] {
             db.execute(
-                &format!("UPDATE {table} SET cache_key=replace(cache_key,'/mask-2/',?1)"),
+                &format!("UPDATE {table} SET cache_key=replace(cache_key,'/mask-3/',?1)"),
                 [old],
             )
             .unwrap();
@@ -278,6 +278,15 @@ async fn export_rotated_papers() {
 // expose all ten cell labels even though none may enter a translation plan.
 #[tokio::test]
 async fn booktabs_graphics() {
+    booktabs(false).await;
+}
+
+#[tokio::test]
+async fn tall_booktabs_graphics() {
+    booktabs(true).await;
+}
+
+async fn booktabs(tall: bool) {
     let labels = [
         ["Model family", "Evaluation tasks"],
         ["Language model", "Task group"],
@@ -285,29 +294,55 @@ async fn booktabs_graphics() {
         ["Large LM", "Text completion"],
         ["Fine tuning", "Question answering"],
     ];
-    let mut content = String::from(
+    let (name, mid, bottom, below, rows) = if tall {
+        ("tall", 540, 320, 270, [580, 552, 505, 435, 365])
+    } else {
+        ("booktabs", 542, 399, 350, [580, 552, 512, 468, 424])
+    };
+    let mut content = format!(
         "BT /F 11 Tf 80 660 Td (We evaluate language models.) Tj ET
 BT /F 11 Tf 325 660 Td (The scores are shown below.) Tj ET
-BT /F 11 Tf 80 350 Td (We repeat each experiment.) Tj ET
-BT /F 11 Tf 325 350 Td (Both models improve accuracy.) Tj ET
+BT /F 11 Tf 80 {below} Td (We repeat each experiment.) Tj ET
+BT /F 11 Tf 325 {below} Td (Both models improve accuracy.) Tj ET
 1 w 80 600 m 532 600 l S
 0.5 w 280 570 m 532 570 l S
-0.7 w 80 542 m 532 542 l S
-1 w 80 399 m 532 399 l S
+0.7 w 80 {mid} m 532 {mid} l S
+1 w 80 {bottom} m 532 {bottom} l S
 ",
     );
-    for (row, y) in labels.iter().zip([580, 552, 512, 468, 424]) {
+    for (row, y) in labels.iter().zip(rows) {
         for (label, x) in row.iter().zip([92, 325]) {
             content.push_str(&format!("BT /F 12 Tf {x} {y} Td ({label}) Tj ET\n"));
         }
     }
+    check_ruled_page(name, &content, &labels).await;
+}
+
+// Page furniture with an extra short header rule, a compact double header
+// and aligned prose in two columns must not become a page-sized table.
+#[tokio::test]
+async fn separators_graphics() {
+    let content = "1 w 80 750 m 532 750 l S
+0.5 w 280 728 m 532 728 l S
+0.7 w 80 705 m 532 705 l S
+1 w 80 42 m 532 42 l S
+BT /F 11 Tf 80 650 Td (We evaluate language models.) Tj ET
+BT /F 11 Tf 325 650 Td (The scores are shown below.) Tj ET
+BT /F 11 Tf 80 420 Td (We repeat each experiment.) Tj ET
+BT /F 11 Tf 325 420 Td (Both models improve accuracy.) Tj ET
+BT /F 11 Tf 80 130 Td (The final comparison is consistent.) Tj ET
+BT /F 11 Tf 325 130 Td (All settings use the same corpus.) Tj ET\n";
+    check_ruled_page("separators", content, &[]).await;
+}
+
+async fn check_ruled_page(name: &str, content: &str, labels: &[[&str; 2]]) {
     let (h, dir) = host();
-    let out = std::env::var_os("PDFX_BOOKTABS_DIR")
+    let out = std::env::var_os(format!("PDFX_{}_DIR", name.to_uppercase()))
         .map(PathBuf::from)
-        .unwrap_or_else(|| dir.with_extension("booktabs"));
+        .unwrap_or_else(|| dir.with_extension(name));
     fs::create_dir_all(&out).unwrap();
-    let path = out.join("booktabs.pdf");
-    let bytes = rotated_pdf(&content, "/MediaBox [0 0 612 792]");
+    let path = out.join(format!("{name}.pdf"));
+    let bytes = rotated_pdf(content, "/MediaBox [0 0 612 792]");
     if path.exists() {
         assert_eq!(fs::read(&path).unwrap(), bytes);
     } else {
@@ -333,7 +368,10 @@ BT /F 11 Tf 325 350 Td (Both models improve accuracy.) Tj ET
         for prefix in ["We evaluate", "The scores", "We repeat", "Both models"] {
             assert!(sources.iter().any(|s| s.starts_with(prefix)), "{sources:?}");
         }
-        println!("booktabs turn={i} labels=10 sources={sources:?}");
+        println!(
+            "{name} turn={i} labels={} sources={sources:?}",
+            labels.len() * 2
+        );
         violations.push(
             labels
                 .iter()
@@ -353,10 +391,21 @@ BT /F 11 Tf 325 350 Td (Both models improve accuracy.) Tj ET
     let warm = open(&h, 2, path.clone()).await.unwrap();
     for i in 0..4 {
         assert!(wait(&h, &warm, i + 1, i, true).await.cached);
+        let page = h.text_page(2, &warm.doc_handle, i).unwrap();
+        assert_eq!(
+            page.lines
+                .iter()
+                .filter(|line| line.overlaps_graphic)
+                .count(),
+            labels.len() * 2
+        );
+        for label in labels.iter().flatten() {
+            assert!(page.text.contains(label));
+        }
         let blocks = h
             .translation_blocks(2, &warm.doc_handle, warm.doc_id.as_str(), i)
             .unwrap();
-        assert_eq!(blocks.len(), 4);
+        assert_eq!(blocks.len(), if labels.is_empty() { 6 } else { 4 });
     }
     h.reset();
     assert_eq!(fs::read(path).unwrap(), bytes);
