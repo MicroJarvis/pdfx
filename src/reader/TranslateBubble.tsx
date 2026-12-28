@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import type { Document } from "../ipc/pdf";
 import type { EvidencePill } from "../ipc/selection";
 import {
@@ -49,9 +49,10 @@ interface Props {
   pages: Layout;
   box: Bounds;
   close: () => void;
+  onPanelChange: (panel: boolean) => void;
 }
 
-export function TranslateBubble({ doc, pills, pages, box, close, openPreview }: Props) {
+export function TranslateBubble({ doc, pills, pages, box, close, openPreview, onPanelChange }: Props) {
   const anchor = pills[0]!;
   const selection = selectionFor(doc, pills);
   const [loading, setLoading] = useState(false);
@@ -68,6 +69,11 @@ export function TranslateBubble({ doc, pills, pages, box, close, openPreview }: 
   const [confirmImage, setConfirmImage] = useState(false);
   const streaming = state.phase === "streaming";
   const panel = state.view === "panel";
+  useLayoutEffect(() => {
+    if (!panel) return;
+    onPanelChange(true);
+    return () => onPanelChange(false);
+  }, [panel, onPanelChange]);
   const compact = !loading && !preview && !error;
   const cancel = () => {
     const key = active.current;
@@ -82,12 +88,28 @@ export function TranslateBubble({ doc, pills, pages, box, close, openPreview }: 
   useEffect(() => {
     // Dismiss on click, after pointer-up, so the split does not move a backlink
     // or toolbar target out from under the pointer. Preserve reader shortcuts.
-    const outside = (event: MouseEvent) => {
-      if (root.current && !event.composedPath().includes(root.current)) close();
+    let resizeStart: number | undefined;
+    const pointerDown = (event: PointerEvent) => {
+      resizeStart = panel && event.target instanceof Element && event.target.matches(".pane-resizer")
+        ? event.clientX : undefined;
     };
+    const outside = (event: MouseEvent) => {
+      const path = event.composedPath();
+      if (!root.current || path.includes(root.current)) return;
+      if (path.some(node => node instanceof Element && node.hasAttribute("data-background-close"))) return;
+      // Pointer capture generates a click after dragging the divider. An
+      // ordinary click without a drag still dismisses the comparison.
+      if (resizeStart !== undefined && Math.abs(event.clientX - resizeStart) >= 1 &&
+        event.target instanceof Element && event.target.matches(".pane-resizer")) return;
+      close();
+    };
+    document.addEventListener("pointerdown", pointerDown, true);
     document.addEventListener("click", outside, true);
-    return () => document.removeEventListener("click", outside, true);
-  }, [close]);
+    return () => {
+      document.removeEventListener("pointerdown", pointerDown, true);
+      document.removeEventListener("click", outside, true);
+    };
+  }, [close, panel]);
 
   async function prepare() {
     setLoading(true);

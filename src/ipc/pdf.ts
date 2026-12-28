@@ -75,6 +75,10 @@ export async function openDocument(docId?: string): Promise<Document> {
   return documentPacket(key, await invoke<ArrayBuffer>("open_document", { key, docId: docId ?? null }));
 }
 
+export async function closeDocument({ epoch, docHandle }: Document) {
+  await invoke("close_document", { epoch, docHandle });
+}
+
 export function documentPacket(key: Envelope, buffer: ArrayBuffer): Document {
   const { data, pixels } = unpack(key, buffer);
   protocol(!pixels.length && Array.isArray(data.pages) && data.pages.length === data.pageCount &&

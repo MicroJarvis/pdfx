@@ -195,12 +195,12 @@
       find(".open").click();
       await wait("new handle", () => find(".viewport") && find(".viewport") !== el);
       el = find(".viewport");
-      await landed(1);
+      await landed(9999);
       await delay(900);
       alerts.disconnect();
-      check(!stale && current(1) && el.scrollTop === 0 && sample(1) === "0,0,255,255",
+      check(!stale && current(9999) && zoom() === 8 && sample(9999) === "0,0,255,255",
         "old turn interfered with reopen");
-      await log("reopened at page 1 without stale alerts, RGBA " + sample(1));
+      await log("reopened at page 9999 without stale alerts, RGBA " + sample(9999));
       return;
     }
     for (let i=0;i<5;i++) {
@@ -325,9 +325,14 @@
     find(".open").click();
     await wait("viewport", () => find(".viewport"), previousAlert);
     el = find(".viewport");
+    // Pixel fixtures use the full 1120px viewport. The browser suite separately
+    // measures the default left dock and its interaction with translation.
+    find('nav [aria-expanded="true"]')?.click();
+    await wait("full width", () => el.clientWidth === innerWidth && el.dataset.renderZoom === el.dataset.zoom);
+    el.scrollTop = 0;
     await landed(1);
     check(innerWidth === 1120 && innerHeight === 760 && devicePixelRatio === 2, "expected 1120x760 Retina");
-    const name = find("header span").textContent;
+    const name = find('.paper-tab [aria-selected="true"]').dataset.fileName;
     const digest = find("footer code");
     check(/^sha256:[0-9a-f]{64}$/.test(digest.title) && digest.textContent==="SHA-256　"+digest.title.slice(7,23)+"…", "identity");
     await log(name + " " + innerWidth + "x" + innerHeight + " DPR " + devicePixelRatio + " " + digest.textContent);
@@ -347,9 +352,9 @@
       find(".open").click();
       await wait("new snapshot", () => find(".viewport") && first !== find(".viewport"));
       el = find(".viewport");
-      await landed(1);
+      await landed(15);
       await wait("cached reopen", ready);
-      await log("index 1 -> 2 -> 15 -> reopen 1, " + find("[data-index]").dataset.index);
+      await log("index 1 -> 2 -> 15 -> reopen 15, " + find("[data-index]").dataset.index);
     } else if (name==="reader-a1.pdf") await sharedImage(1000,started);
     else if (name==="reader-a2.pdf") await sharedImage(10000,started);
     else if (name==="reader-long.pdf") await long();

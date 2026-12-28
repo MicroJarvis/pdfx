@@ -78,6 +78,25 @@ async fn open(host: &Supervisor, epoch: u32) -> Document {
     doc
 }
 
+#[tokio::test]
+async fn library_release_invalidates_only_the_tab_that_owns_the_snapshot() {
+    let host = host();
+    let old = open(&host, 1).await;
+    host.close_document(1, &old.doc_handle).unwrap();
+    assert!(host.current_document(1, &old.doc_handle).is_err());
+    let epoch = host.epoch() + 1;
+    let fresh = open(&host, epoch).await;
+    assert_eq!(old.doc_id, fresh.doc_id);
+    assert_ne!(old.doc_handle, fresh.doc_handle);
+    for stale in [1, epoch] {
+        assert_eq!(
+            host.close_document(stale, &old.doc_handle),
+            Err(ErrorCode::StaleHandle)
+        );
+    }
+    host.current_document(epoch, &fresh.doc_handle).unwrap();
+}
+
 async fn pid(host: &Supervisor, epoch: u32, id: u32) -> u32 {
     let Output::Ready(pid) = host
         .execute(key(epoch, id), Action::Health, BUDGET)

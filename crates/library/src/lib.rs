@@ -658,6 +658,33 @@ mod tests {
     }
 
     #[test]
+    fn tab_progress_and_late_writes_are_isolated_by_digest() {
+        let db = temp_db("tabs");
+        let library = PaperLibrary::new(db.clone());
+        let a = format!("sha256:{}", "a".repeat(64));
+        let b = format!("sha256:{}", "b".repeat(64));
+        for (id, suffix) in [(&a, "first.pdf"), (&b, "second.pdf")] {
+            library
+                .upsert_open(id, &db.with_extension(suffix), 12, "Paper")
+                .unwrap();
+        }
+        library.update_progress(&a, 8).unwrap();
+        library.update_progress(&b, 3).unwrap();
+        library.set_title(&b, "Second paper").unwrap();
+        assert_eq!(library.get(&a).unwrap().unwrap().page_index, 8);
+        library.remove(&a).unwrap();
+        library.update_progress(&a, 10).unwrap();
+        library.set_auto_title(&a, "Delayed title").unwrap();
+        assert!(library.get(&a).unwrap().is_none());
+        let remaining = library.list().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].doc_id, b);
+        assert_eq!(remaining[0].title, "Second paper");
+        assert_eq!(remaining[0].page_index, 3);
+        let _ = fs::remove_file(db);
+    }
+
+    #[test]
     fn recovers_a_corrupt_catalog_without_deleting_the_pdf() {
         let db = temp_db("corrupt");
         fs::write(&db, b"not sqlite").unwrap();

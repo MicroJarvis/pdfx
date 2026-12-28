@@ -1,6 +1,7 @@
 export const DEFAULT_AGENT_PANE_WIDTH = 390;
 export const MIN_AGENT_PANE_WIDTH = 280;
 export const MIN_PDF_PANE_WIDTH = 320;
+const MIN_TRANSLATION_PANE_WIDTH = 200;
 export const MAX_AGENT_PANE_FRACTION = 0.65;
 export const AGENT_PANE_RESIZER_WIDTH = 9;
 
@@ -11,14 +12,15 @@ function finitePositive(value: number | undefined, fallback: number) {
   return Number.isFinite(value) && (value ?? 0) > 0 ? value as number : fallback;
 }
 
-export function maxAgentPaneWidth(workspaceWidth: number) {
+export function maxAgentPaneWidth(workspaceWidth: number, comparing = false) {
   const total = finitePositive(workspaceWidth, MIN_AGENT_PANE_WIDTH + MIN_PDF_PANE_WIDTH + AGENT_PANE_RESIZER_WIDTH);
-  return Math.max(0, Math.min(total - AGENT_PANE_RESIZER_WIDTH - MIN_PDF_PANE_WIDTH, total * MAX_AGENT_PANE_FRACTION));
+  const reserved = AGENT_PANE_RESIZER_WIDTH + MIN_PDF_PANE_WIDTH + (comparing ? MIN_TRANSLATION_PANE_WIDTH : 0);
+  return Math.max(0, Math.min(total - reserved, total * MAX_AGENT_PANE_FRACTION));
 }
 
-export function clampAgentPaneWidth(value: number, workspaceWidth: number) {
+export function clampAgentPaneWidth(value: number, workspaceWidth: number, comparing = false) {
   const available = finitePositive(workspaceWidth, MIN_AGENT_PANE_WIDTH + MIN_PDF_PANE_WIDTH);
-  const maximum = maxAgentPaneWidth(available);
+  const maximum = maxAgentPaneWidth(available, comparing);
   const minimum = Math.min(MIN_AGENT_PANE_WIDTH, maximum);
   const requested = Number.isFinite(value) ? value : DEFAULT_AGENT_PANE_WIDTH;
   return Math.min(maximum, Math.max(minimum, requested));
@@ -54,6 +56,6 @@ export function saveAgentPaneWidth(width: number, storage = localStorageOrUndefi
   }
 }
 
-export function resetAgentPaneWidth(workspaceWidth: number) {
-  return clampAgentPaneWidth(DEFAULT_AGENT_PANE_WIDTH, workspaceWidth);
+export function resetAgentPaneWidth(workspaceWidth: number, comparing = false) {
+  return clampAgentPaneWidth(DEFAULT_AGENT_PANE_WIDTH, workspaceWidth, comparing);
 }

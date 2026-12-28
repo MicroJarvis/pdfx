@@ -1,3 +1,6 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { DocumentTabs, openTab, type PaperTab } from "../src/reader/DocumentTabs";
 import { expect, it } from "vitest";
 import type { Envelope } from "../contracts/bindings";
 import { geometryVersion, pageIndex } from "../src/ipc/region";
@@ -69,6 +72,34 @@ it("validates canonical IDs and effective geometry on received documents", () =>
     { geometryVersion: "v2" }, { geometryVersion: undefined }, { pdfRotate: 45 }, { cropBox: [10, 20, 310, 420, 100] }]) {
     expect(() => parse(vectors.docId, bad)).toThrow("PROTOCOL_ERROR");
   }
+});
+
+it("keeps the library first, outside the closable document list, even with an active PDF", () => {
+  const first = { docId: vectors.docId as PaperTab["docId"], name: "first.pdf" };
+  const second = { docId: `sha256:${"b".repeat(64)}` as PaperTab["docId"], name: "second.pdf" };
+  const tabs = openTab(openTab([], first), second);
+  const render = (tabs: PaperTab[]) => renderToStaticMarkup(createElement(DocumentTabs, {
+    tabs, active: tabs[0]?.docId, papers: [], disabled: false, activate: () => {}, close: () => {},
+  }));
+  expect(render([])).toContain('aria-selected="true">文献库');
+  expect(render([])).not.toContain("close-tab");
+  const markup = render(tabs);
+  expect(markup.indexOf("文献库")).toBeLessThan(markup.indexOf("first.pdf"));
+  expect(markup.match(/class="close-tab"/g)).toHaveLength(2);
+  expect(markup).toContain('aria-selected="true" title="first.pdf"');
+});
+
+it("deduplicates by digest while retaining only the paper's own reading state", () => {
+  const a: PaperTab = {
+    docId: vectors.docId as PaperTab["docId"], name: "first.pdf",
+    reading: { point: { index: 7, x: 0, y: .3 }, manual: 1.8, mode: "text", agentOpen: false,
+      draft: { question: "alpha", autoTools: false } },
+  };
+  const b = { docId: `sha256:${"b".repeat(64)}` as PaperTab["docId"], name: a.name };
+  const two = openTab([a], b);
+  const reopened = { ...a, name: "renamed.pdf", docHandle: "new", epoch: 3 };
+  expect(openTab(two, reopened)).toEqual([{ ...a, name: "renamed.pdf" }, b]);
+  expect(two).toEqual([a, b]);
 });
 
 it("filters the paper list and formats the persisted physical page", () => {
@@ -164,6 +195,16 @@ it("clamps the Agent pane while preserving the minimum readable PDF width", () =
   expect(clampAgentPaneWidth(Number.NaN, 1000)).toBe(390);
   expect(resetAgentPaneWidth(700)).toBe(371);
   expect(clampAgentPaneWidth(371, 700) + MIN_PDF_PANE_WIDTH + 9).toBe(700);
+});
+
+it("reserves translation space before clamping the dock and keyboard steps", () => {
+  expect(maxAgentPaneWidth(1024, true)).toBe(495);
+  expect(maxAgentPaneWidth(2000, true)).toBe(1300);
+  expect(resetAgentPaneWidth(901, true)).toBe(372);
+  const width = clampAgentPaneWidth(650, 1024, true);
+  expect(clampAgentPaneWidth(width - 16, 1024, true)).toBe(479);
+  expect(clampAgentPaneWidth(width + 16, 1024, true)).toBe(width);
+  expect(clampAgentPaneWidth(650, 1024)).toBe(650);
 });
 
 it("recovers an invalid persisted Agent width without poisoning layout storage", () => {

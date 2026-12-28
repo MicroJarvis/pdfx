@@ -1,15 +1,24 @@
-import { saveAgentMessages } from "../src/ipc/agent";
+import { loadAgentMessages, saveAgentMessages } from "../src/ipc/agent";
 import { geometryVersion } from "../src/ipc/region";
 import { Reader } from "../src/reader/Reader";
+import { act } from "react";
 import { createRoot } from "react-dom/client";
 import "../src/reader/reader.css";
 
 const docId = "sha256:" + "a".repeat(64);
+const otherId = "sha256:" + "b".repeat(64);
+const papers = [
+  { docId, title: "Alpha", fileName: "first.pdf", pageCount: 3, pageIndex: 0, pathExists: true },
+  { docId: otherId, title: "Beta", fileName: "second.pdf", pageCount: 4, pageIndex: 2, pathExists: true },
+];
+let epoch = 6, pick = docId;
+const opened = [], closed = [], turns = [], stopped = [], progress = [];
 const cropBox = [0, 0, 450, 1000];
 const page = { pageIndex: 0, geometryVersion, cropBox, mediaBox: cropBox, userUnit: 1, pdfRotate: 0, width: 450, height: 1000 };
 const route = { origin: "http://127.0.0.1:3425", slot: "translation", modelId: "Mock", protocol: "open-ai-responses" };
 const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), c => c.charCodeAt(0));
-const sends = [], cancels = [], checks = [];
+const sends = [], cancellable = [], cancels = [], checks = [];
+let finishStream;
 let vision = false, pendingCrop, finish = false;
 let glossaryVersion = 0;
 let terms = [{ sourceTerm: "baseline", targetTerm: "基线", caseSensitive: false, wholeWord: true, origin: "builtin", updatedAt: 1 }];
@@ -25,22 +34,46 @@ function packet(key, data, bytes = []) {
   return result.buffer;
 }
 
+window.IS_REACT_ACT_ENVIRONMENT = true;
 window.isTauri = true;
 window.__TAURI_INTERNALS__ = {
   transformCallback: () => 1,
   async invoke(cmd, args = {}) {
     const { key, input, selection, onEvent } = args;
     switch (cmd) {
-      case "document_epoch": return 6;
-      case "open_document": return packet(key, { docHandle: "doc", docId, name: "Test", pageCount: 1, lastPageIndex: 0, pages: [page] });
-      case "paper_library_list": return [];
-      case "paper_library_update_progress": case "cancel_stream": return;
+      case "document_epoch": return epoch;
+      case "open_document": {
+        const record = papers.find(p => p.docId === (args.docId ?? pick));
+        if (!record) throw new Error("CANCELLED");
+        const doc = { docHandle: "doc-" + (++epoch), docId: record.docId, name: record.fileName,
+          pageCount: record.pageCount, lastPageIndex: record.pageIndex,
+          pages: Array.from({ length: record.pageCount }, (_, pageIndex) => ({ ...page, pageIndex })) };
+        opened.push({ ...doc, epoch: key.epoch });
+        return packet(key, doc);
+      }
+      case "close_document": closed.push(args); epoch++; return;
+      case "paper_library_list": return structuredClone(papers);
+      case "paper_library_set_title": papers.find(p => p.docId === args.docId).title = args.title; return;
+      case "paper_library_remove": papers.splice(papers.findIndex(p => p.docId === args.docId), 1); return;
+      case "paper_library_update_progress":
+        progress.push(args);
+        papers.find(p => p.docId === args.docId).pageIndex = args.pageIndex;
+        return;
+      case "cancel_stream": return;
+      case "agent_stream": {
+        const { streamId, epoch, requestId } = input;
+        const delta = (seq, text) => onEvent.onmessage({ v: 1, streamId, epoch, requestId, seq, type: "delta", data: { text } });
+        turns.push({ input, delta });
+        delta(0, "Only Alpha");
+        return new Promise(() => {});
+      }
+      case "magpie_cancel_stream": stopped.push(args.streamId); return true;
       case "render_page": return new Promise(() => {});
       case "index_viewport": return { ready: true, pages: 1, error: null };
       case "magpie_probe": return { hello: { version: "mock" } };
-      case "magpie_models": return { data: [] };
+      case "magpie_models": return { data: [{ id: "Mock" }] };
       case "magpie_load_settings": return { primary: {}, translation: {} };
-      case "list_backlinks": return ["reply"];
+      case "list_backlinks": return opened.at(-1).docId === docId ? ["reply"] : [];
       case "select_text": return packet(key, { groupId: "group", evidence: [{ ordinal: 0, anchorId: "text_sample",
         pageIndex: 0, geometryVersion, bbox: [.2, .13, .34, .16], text: "The proof follows.", quads: [] }] });
       case "crop_region":
@@ -51,7 +84,7 @@ window.__TAURI_INTERNALS__ = {
         ? { source: "", imageDigest: "digest" } : { source: "The proof follows.", imageDigest: null }) };
       case "translation_vision": checks.push(args); return vision;
       case "document_glossary": {
-        check(args.binding.docId === docId && args.binding.docHandle === "doc" && args.binding.epoch === selectionEpoch,
+        check(args.binding.docId === docId && args.binding.docHandle === opened[0].docHandle && args.binding.epoch === selectionEpoch,
           "wrong glossary binding");
         const { edit } = args;
         if (edit) {
@@ -73,7 +106,14 @@ window.__TAURI_INTERNALS__ = {
             data: { state: "completed", text: "证明如下。", blockHash: "hash", cacheHit: !input.force } });
           return;
         }
-        return new Promise(() => {});
+        cancellable.push(input.key);
+        return new Promise(resolve => {
+          finishStream = () => {
+            onEvent.onmessage({ v: 1, ...input.key, seq: 2, type: "delta", data: { text: "完成。" } });
+            onEvent.onmessage({ v: 1, ...input.key, seq: 3, type: "terminal", data: { state: "completed", text: "证明如下。完成。" } });
+            resolve();
+          };
+        });
       case "cancel_translation": cancels.push(key); return true;
       default: throw new Error(cmd);
     }
@@ -90,34 +130,39 @@ function fill(label, text) {
 const find = selector => document.querySelector(selector);
 const rect = selector => find(selector).getBoundingClientRect();
 const button = text => [...document.querySelectorAll("button")].find(el => el.textContent === text);
-const wait = () => new Promise(resolve => setTimeout(resolve, 60));
+// Chrome's virtual timers may advance before React's queued work runs.
+// Flush the commits, effects and mock IPC microtasks at every interaction.
+const wait = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 90)); });
 function check(value, message) { if (!value) throw new Error(message); }
 async function click(el) {
   if (typeof el === "string") el = button(el) ?? find(el);
-  el.click();
+  await act(async () => el.click());
   await wait();
 }
 async function measure() {
-  window.dispatchEvent(new Event("resize"));
+  await act(async () => window.dispatchEvent(new Event("resize")));
   await wait();
 }
 async function escape() {
-  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
   await wait();
   check(button("浏览").ariaPressed === "true" && !find(".translate-box"), "Escape did not restore browse");
 }
 function cancelled() {
-  check(!find(".translate-box") && sends.length === cancels.length &&
-    JSON.stringify(cancels) === JSON.stringify(sends.map(s => s.key)), "wrong or missing cancellation");
+  check(!find(".translate-box") && cancellable.length === cancels.length &&
+    JSON.stringify(cancels) === JSON.stringify(cancellable), "wrong or missing cancellation");
 }
 async function pointer(region, distance) {
   const overlay = find(region ? ".page-overlay" : ".selection-strip-overlay");
   overlay.setPointerCapture = () => {}; // Synthetic pointers lack a UA capture target.
   const { left, top } = rect(".viewport");
-  for (const [type, d] of [["pointerdown", 0], ["pointerup", distance]]) {
-    overlay.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: left + 90 + d, clientY: top + 90 + d }));
-  }
-  await click(overlay);
+  await act(async () => {
+    for (const [type, d] of [["pointerdown", 0], ["pointerup", distance]]) {
+      overlay.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: left + 90 + d, clientY: top + 90 + d }));
+    }
+    overlay.click();
+  });
+  await wait();
 }
 async function select(region) {
   await click(region ? "框选" : "划词");
@@ -127,28 +172,215 @@ async function select(region) {
   const box = entry.getBoundingClientRect();
   check(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === entry, "selection entry blocked");
   await click(entry);
+  const bubble = rect(".translate-bubble"), pdf = rect(".pdf-pane");
+  check(bubble.top >= pdf.top && bubble.bottom <= pdf.bottom && bubble.left >= pdf.left &&
+    bubble.right <= pdf.right, "translation bubble escaped PDF pane");
 }
 function geometry() {
   const pdf = rect(".pdf-pane"), panel = rect(".translate-panel"), agent = rect(".agent-dock");
   check(pdf.width > 0 && panel.width > 0 && agent.width > 0 && Math.abs(pdf.right - panel.left) < 1 &&
     pdf.top === panel.top && pdf.bottom === panel.bottom, "PDF and translation must be adjacent");
-  check(rect(".paper-library").right <= pdf.left && rect("nav").bottom <= panel.top &&
-    (agent.left >= panel.right || agent.top >= panel.bottom), "library, toolbar or Agent overlap");
+  check(!find(".paper-library") && rect("nav").bottom <= panel.top && pdf.width >= 320 &&
+    (innerWidth > 900 ? agent.right <= pdf.left : agent.top >= panel.bottom), "library, toolbar or Agent overlap");
   const link = rect(".page-backlink");
   check(link.right <= pdf.right && link.left >= pdf.left &&
-    document.elementFromPoint(link.x + link.width / 2, link.y + link.height / 2) === find(".page-backlink"), "backlink obstructed");
+    document.elementFromPoint(link.x + link.width / 2, link.y + link.height / 2) === find(".page-backlink"), `backlink obstructed link ${link.left},${link.top},${link.right} pdf ${pdf.left},${pdf.top},${pdf.right} hit ${document.elementFromPoint(link.x + link.width / 2, link.y + link.height / 2)?.className} top ${find(".viewport").scrollTop}`);
+}
+
+async function type(selector, value) {
+  const field = find(selector);
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set.call(field, value);
+  await act(async () => field.dispatchEvent(new Event("input", { bubbles: true })));
+  await wait();
+}
+
+async function dock() {
+  const separator = find(".pane-resizer");
+  const width = () => rect(".agent-dock").width;
+  const key = async key => {
+    await act(async () => separator.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key })));
+    await wait();
+  };
+  const drag = async target => {
+    let captured = false;
+    separator.setPointerCapture = () => { captured = true; };
+    for (const [type, x] of [["pointerdown", width()], ["pointermove", target], ["pointerup", target]]) {
+      await act(async () => separator.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x + 4 })));
+      await wait();
+    }
+    check(captured, "resizer missed pointer capture");
+  };
+  const persisted = () => JSON.parse(localStorage.getItem("pdfx.agent-pane.width.v1"));
+  check(rect(".tab-bar").bottom <= rect("nav").top && rect("nav").bottom <= rect(".viewport").top, "toolbar overlap");
+  if (innerWidth <= 900) {
+    check(width() === innerWidth && !separator.offsetWidth && rect(".viewport").bottom <= rect(".agent-dock").top &&
+      !persisted(), "narrow layout or desktop preference overwritten");
+  } else {
+    check(width() === 390 && rect(".agent-dock").left === 0, "default left dock");
+    await drag(430);
+    check(width() === 430 && persisted().width === 430 && persisted().version === 1, "drag right");
+    await drag(355);
+    check(width() === 355, "drag left");
+    await key("ArrowRight");
+    check(width() === 371, "keyboard right");
+    await key("ArrowLeft");
+    check(width() === 355, "keyboard left");
+    await drag(0);
+    check(width() === 280, "min Agent");
+    await drag(innerWidth);
+    check(Math.abs(width() - Math.min(innerWidth * 0.65, innerWidth - 329)) < .1 &&
+      rect(".viewport").width >= 320, "max Agent or min PDF");
+    await act(async () => separator.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    await wait();
+    check(width() === 390 && persisted().width === 390, "reset dock");
+    await key("ArrowRight");
+  }
+  await click("配置");
+  const settings = rect(".agent-settings-panel"), agent = rect(".agent-dock");
+  check(!find(".agent-compose") && settings.left >= agent.left && settings.right <= agent.right &&
+    settings.top >= rect(".agent-header").bottom && settings.bottom <= agent.bottom &&
+    find(".agent-settings-panel").scrollWidth <= settings.width + 1, `settings overflow settings ${settings.left},${settings.top},${settings.right},${settings.bottom} header ${rect(".agent-header").bottom} dock ${agent.top},${agent.bottom} scroll ${find(".agent-settings-panel").scrollWidth}`);
+  await click("返回对话");
+}
+
+async function tabs() {
+  const tabCount = () => document.querySelectorAll("[role=tab]").length;
+  const current = () => find("[role=tab][aria-selected=true]").textContent;
+  check(tabCount() === 2 && current() === "Alpha", "file open");
+  await click("清空");
+  await click('[title="原始大小"]');
+  const viewport = find(".viewport");
+  viewport.scrollTop = 1550;
+  await measure();
+  check(find("nav span").textContent === "2 / 3", "did not reach second page");
+  await type("textarea", "Question A");
+  await click("发送");
+  await select(false);
+  await click("确认翻译");
+  const first = opened[0], turn = turns[0];
+  check(turn.input.sessionId === "session-" + docId && turn.input.docHandle === first.docHandle &&
+    turn.input.epoch === first.epoch, "wrong session grant");
+  pick = otherId;
+  await click(".open");
+  await measure();
+  cancelled();
+  check(stopped.length === 1 && stopped[0] === turn.input.streamId, "Agent stream not cancelled");
+  turn.delta(1, "late event");
+  await wait();
+  check(tabCount() === 3 && current() === "Renamed" && !find(".context-pill, .page-backlink, #agent-message-reply") &&
+    !find(".agent-messages").textContent.includes("Alpha"), "leaked document state");
+  check(find("nav span").textContent === "3 / 4" && button("适应页宽").ariaPressed === "true" &&
+    progress.filter(p => p.docId === otherId).every(p => p.pageIndex === 2), "initial progress overwritten");
+  if (innerWidth > 900) check(rect(".agent-dock").width === 406, "lost width after switch");
+  await type("textarea", "Draft B");
+  await click("配置");
+  await click(".agent-toggle input");
+  await click("返回对话");
+  await click("Alpha");
+  await measure();
+  check(current() === "Alpha" && find("nav span").textContent === "2 / 3" &&
+    find(".viewport").scrollTop === 1550 && find(".viewport").dataset.zoom === "1" &&
+    button("适应页宽").ariaPressed === "false" && button("划词").ariaPressed === "true", "lost reading state");
+  check(find("#agent-message-reply") && find(".agent-messages").textContent.includes("Only Alpha") &&
+    !find(".agent-messages").textContent.includes("late event") && !find("textarea").value &&
+    !loadAgentMessages(otherId).length && !find(".context-pill"), "Agent transcript or evidence isolation");
+  check(find(".agent-header").textContent.includes("仅当前文档"), "other tab changed Alpha tool permission");
+  check(opened.at(-1).epoch > first.epoch && opened.at(-1).docHandle !== first.docHandle, "grant reused");
+  await click("Alpha");
+  check(opened.length === 3, "active tab reopened");
+  await click(".open");
+  check(tabCount() === 3 && current() === "Renamed" && find("textarea").value === "Draft B" &&
+    button("适应页宽").ariaPressed === "true", "picker duplicate or lost draft");
+  check(find(".agent-header").textContent.includes("工具读取关闭"), "tool permission reset on restore");
+  pick = null;
+  await click(".open");
+  check(current() === "Renamed" && find("textarea").value === "Draft B", "picker cancellation");
+  await click("文献库");
+  check(!find(".viewport") && closed.at(-1).docHandle === opened.at(-1).docHandle &&
+    find("tbody").textContent.includes("第 2 / 3 页"), "library release or page progress");
+  await click("tbody .paper-library-open");
+  check(tabCount() === 3 && current() === "Alpha" && find(".viewport").scrollTop === 1550, "library duplicate");
+  await click('[aria-label="关闭 Renamed"]');
+  check(tabCount() === 2 && current() === "Alpha", "inactive close");
+  await click('[aria-label="关闭 Alpha"]');
+  check(tabCount() === 1 && current() === "文献库" && !find(".close-tab") && papers.length === 2, "active close");
+  await click("tbody .paper-library-open");
+  await click("文献库");
+  await click('[aria-label="从文献库移除 Alpha"]');
+  check(papers.length === 1 && tabCount() === 1 && !find("tbody").textContent.includes("Alpha") &&
+    find("tbody").textContent.includes("Renamed"), "remove record and stale tab");
+}
+
+// The separate pointer fixture drives the actual close buttons and splitter
+// via Chromium input. Only document loading and translation IPC are mocked.
+async function pointerFixture() {
+  await act(async () => createRoot(find("#root")).render(<Reader />));
+  await click(".open");
+  const closeEvents = [];
+  for (const type of ["pointerdown", "pointerup", "click"]) {
+    document.addEventListener(type, event => {
+      if (event.isTrusted && event.target.closest(".close-tab")) closeEvents.push(type + ":" + event.target.tagName);
+    }, true);
+  }
+  window.fixture = {
+    closeEvents,
+    async openPair() {
+      pick = otherId;
+      await click(".open");
+      await click("Alpha");
+    },
+    async translate(panel) {
+      closeEvents.length = 0;
+      await click("浏览");
+      await select(false);
+      await click("确认翻译");
+      if (panel) await click("对照翻译");
+    },
+    async finish() { await act(async () => finishStream()); },
+    async toggle() { await click(find(".translate-panel") ? "返回气泡" : "对照翻译"); },
+    status() {
+      const key = sends.at(-1).key;
+      return {
+        active: find('[role="tab"][aria-selected="true"]').textContent,
+        beta: Boolean(button("Beta")),
+        view: find(".translate-panel") ? "panel" : find(".translate-bubble") ? "bubble" : "closed",
+        completed: Boolean(button("复制译文") && find(".translate-box")?.textContent.includes("证明如下。完成。")),
+        stream: key.streamId,
+        count: cancels.length,
+        cancels: cancels.filter(k => JSON.stringify(k) === JSON.stringify(key)).length,
+      };
+    },
+    widths() {
+      const slider = find(".pane-resizer");
+      return [rect(".agent-dock").width, Number(slider.ariaValueNow), Number(slider.ariaValueMax),
+        rect(".pdf-pane").width, JSON.parse(localStorage.getItem("pdfx.agent-pane.width.v1"))?.width];
+    },
+  };
 }
 
 async function run() {
   saveAgentMessages(docId, [{ id: "reply", role: "assistant", text: "Reply", createdAt: 1 }]);
-  createRoot(find("#root")).render(<Reader />);
+  await act(async () => createRoot(find("#root")).render(<Reader />));
   await wait();
+  check(find('[role=tab]').textContent === "文献库" && find('[role=tab]').ariaSelected === "true" &&
+    !find(".close-tab") && rect(".paper-library").width === innerWidth, "library not fixed first or full width");
+  check(find(".library-tools").textContent.includes("2 篇") && find("tbody").textContent.includes("第 3 / 4 页"), "missing library progress");
+  await type("input[type=search]", "SECOND.PDF");
+  check(document.querySelectorAll("tbody tr").length === 1 && button("Beta"), "search by basename");
+  await click('[aria-label="重命名 Beta"]');
+  await type("tbody input", "  Renamed  ");
+  await click("保存");
+  await type("input[type=search]", "renamed");
+  check(button("Renamed") && !button("Alpha"), "saved title search");
   await click(".open");
-  await click("Agent");
+  check(find(".agent-dock"), "missing persistent Agent");
+  await measure();
+  await dock();
   await measure();
   const viewport = find(".viewport");
   viewport.scrollTop = 16;
   await measure();
+  check(viewport.scrollTop === 16, `before select ${viewport.scrollTop}`);
   const zoom = viewport.dataset.zoom, center = viewport.scrollLeft + viewport.clientWidth / 2;
   await select(false);
   await click("确认翻译");
@@ -202,7 +434,7 @@ async function run() {
   pendingCrop = new Promise(resolve => { release = resolve; });
   await pointer(true, 35);
   await escape();
-  release();
+  await act(async () => release());
   await wait();
   check(!find(".translate-box"), "late crop reopened a dismissed translation");
   finish = true;
@@ -237,6 +469,9 @@ async function run() {
   await click("重新翻译");
   check(sends.length === 9 && sends.at(-1).force && sends.at(-1).key.streamId !== sends[7].key.streamId, "did not force new stream");
   await escape();
+  await measure();
+  finish = false;
+  await tabs();
   document.body.dataset.result = "pass";
 }
-run().catch(error => { document.body.dataset.result = String(error); });
+(location.search === "?pointer" ? pointerFixture() : run()).catch(error => { document.body.dataset.result = String(error); });

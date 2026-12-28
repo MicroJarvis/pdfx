@@ -284,8 +284,19 @@ impl Supervisor {
             .is_some_and(|task| task.key == *key && task.cancel())
     }
 
-    pub fn reset(&self) {
+    /// A delayed close from an old tab must never invalidate a newer snapshot.
+    pub fn close_document(&self, epoch: u32, handle: &str) -> Result<(), ErrorCode> {
         let mut session = self.session.lock().unwrap();
+        session.authorize(epoch, handle)?;
+        self.reset_session(&mut session);
+        Ok(())
+    }
+
+    pub fn reset(&self) {
+        self.reset_session(&mut self.session.lock().unwrap());
+    }
+
+    fn reset_session(&self, session: &mut Session) {
         let next = session.epoch.saturating_add(1);
         session.invalidate(next);
         if let Ok(mut slot) = self.process.try_lock() {
