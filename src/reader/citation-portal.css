@@ -1,0 +1,65 @@
+.citation-hotspot {
+  position: absolute;
+  z-index: 9;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: transparent;
+  pointer-events: auto;
+  min-width: 4px;
+  min-height: 4px;
+}
+.citation-hotspot:hover, .citation-hotspot:focus-visible { border-color: #155949; background: #d9f0e355; outline: 2px solid #fff; }
+.citation-hotspot.unresolved:hover, .citation-hotspot.unresolved:focus-visible { border-color: #913921; background: #ffcf5a55; }
+.citation-hotspot span { opacity: 0; }
+.citation-popover {
+  position: absolute;
+  z-index: 30;
+  top: 54px;
+  right: 16px;
+  width: min(380px, calc(100% - 32px));
+  max-height: min(62vh, 460px);
+  overflow: auto;
+  box-sizing: border-box;
+  background: white;
+  border: 1px solid #a8cdb9;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px #20383235;
+}
+.citation-popover > header, .entity-portal > header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-bottom: 1px solid #d9e2dd; background: #f8fbf9; }
+.citation-popover > header strong { font-size: 13px; letter-spacing: 0; }
+.citation-popover-body { padding: 10px; }
+.citation-popover-body b { display: block; margin-top: 6px; color: #155949; }
+.citation-popover-body p { margin: 5px 0 8px; color: #203832; white-space: pre-wrap; }
+.citation-popover-body small { display: block; color: #50655f; }
+.citation-popover-body ul { margin: 5px 0 8px; padding-left: 20px; max-height: 100px; overflow: auto; font-size: 11px; color: #50655f; }
+.citation-warning { padding: 6px 8px; border: 1px solid #e5b98d; border-radius: 5px; background: #fff8ed; color: #913921 !important; }
+.citation-actions, .entity-portal-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.citation-actions button:first-child { color: white; background: #155949; }
+.entity-portal {
+  position: absolute;
+  z-index: 29;
+  width: min(440px, calc(100% - 16px));
+  max-height: min(72vh, 620px);
+  box-sizing: border-box;
+  overflow: hidden;
+  background: white;
+  border: 1px solid #a8cdb9;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px #20383245;
+}
+.entity-portal > header { cursor: move; }
+.entity-portal > header > div { min-width: 0; }
+.entity-portal > header strong { display: block; font-size: 13px; letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.entity-portal > header small { display: block; color: #50655f; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.entity-portal-body { padding: 10px; overflow: auto; max-height: min(66vh, 560px); }
+.entity-portal-body > small { display: block; margin-top: 5px; color: #50655f; }
+.entity-portal-image-wrap { width: 100%; max-height: min(54vh, 440px); overflow: auto; background: #f5f7f5; text-align: center; }
+.entity-portal-image-wrap img { display: block; width: 100%; height: auto; transform-origin: center center; }
+.entity-portal-actions button { padding: 5px 7px; font-size: 11px; background: #e7f1eb; color: #155949; }
+.academic-entity-row { display: flex; align-items: center; gap: 4px; }
+.academic-entity-row > button:first-child { flex: 1; min-width: 0; text-align: left; }
+.academic-entity-row > button:last-child { padding: 5px 7px; color: #155949; background: #e7f1eb; font-size: 11px; }
+.entity-hotspot { position: absolute; z-index: 8; padding: 0; min-width: 4px; min-height: 4px; border: 1px dashed transparent; background: transparent; color: transparent; }
+.entity-hotspot:hover, .entity-hotspot:focus-visible { border-color: #0a8f6d; background: #6fe0b133; outline: 2px solid #fff; }

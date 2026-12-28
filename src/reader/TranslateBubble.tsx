@@ -50,9 +50,10 @@ interface Props {
   box: Bounds;
   close: () => void;
   onPanelChange: (panel: boolean) => void;
+  onPin?: (pill: EvidencePill) => void;
 }
 
-export function TranslateBubble({ doc, pills, pages, box, close, openPreview, onPanelChange }: Props) {
+export function TranslateBubble({ doc, pills, pages, box, close, openPreview, onPanelChange, onPin }: Props) {
   const anchor = pills[0]!;
   const selection = selectionFor(doc, pills);
   const [loading, setLoading] = useState(false);
@@ -164,6 +165,7 @@ export function TranslateBubble({ doc, pills, pages, box, close, openPreview, on
     <div className="translate-heading">
       {compact ? <button className="translate-primary" onClick={prepare}>{anchor.image ? "框选翻译" : "翻译"}</button>
         : <b>第 {anchor.pageIndex + 1} 页 · {panel ? "原文对照" : "选区翻译"}</b>}
+      {anchor.image && onPin && <button type="button" onClick={() => onPin(anchor)}>固定</button>}
       {preview && <button onClick={() => dispatch({ type: "toggle" })}>{panel ? "返回气泡" : "对照翻译"}</button>}
       <button aria-label="关闭翻译" onClick={close}>×</button>
     </div>

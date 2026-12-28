@@ -3656,6 +3656,8 @@ fn get_document_outline(
         "geometryVersion": index.geometry_version.as_str(),
         "sections": index.sections.clone(),
         "entities": if include_entities.unwrap_or(true) { json!(index.entities.clone()) } else { json!([]) },
+        "references": index.references.clone(),
+        "mentions": index.mentions.clone(),
     }))
 }
 

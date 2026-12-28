@@ -13,6 +13,7 @@ const outline = {
   docId: doc.docId, pageCount: 3, parserVersion: "academic-structure-v1", geometryVersion: "visual-normalized-v1",
   pages: [0, 1, 2].map(pageIndex => ({ pageIndex, displayPage: pageIndex + 1 })),
   sections: [{ id: "section-1", title: "Introduction", level: 1, startPage: 1, endPage: 2, estimatedTokens: 700, bbox: [.1, .1, .9, .2], source: "pdf-outlines" }],
+  references: [], mentions: [],
   entities: [
     { id: "figure-1", kind: "figure", label: "Figure", number: "1", caption: "Accuracy", pageIndex: 2, bbox: [.1, .2, .8, .6], captionBBox: [.1, .62, .8, .68], mentions: ["p0_b2"], confidence: .92 },
     { id: "figure-uncertain", kind: "figure", label: "Figure", number: "9", caption: "Unconfirmed", pageIndex: 0, bbox: [.1, .2, .8, .6], captionBBox: [.1, .62, .8, .68], mentions: [], confidence: .6 },

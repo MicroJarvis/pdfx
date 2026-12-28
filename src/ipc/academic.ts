@@ -16,6 +16,29 @@ export interface AcademicSection {
   source: string;
 }
 
+export interface AcademicReference {
+  id: string;
+  label: string;
+  text: string;
+  pageIndex: PageIndex;
+  bbox: Rect;
+  authors: string[];
+  year?: number;
+  mentions: string[];
+  confidence: number;
+}
+
+export interface AcademicCitationMention {
+  id: string;
+  pageIndex: PageIndex;
+  text: string;
+  bbox: Rect;
+  referenceIds: string[];
+  confidence: number;
+  confirmed: boolean;
+  method: string;
+}
+
 export interface AcademicEntity {
   id: string;
   kind: AcademicEntityKind;
@@ -37,6 +60,8 @@ export interface AcademicOutline {
   geometryVersion: "visual-normalized-v1";
   sections: AcademicSection[];
   entities: AcademicEntity[];
+  references: AcademicReference[];
+  mentions: AcademicCitationMention[];
 }
 
 function key(epoch: number): Envelope {
@@ -50,6 +75,29 @@ function protocol(condition: unknown): asserts condition {
 function validRect(value: unknown): value is Rect {
   return Array.isArray(value) && value.length === 4 && value.every(item => typeof item === "number" && Number.isFinite(item)) &&
     value[0] < value[2] && value[1] < value[3] && value.every(item => item >= 0 && item <= 1);
+}
+
+function parseReference(value: unknown, pageCount: number): AcademicReference {
+  protocol(value && typeof value === "object" && !Array.isArray(value));
+  const item = value as Record<string, unknown>;
+  protocol(typeof item.id === "string" && typeof item.label === "string" && typeof item.text === "string" &&
+    Number.isInteger(item.pageIndex) && (item.pageIndex as number) >= 0 && (item.pageIndex as number) < pageCount &&
+    validRect(item.bbox) && Array.isArray(item.authors) && item.authors.every(author => typeof author === "string") &&
+    Array.isArray(item.mentions) && item.mentions.every(mention => typeof mention === "string") &&
+    (item.year === undefined || item.year === null || (Number.isInteger(item.year) && (item.year as number) >= 0 && (item.year as number) <= 9999)) &&
+    typeof item.confidence === "number" && Number.isFinite(item.confidence));
+  return item as unknown as AcademicReference;
+}
+
+function parseMention(value: unknown, pageCount: number): AcademicCitationMention {
+  protocol(value && typeof value === "object" && !Array.isArray(value));
+  const item = value as Record<string, unknown>;
+  protocol(typeof item.id === "string" && typeof item.text === "string" && Number.isInteger(item.pageIndex) &&
+    (item.pageIndex as number) >= 0 && (item.pageIndex as number) < pageCount && validRect(item.bbox) &&
+    Array.isArray(item.referenceIds) && item.referenceIds.every(id => typeof id === "string") &&
+    typeof item.confidence === "number" && Number.isFinite(item.confidence) && typeof item.confirmed === "boolean" &&
+    typeof item.method === "string");
+  return item as unknown as AcademicCitationMention;
 }
 
 function parseEntity(value: unknown, pageCount: number): AcademicEntity {
@@ -82,8 +130,11 @@ export async function getDocumentOutline(doc: Pick<Document, "epoch" | "docHandl
   const sections = value.sections as AcademicSection[];
   sections.forEach(section => protocol(section && typeof section.id === "string" && typeof section.title === "string" && validRect(section.bbox)));
   const entities = (value.entities as unknown[]).map(item => parseEntity(item, doc.pageCount));
+  protocol(Array.isArray(value.references) && Array.isArray(value.mentions));
+  const references = (value.references as unknown[]).map(item => parseReference(item, doc.pageCount));
+  const mentions = (value.mentions as unknown[]).map(item => parseMention(item, doc.pageCount));
   return { docId: doc.docId, pageCount: doc.pageCount, pages, parserVersion: value.parserVersion as string,
-    geometryVersion: value.geometryVersion as "visual-normalized-v1", sections, entities };
+    geometryVersion: value.geometryVersion as "visual-normalized-v1", sections, entities, references, mentions };
 }
 
 export async function getEntity(doc: Pick<Document, "epoch" | "docHandle" | "docId" | "pageCount">, entityId: string): Promise<AcademicEntity> {

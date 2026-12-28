@@ -6,6 +6,9 @@ import { listPapers, removePaper, setPaperTitle, updatePaperProgress, type Paper
 import { cropRegion, selectText, type EvidencePill, type TextSelectionRequest } from "../ipc/selection";
 import { geometryVersion } from "../ipc/region";
 import { resolveAnchor, type GroundedCitation } from "../ipc/grounding";
+import { getDocumentOutline, type AcademicCitationMention, type AcademicEntity, type AcademicReference, type AcademicOutline } from "../ipc/academic";
+import { CitationHotspot, CitationPopover, citationCanJump } from "./CitationPopover";
+import { EntityPortal, type PortalTarget } from "./EntityPortal";
 import { AgentSidebar } from "./AgentSidebar";
 import { AcademicPanel, type AcademicPanelMode } from "./AcademicPanel";
 import { PageTranslation, TranslationStatus, usePageTranslation, views, type TranslationMode } from "./PageTranslation";
@@ -16,6 +19,7 @@ import { layout, pageAt, pointsToCss, project, readingPoint, visible, type Bound
 import { DocumentTabs, openTab, type ReadingState, type PaperTab } from "./DocumentTabs";
 import { PaperLibraryList } from "./PaperLibraryList";
 import { browseReaderMode, escapeReaderMode, isReaderModePressed, toggleReaderMode, type ReaderMode, type SelectableReaderMode } from "./selectionMode";
+import "./citation-portal.css";
 
 const errorCode = (error: unknown) => error instanceof Error ? error.message : String(error);
 const message = (error: unknown) => {
@@ -285,6 +289,12 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const [academicHighlight, setAcademicHighlight] = useState<{ pageIndex: number; bbox: [number, number, number, number]; entityId?: string }>();
   const [backlinks, setBacklinks] = useState<Record<number, string[]>>({});
   const [focusMessageId, setFocusMessageId] = useState<string>();
+  const [academic, setAcademic] = useState<AcademicOutline>();
+  const [citationPreview, setCitationPreview] = useState<{ mention: AcademicCitationMention; reference?: AcademicReference; ambiguous: boolean }>();
+  const citationCloseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [portal, setPortal] = useState<PortalTarget>();
+  const [citationReturn, setCitationReturn] = useState<{ point: ReturnType<typeof readingPoint>; manual: number | null }>();
+  const portalRevision = useRef(0);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [preferredWidth, setPreferredWidth] = useState(() => loadAgentPaneWidth());
   const [workspaceWidth, setWorkspaceWidth] = useState(window.innerWidth);
@@ -620,6 +630,34 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     setTranslation(old => old?.pills.some(pill => pill.id === id) ? undefined : old);
   };
   useEffect(() => { if (opening) dismissTranslation(); }, [opening, dismissTranslation]);
+  useEffect(() => {
+    if (opening) { setAcademic(undefined); setCitationPreview(undefined); return; }
+    let live = true;
+    void getDocumentOutline(doc).then(value => { if (live) setAcademic(value); }).catch(() => { if (live) setAcademic(undefined); });
+    return () => { live = false; };
+  }, [doc, opening]);
+  useEffect(() => () => { if (citationCloseTimer.current) clearTimeout(citationCloseTimer.current); }, []);
+  const showCitation = (mention: AcademicCitationMention) => {
+    if (citationCloseTimer.current) clearTimeout(citationCloseTimer.current);
+    const refs = academic?.references.filter(reference => mention.referenceIds.includes(reference.id));
+    setCitationPreview({ mention, ...(refs?.length === 1 ? { reference: refs[0] } : {}), ambiguous: Boolean(refs && refs.length > 1) || mention.referenceIds.length !== 1 });
+  };
+  const keepCitation = () => { if (citationCloseTimer.current) clearTimeout(citationCloseTimer.current); };
+  const scheduleCitationClose = () => { citationCloseTimer.current = setTimeout(() => setCitationPreview(undefined), 180); };
+  const pinCrop = useCallback(async (pageIndex: number, bbox: [number, number, number, number], title: string, subtitle?: string, entity?: AcademicEntity) => {
+    const revision = ++portalRevision.current;
+    try {
+      const image = await cropRegion(doc, pageIndex, bbox);
+      if (revision !== portalRevision.current) return;
+      setPortal({ pageIndex, bbox, title, ...(subtitle ? { subtitle } : {}), image, ...(entity ? { entity } : {}) });
+    } catch (reason) { fail(reason); }
+  }, [doc, fail]);
+  const pinEntity = useCallback((entity: AcademicEntity) => {
+    void pinCrop(entity.pageIndex, entity.bbox, `${entity.label} ${entity.number}`, entity.caption, entity);
+  }, [pinCrop]);
+  const pinPill = useCallback((pill: EvidencePill) => {
+    if (pill.image) void pinCrop(pill.pageIndex, pill.bbox, "框选区域", `第 ${pill.pageIndex + 1} 页`);
+  }, [pinCrop]);
   const changeMode = (requested: SelectableReaderMode) => setMode(old => toggleReaderMode(old, requested));
   const browse = () => setMode(browseReaderMode());
   const strip = (right: boolean, translated: boolean) => (
@@ -630,6 +668,17 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
           {translated && <PageTranslation queue={queue} pageIndex={page.pageIndex} width={width} height={height} />}
           <SelectionOverlay doc={doc} pageIndex={page.pageIndex} pills={pills} onSelection={addSelection}
             interactive={!right && mode === "region"} />
+          {!right && mode === "browse" && academic?.mentions.filter(mention => mention.pageIndex === page.pageIndex).map(mention => {
+            const refs = academic.references.filter(reference => mention.referenceIds.includes(reference.id));
+            const canJump = citationCanJump(mention, refs);
+            return <CitationHotspot key={mention.id} mention={mention} canJump={canJump}
+              onPreview={() => showCitation(mention)} onOpen={() => showCitation(mention)} />;
+          })}
+          {!right && mode === "browse" && academic?.entities.filter(entity => entity.pageIndex === page.pageIndex && entity.confidence >= .75).map(entity =>
+            <button key={`entity-hotspot-${entity.id}`} type="button" className="entity-hotspot" aria-label={`固定 ${entity.label} ${entity.number}`}
+              title={`固定 ${entity.label} ${entity.number}`} onClick={() => pinEntity(entity)}
+              style={{ left: `${entity.bbox[0] * 100}%`, top: `${entity.bbox[1] * 100}%`, width: `${(entity.bbox[2] - entity.bbox[0]) * 100}%`, height: `${(entity.bbox[3] - entity.bbox[1]) * 100}%` }} />
+          )}
           {activeCitation?.snapshot?.pageIndex === page.pageIndex && <div
             className="grounding-highlight"
             style={{ left: `${activeCitation.snapshot.bbox[0] * 100}%`, top: `${activeCitation.snapshot.bbox[1] * 100}%`, width: `${(activeCitation.snapshot.bbox[2] - activeCitation.snapshot.bbox[0]) * 100}%`, height: `${(activeCitation.snapshot.bbox[3] - activeCitation.snapshot.bbox[1]) * 100}%` }}
@@ -681,7 +730,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
             removePill={removePill} onError={fail}
             onClose={() => setAgentOpen(false)} onCitation={onCitation}
             onBacklinks={updateBacklinks} focusMessageId={focusMessageId} />}
-          {restored && !opening && (sidebarMode === "outline" || sidebarMode === "entities") && <AcademicPanel doc={doc} mode={sidebarMode as AcademicPanelMode} jump={jumpAcademic} onModeChange={setSidebarMode} />}
+          {restored && !opening && (sidebarMode === "outline" || sidebarMode === "entities") && <AcademicPanel doc={doc} mode={sidebarMode as AcademicPanelMode} jump={jumpAcademic} onModeChange={setSidebarMode} onPin={pinEntity} />}
         </div>
         <div className="pane-resizer" role="separator" aria-label="调整 PDF 与 Agent 分栏宽度"
           aria-orientation="vertical" aria-valuemin={Math.min(MIN_AGENT_PANE_WIDTH, agentMax)}
@@ -709,10 +758,24 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
             {pills.map(pill => <PillPreview key={pill.id} pill={pill} remove={() => removePill(pill.id)}
               translate={() => { selectionRevision.current++; setTranslation({ pills: [pill], preview: true }); }} />)}
           </aside>}
+          {citationPreview && <CitationPopover mention={citationPreview.mention} {...(citationPreview.reference ? { reference: citationPreview.reference } : {})} reverseMentions={academic?.mentions.filter(item => citationPreview.reference?.mentions.includes(item.id)) ?? []}
+            ambiguous={citationPreview.ambiguous} onClose={() => setCitationPreview(undefined)} onKeepAlive={keepCitation}
+            onScheduleClose={scheduleCitationClose} onJump={() => {
+              if (!citationPreview.reference || !ref.current) return;
+              remember({ ...box, top: ref.current.scrollTop, left: ref.current.scrollLeft });
+              setCitationReturn({ point: saved.current?.point ?? readingPoint(pages, { ...box, top: ref.current.scrollTop, left: ref.current.scrollLeft }), manual });
+              jumpAcademic({ pageIndex: citationPreview.reference.pageIndex, bbox: citationPreview.reference.bbox });
+            }} onReturn={citationReturn ? () => {
+              setManual(citationReturn.manual);
+              saved.current = { pages, box, point: citationReturn.point };
+              setCitationReturn(undefined);
+            } : undefined} />}
+          {portal && <EntityPortal target={portal} onClose={() => { portalRevision.current++; setPortal(undefined); }}
+            onJump={(pageIndex, bbox) => jumpAcademic({ pageIndex, bbox })} />}
         </div>
         {!opening && translation && <TranslateBubble key={translation.pills[0]!.id + translation.preview}
           doc={doc} pages={pages} box={box} pills={translation.pills} openPreview={translation.preview}
-          close={dismissTranslation} onPanelChange={setPanelOpen} />}
+          close={dismissTranslation} onPanelChange={setPanelOpen} onPin={pinPill} />}
       </div>
     </div>
     <footer>{translating ? <TranslationStatus queue={queue} doc={doc} cancel={() => setTranslationMode("original")} />
