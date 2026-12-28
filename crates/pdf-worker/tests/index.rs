@@ -812,10 +812,16 @@ mod margins;
 mod mixed;
 
 #[tokio::test]
-#[ignore = "requires external public paper PDFs, see docs/07-academic.md"]
+#[ignore = "requires external public paper PDFs, see docs/07-academic-benchmark.md"]
 async fn academic_papers() {
     let root = PathBuf::from(std::env::var_os("PDFX_PAPERS").expect("PDFX_PAPERS"));
-    for name in ["1706.03762", "alexnet", "1512.03385", "1409.0473"] {
+    for name in [
+        "1706.03762",
+        "alexnet",
+        "1512.03385",
+        "1409.0473",
+        "1006.1024",
+    ] {
         let file = root.join(format!("{name}.pdf"));
         let hash = sha256(&std::fs::read(&file).unwrap());
         let (h, _dir) = host();

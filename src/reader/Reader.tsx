@@ -7,7 +7,7 @@ import { cropRegion, selectText, type EvidencePill, type TextSelectionRequest } 
 import { geometryVersion } from "../ipc/region";
 import { resolveAnchor, type GroundedCitation } from "../ipc/grounding";
 import { AgentSidebar } from "./AgentSidebar";
-import { AcademicPanel } from "./AcademicPanel";
+import { AcademicPanel, type AcademicPanelMode } from "./AcademicPanel";
 import { PageTranslation, TranslationStatus, usePageTranslation, views, type TranslationMode } from "./PageTranslation";
 import { viewportPages } from "./pageQueue";
 import { TranslateBubble } from "./TranslateBubble";
@@ -278,10 +278,11 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     setTranslation(undefined);
   }, []);
   const [agentOpen, setAgentOpen] = useState(initial?.agentOpen ?? true);
-  const [sidebarMode, setSidebarMode] = useState<"agent"|"academic">("agent");
+  const [sidebarMode, setSidebarMode] = useState<"agent" | "outline" | "entities">(initial?.sidebarMode ?? "agent");
   const draft = useRef(initial?.draft ?? { question: "", autoTools: true });
   const [restored, setRestored] = useState(false);
   const [activeCitation, setActiveCitation] = useState<GroundedCitation>();
+  const [academicHighlight, setAcademicHighlight] = useState<{ pageIndex: number; bbox: [number, number, number, number]; entityId?: string }>();
   const [backlinks, setBacklinks] = useState<Record<number, string[]>>({});
   const [focusMessageId, setFocusMessageId] = useState<string>();
   const workspaceRef = useRef<HTMLDivElement>(null);
@@ -325,7 +326,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     const el = ref.current!;
     remember({ ...box, top: el.scrollTop, left: el.scrollLeft });
     const point = saved.current?.point ?? readingPoint(pages, box);
-    return { point, manual, mode, translationMode, agentOpen, draft: draft.current };
+    return { point, manual, mode, translationMode, sidebarMode, agentOpen, draft: draft.current };
   });
   const changeZoom = (value: React.SetStateAction<number | null>) => {
     // Include even a scroll that hasn't delivered its scroll event yet.
@@ -459,6 +460,16 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
       remember(next);
       setBox(next);
     }
+  };
+  const jumpAcademic = (target: { pageIndex: number; bbox?: [number, number, number, number]; entityId?: string }) => {
+    if (!target.bbox || target.bbox.length !== 4) {
+      jump(target.pageIndex);
+      return;
+    }
+    jump(target.pageIndex);
+    const next = { pageIndex: target.pageIndex, bbox: target.bbox, ...(target.entityId ? { entityId: target.entityId } : {}) };
+    setAcademicHighlight(next);
+    window.setTimeout(() => setAcademicHighlight(current => current === next ? undefined : current), 1200);
   };
   const resizeAgent = (requested: number, persist = true) => {
     const next = clampAgentPaneWidth(requested, workspaceWidth, comparing);
@@ -624,6 +635,11 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
             style={{ left: `${activeCitation.snapshot.bbox[0] * 100}%`, top: `${activeCitation.snapshot.bbox[1] * 100}%`, width: `${(activeCitation.snapshot.bbox[2] - activeCitation.snapshot.bbox[0]) * 100}%`, height: `${(activeCitation.snapshot.bbox[3] - activeCitation.snapshot.bbox[1]) * 100}%` }}
             aria-label="引用定位高亮"
           />}
+          {academicHighlight?.pageIndex === page.pageIndex && <div
+            className="academic-highlight"
+            style={{ left: `${academicHighlight.bbox[0] * 100}%`, top: `${academicHighlight.bbox[1] * 100}%`, width: `${(academicHighlight.bbox[2] - academicHighlight.bbox[0]) * 100}%`, height: `${(academicHighlight.bbox[3] - academicHighlight.bbox[1]) * 100}%` }}
+            aria-label="学术结构定位高亮"
+          />}
           {backlinks[page.pageIndex]?.length && <button type="button" className="page-backlink"
             style={{ right: 8 + Math.max(0, left + width - box.left - box.width) }}
             onClick={() => onBacklink(page.pageIndex)}>
@@ -648,7 +664,11 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
       <button aria-pressed={isReaderModePressed(mode, "text")} onClick={() => changeMode("text")}>划词</button>
       <button aria-pressed={isReaderModePressed(mode, "region")} onClick={() => changeMode("region")}>框选</button>
       <button aria-pressed={agentOpen} aria-expanded={agentOpen} onClick={() => setAgentOpen(open => !open)}>Agent</button>
-      <button aria-pressed={sidebarMode === "academic"} onClick={() => setSidebarMode("academic")}>目录/图表公式</button>
+      <div className="sidebar-modes" role="group" aria-label="侧栏模式">
+        <button aria-pressed={sidebarMode === "agent"} onClick={() => { setAgentOpen(true); setSidebarMode("agent"); }}>AI 问答</button>
+        <button aria-pressed={sidebarMode === "outline"} onClick={() => { setAgentOpen(true); setSidebarMode("outline"); }}>目录</button>
+        <button aria-pressed={sidebarMode === "entities"} onClick={() => { setAgentOpen(true); setSidebarMode("entities"); }}>图表与公式</button>
+      </div>
       <div className="translation-modes" role="group" aria-label="翻译视图">
         {(Object.keys(views) as TranslationMode[]).map(value => <button key={value}
           aria-pressed={translationMode === value} onClick={() => setTranslationMode(value)}>{views[value]}</button>)}
@@ -661,7 +681,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
             removePill={removePill} onError={fail}
             onClose={() => setAgentOpen(false)} onCitation={onCitation}
             onBacklinks={updateBacklinks} focusMessageId={focusMessageId} />}
-          {restored && !opening && sidebarMode === "academic" && <AcademicPanel doc={doc} jump={jump} onClose={() => setSidebarMode("agent")} />}
+          {restored && !opening && (sidebarMode === "outline" || sidebarMode === "entities") && <AcademicPanel doc={doc} mode={sidebarMode as AcademicPanelMode} jump={jumpAcademic} onModeChange={setSidebarMode} />}
         </div>
         <div className="pane-resizer" role="separator" aria-label="调整 PDF 与 Agent 分栏宽度"
           aria-orientation="vertical" aria-valuemin={Math.min(MIN_AGENT_PANE_WIDTH, agentMax)}

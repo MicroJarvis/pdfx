@@ -1,15 +1,36 @@
 import { useEffect, useState } from "react";
-import { getDocumentOutline, type AcademicOutline } from "../ipc/academic";
+import { getDocumentOutline, type AcademicEntity, type AcademicOutline } from "../ipc/academic";
 import type { Document } from "../ipc/pdf";
 
-export function AcademicPanel({ doc, jump, onClose }: { doc: Document; jump: (page: number) => void; onClose: () => void }) {
+export type AcademicPanelMode = "outline" | "entities";
+type AcademicTarget = { pageIndex: number; bbox?: [number, number, number, number]; entityId?: string };
+
+export function AcademicPanel({ doc, mode, jump, onModeChange }: {
+  doc: Document;
+  mode: AcademicPanelMode;
+  jump: (target: AcademicTarget) => void;
+  onModeChange: (mode: AcademicPanelMode) => void;
+}) {
   const [outline, setOutline] = useState<AcademicOutline>();
   const [error, setError] = useState("");
-  useEffect(() => { let live=true; void getDocumentOutline(doc).then(v=>live&&setOutline(v)).catch(e=>live&&setError(String(e))); return ()=>{live=false}; },[doc]);
-  return <section className="academic-panel" aria-label="目录、图表与公式">
-    <div className="academic-panel-head"><strong>目录与实体</strong><button onClick={onClose} aria-label="返回 Agent">AI 问答</button></div>
-    {error && <p>{error}</p>}
+  useEffect(() => {
+    let live = true;
+    setOutline(undefined);
+    setError("");
+    void getDocumentOutline(doc).then(value => live && setOutline(value)).catch(reason => live && setError(String(reason)));
+    return () => { live = false; };
+  }, [doc]);
+  return <section className="academic-panel" aria-label={mode === "outline" ? "目录" : "图表与公式"}>
+    <div className="academic-panel-head"><div className="academic-panel-tabs" role="tablist" aria-label="学术结构">
+      <button role="tab" aria-selected={mode === "outline"} onClick={() => onModeChange("outline")}>目录</button>
+      <button role="tab" aria-selected={mode === "entities"} onClick={() => onModeChange("entities")}>图表与公式</button>
+    </div></div>
+    {error && <p role="alert">{error}</p>}
     {!outline && !error && <p>正在读取结构…</p>}
-    {outline && <><h3>目录</h3><ol>{outline.sections.map(s=><li key={s.id}><button onClick={()=>jump(s.startPage)}>{s.title}<small> · 第 {s.startPage+1} 页</small></button></li>)}</ol><h3>图表与公式</h3><ul>{outline.entities.filter(e=>e.confidence>=.75).map(e=><li key={e.id}><button onClick={()=>jump(e.pageIndex)}>{e.label} {e.number}<small> · 第 {e.pageIndex+1} 页</small></button></li>)}</ul></>}
+    {outline && mode === "outline" && <ol>{outline.sections.map(section => <li key={section.id}><button onClick={() => jump({ pageIndex: section.startPage, bbox: section.bbox })}>{section.title}<small> · 第 {section.startPage + 1} 页</small></button></li>)}</ol>}
+    {outline && mode === "entities" && <ul>{outline.entities.map((entity: AcademicEntity) => {
+      const confirmed = entity.confidence >= .75;
+      return <li key={entity.id}><button disabled={!confirmed} aria-disabled={!confirmed} title={confirmed ? undefined : "定位未确认，已阻止跳转"} onClick={() => confirmed && jump({ pageIndex: entity.pageIndex, bbox: entity.bbox, entityId: entity.id })}>{entity.label} {entity.number}<small> · 第 {entity.pageIndex + 1} 页{confirmed ? "" : " · 未确认"}</small></button>{entity.caption && <p className="academic-caption">{entity.caption}</p>}</li>;
+    })}</ul>}
   </section>;
 }

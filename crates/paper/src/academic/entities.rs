@@ -72,7 +72,7 @@ fn artwork(
     let mut extent = 0.;
     let mut bounds = None;
     for a in parts {
-        if distance(a) > extent + if table { 0.18 } else { 0.075 } {
+        if distance(a) > extent + 0.18 {
             break;
         }
         extent = extent.max(distance(a) + a[3] - a[1]);
@@ -92,6 +92,101 @@ fn artwork(
         }
     }
     Some(local(rect, (4 - c.turn) % 4))
+}
+
+fn choose_artwork(
+    caption: &LineInfo,
+    rows: &[LineInfo],
+    features: &Features,
+    table: bool,
+) -> Option<Bounds> {
+    let graphic = [true, false]
+        .into_iter()
+        .filter_map(|below| artwork(caption, rows, features, below, table))
+        .max_by(|a, b| {
+            let area = |r: &Bounds| (r[2] - r[0]).max(0.) * (r[3] - r[1]).max(0.);
+            area(a).total_cmp(&area(b))
+        })
+        .map(|rect| {
+            let caption_local = caption.local();
+            let mut expanded = local(rect, caption.turn);
+            let above = expanded[3] <= caption_local[1] + 0.02;
+            let below = expanded[1] >= caption_local[3] - 0.02;
+            for graphic in &features.graphics {
+                let candidate = local(*graphic, caption.turn);
+                let same_side = (above && candidate[3] <= caption_local[1] + 0.02)
+                    || (below && candidate[1] >= caption_local[3] - 0.02);
+                let same_column = candidate[0] < caption_local[2] + 0.08
+                    && candidate[2] > caption_local[0] - 0.08;
+                let distance = if above {
+                    caption_local[1] - candidate[3]
+                } else {
+                    candidate[1] - caption_local[3]
+                };
+                if same_side && same_column && (0.0..0.34).contains(&distance) {
+                    expanded = union(expanded, candidate);
+                }
+            }
+            if !table && expanded[3] - expanded[1] < 0.15 && above {
+                let gap = caption_local[1] - expanded[3];
+                if (0.02..0.22).contains(&gap) {
+                    expanded[3] = (caption_local[1] - 0.015).max(expanded[3]);
+                }
+            } else if !table && expanded[3] - expanded[1] < 0.15 && below {
+                let gap = expanded[1] - caption_local[3];
+                if (0.02..0.22).contains(&gap) {
+                    expanded[1] = (caption_local[3] + 0.015).min(expanded[1]);
+                }
+            }
+            local(expanded, (4 - caption.turn) % 4)
+        });
+    graphic.or_else(|| table_text_artwork(caption, rows))
+}
+
+fn table_text_artwork(caption: &LineInfo, rows: &[LineInfo]) -> Option<Bounds> {
+    let [left, top, right, bottom] = caption.local();
+    let (column_left, column_right) = if right < 0.505 {
+        (0., 0.505)
+    } else if left > 0.495 {
+        (0.495, 1.)
+    } else {
+        (0., 1.)
+    };
+    let mut candidates = rows
+        .iter()
+        .filter(|line| line.turn == caption.turn && !line.art && line.text.len() <= 96)
+        .map(|line| (line, line.local()))
+        .filter(|(_, rect)| {
+            rect[0] >= column_left - 0.01
+                && rect[2] <= column_right + 0.01
+                && rect[2] > left - 0.06
+                && rect[0] < right + 0.06
+        })
+        .filter(|(_, rect)| {
+            let below = rect[1] - bottom;
+            let above = top - rect[3];
+            (0.004..0.34).contains(&below) || (0.004..0.34).contains(&above)
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by(|a, b| {
+        let da = (a.1[1] - bottom).abs().min((top - a.1[3]).abs());
+        let db = (b.1[1] - bottom).abs().min((top - b.1[3]).abs());
+        da.total_cmp(&db)
+    });
+    let first = candidates.first()?.1;
+    let mut rect = first;
+    let mut used = 1;
+    let mut last = first;
+    for (_, next) in candidates.into_iter().skip(1) {
+        let gap = (next[1] - last[3]).abs().min((last[1] - next[3]).abs());
+        if gap > 0.055 {
+            continue;
+        }
+        rect = union(rect, next);
+        last = next;
+        used += 1;
+    }
+    (used >= 3 && rect[2] - rect[0] > 0.2 && rect[3] - rect[1] > 0.04).then_some(rect)
 }
 fn equation(l: &LineInfo, rows: &[LineInfo]) -> Option<(String, Bounds)> {
     let (expr, number) = l.text.strip_suffix(')')?.rsplit_once('(')?;
@@ -131,7 +226,14 @@ fn equation(l: &LineInfo, rows: &[LineInfo]) -> Option<(String, Bounds)> {
             rect = union(rect, line.bbox);
         }
     }
-    math.then(|| (number.to_owned(), rect))
+    let mut visible = local(rect, l.turn);
+    if visible[2] - visible[0] < 0.30 {
+        visible[0] = (visible[0] - 0.22).max(0.);
+        visible[1] = (visible[1] - 0.01).max(0.);
+        visible[2] = (visible[2] + 0.01).min(1.);
+        visible[3] = (visible[3] + 0.01).min(1.);
+    }
+    math.then(|| (number.to_owned(), local(visible, (4 - l.turn) % 4)))
 }
 pub(super) fn detect(rows: &[LineInfo], features: &Features, entities: &mut Vec<Entity>) {
     for (i, l) in rows.iter().enumerate() {
@@ -145,8 +247,7 @@ pub(super) fn detect(rows: &[LineInfo], features: &Features, entities: &mut Vec<
             && rest.starts_with([':', '.', '：', '|'])
         {
             let table = name == "Table";
-            let visual = artwork(l, rows, features, table, table)
-                .or_else(|| artwork(l, rows, features, !table, table));
+            let visual = choose_artwork(l, rows, features, table);
             let mut caption = rest
                 .trim_start_matches([':', '.', '：', '|', ' '])
                 .to_owned();
@@ -197,13 +298,17 @@ pub(super) fn detect(rows: &[LineInfo], features: &Features, entities: &mut Vec<
             label.to_lowercase(),
             number.to_lowercase().replace('.', "-")
         );
-        let duplicate = entities.iter().any(|e| e.id == id);
+        let duplicate = entities
+            .iter()
+            .position(|e| e.kind == kind && e.number == number && e.page_index == l.page_index);
+        if let Some(existing) = duplicate {
+            entities[existing].bbox = union(entities[existing].bbox, bbox);
+            entities[existing].caption_bbox = union(entities[existing].caption_bbox, caption_bbox);
+            entities[existing].confidence = entities[existing].confidence.max(confidence);
+            continue;
+        }
         entities.push(Entity {
-            id: if duplicate {
-                format!("{id}-{}-{i}", l.page_index)
-            } else {
-                id
-            },
+            id,
             kind,
             label: label.into(),
             number,

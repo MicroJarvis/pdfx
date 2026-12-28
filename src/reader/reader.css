@@ -375,8 +375,14 @@ aside {
 }
 .academic-panel { width:100%; height:100%; overflow:auto; background:#fbfdfb; color:#203832; }
 .academic-panel-head { display:flex; justify-content:space-between; align-items:center; padding:10px 12px; border-bottom:1px solid #d9e2dd; }
-.academic-panel h3 { margin:12px; font-size:13px; }
+.academic-panel-tabs { display:flex; gap:4px; }
+.academic-panel-tabs button[aria-selected="true"], .sidebar-modes button[aria-pressed="true"] { background:#d9f0e3; color:#155949; font-weight:700; }
 .academic-panel ol,.academic-panel ul { margin:0 10px 14px; padding-left:20px; }
 .academic-panel li { margin:2px 0; }
 .academic-panel button { text-align:left; width:100%; padding:5px; }
 .academic-panel small { color:#6d827a; }
+.academic-caption { margin:2px 5px 8px; color:#60756d; font-size:11px; }
+.academic-panel button:disabled { cursor:not-allowed; opacity:.62; }
+.sidebar-modes { display:flex; gap:3px; }
+.sidebar-modes button { white-space:nowrap; }
+.academic-highlight { position:absolute; z-index:5; border:2px solid #0a8f6d; background:#6fe0b13d; box-shadow:0 0 0 2px #fff8; pointer-events:none; }

@@ -24,6 +24,30 @@ fn surname(s: &str) -> String {
         .replace(['á', 'ä', 'à'], "a")
         .replace(['ö', 'ó'], "o")
 }
+
+fn first_author(text: &str) -> Option<String> {
+    let text = text.trim_start_matches(|c: char| c.is_ascii_digit() || "[].) ".contains(c));
+    let end = year(text).map_or(text.len(), |(index, _)| index);
+    let names = text[..end]
+        .split([',', ';'])
+        .next()
+        .unwrap_or("")
+        .split(" et al")
+        .next()
+        .unwrap_or("")
+        .split(['&'])
+        .next()
+        .unwrap_or("")
+        .split(" and ")
+        .next()
+        .unwrap_or("");
+    names
+        .split_whitespace()
+        .rev()
+        .find(|token| token.chars().any(char::is_alphabetic))
+        .map(surname)
+        .filter(|name| name.len() >= 2)
+}
 fn numeric_label(s: &str) -> Option<&str> {
     let t = s.trim_start_matches('[');
     let len = t.bytes().take_while(u8::is_ascii_digit).count();
@@ -96,18 +120,8 @@ fn entries(lines: &[LineInfo]) -> Vec<ReferenceEntry> {
     }
     for r in &mut refs {
         r.year = year(&r.text).and_then(|(_, y)| y[..4].parse().ok());
-        let text = r
-            .text
-            .trim_start_matches(|c: char| c.is_ascii_digit() || "[].) ".contains(c));
-        let names = text
-            .split([',', '&', ';'])
-            .next()
-            .unwrap_or("")
-            .split(" et al")
-            .next()
-            .unwrap_or("");
-        if let Some(name) = names.split_whitespace().last() {
-            r.authors.push(surname(name))
+        if let Some(name) = first_author(&r.text) {
+            r.authors.push(name)
         }
         if !r.label.starts_with("ay") && counts[&r.label] > 1 {
             r.confidence = 0.6;
@@ -136,14 +150,18 @@ fn author_keys(prefix: &str, inside: &str) -> Option<Vec<String>> {
         let (i, y) = year(part)?;
         let before = part[..i].trim_matches([' ', ',']);
         let author = if before.is_empty() {
-            prefix
+            let prefix = prefix
                 .trim_end()
-                .trim_end_matches("et al.")
-                .split_whitespace()
-                .last()?
+                .trim_end_matches(['.', ','])
+                .strip_suffix("et al")
+                .unwrap_or(prefix.trim_end().trim_end_matches(['.', ',']));
+            prefix.split_whitespace().last()?
         } else {
             before.split_whitespace().next()?
         };
+        if before.is_empty() && author.is_empty() {
+            return None;
+        }
         if !author.starts_with(char::is_uppercase) || author.chars().count() < 2 {
             return None;
         }
@@ -385,6 +403,12 @@ mod tests {
         assert_eq!(
             author_keys("", "Müller et al., 2017; He, 2016").unwrap(),
             ["muller:2017", "he:2016"]
+        );
+        assert_eq!(author_keys("Cho et al. ", "2014").unwrap(), ["cho:2014"]);
+        assert!(author_keys("the result ", "2013").is_none());
+        assert_eq!(
+            first_author("Hermann and Blunsom, 2014"),
+            Some("hermann".into())
         );
     }
 }

@@ -16,6 +16,7 @@ export interface ReadingState {
   manual: number | null;
   mode: ReaderMode;
   translationMode?: "original" | "inplace" | "dual";
+  sidebarMode?: "agent" | "outline" | "entities";
   agentOpen: boolean;
   draft: AgentDraft;
 }

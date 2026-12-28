@@ -385,28 +385,58 @@ fn sections(lines: &[LineInfo], marks: &[Bookmark], count: u32, em: f64) -> Vec<
             source: source.into(),
         });
     };
-    if marks.is_empty() {
+    // A PDF outline is only trusted after its target resolves to an actual
+    // heading line. Some publishers leave author names, running labels, or
+    // stale bookmark titles in the outline tree. Keep the hierarchy supplied
+    // by PDFium, but bind the rectangle to the visible heading that validates
+    // it. Fewer than three validated nodes means the outline is incomplete and
+    // deterministic layout reconstruction is safer.
+    let resolved = marks
+        .iter()
+        .filter_map(|mark| {
+            let line = lines
+                .iter()
+                .filter(|line| line.page_index == mark.target.page)
+                .filter(|line| heading(line, em).is_some())
+                .filter_map(|line| {
+                    let score =
+                        outline_match_score(&mark.title, &line.text, mark.target.point, line);
+                    (score >= 0.85).then_some((score, line))
+                })
+                .max_by(|a, b| a.0.total_cmp(&b.0))?;
+            Some((mark, line.1))
+        })
+        .collect::<Vec<_>>();
+    if resolved.len() < 3 {
+        let mut started = false;
         for (l, (level, title)) in lines
             .iter()
             .filter_map(|l| heading(l, em).map(|h| (l, h)))
             .take(MAX_SECTIONS)
         {
+            let normalized = normalize(&title);
+            let anchor = normalized == "abstract"
+                || normalized == "introduction"
+                || normalized.starts_with("1 ")
+                || normalized.starts_with("1.")
+                || ["i.", "ii.", "iii.", "iv.", "v."]
+                    .iter()
+                    .any(|prefix| normalized.starts_with(prefix));
+            if !started && !anchor {
+                continue;
+            }
+            started = true;
             push(title, level, l.page_index, l.bbox, "deterministic-layout");
         }
     } else {
-        for mark in marks {
-            let Target { page, point, .. } = mark.target;
-            let bbox = point
-                .map(|[x, y]| {
-                    [
-                        x.min(0.98),
-                        y.min(0.985),
-                        (x + 0.35).min(1.),
-                        (y + 0.015).min(1.),
-                    ]
-                })
-                .unwrap_or([0., 0., 1., 1.]);
-            push(mark.title.clone(), mark.level, page, bbox, "pdf-outlines");
+        for (mark, line) in resolved {
+            push(
+                mark.title.clone(),
+                mark.level,
+                line.page_index,
+                line.bbox,
+                "pdf-outlines",
+            );
         }
     }
     for i in 0..result.len() {
@@ -422,6 +452,36 @@ fn sections(lines: &[LineInfo], marks: &[Bookmark], count: u32, em: f64) -> Vec<
     }
     result
 }
+
+fn outline_match_score(title: &str, text: &str, point: Option<[f64; 2]>, line: &LineInfo) -> f64 {
+    let a = normalize(title);
+    let b = normalize(text);
+    let equivalent = |left: &str, right: &str| {
+        left == right
+            || left.starts_with(&format!("{right} "))
+            || right.starts_with(&format!("{left} "))
+    };
+    let mut score = if equivalent(&a, &b) {
+        1.0
+    } else {
+        let stripped = b
+            .split_once(char::is_whitespace)
+            .filter(|(prefix, _)| {
+                prefix
+                    .trim_end_matches(['.', ')'])
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '.')
+            })
+            .map_or(b.as_str(), |(_, tail)| tail.trim());
+        if equivalent(&a, stripped) { 0.9 } else { 0.0 }
+    };
+    if let Some([_, y]) = point {
+        let local = line.local();
+        let distance = (local[1] - y).abs();
+        score -= (distance * 0.25).min(0.1);
+    }
+    score
+}
 fn heading(l: &LineInfo, em: f64) -> Option<(u8, String)> {
     let text = l.text.as_str();
     if l.art
@@ -433,14 +493,19 @@ fn heading(l: &LineInfo, em: f64) -> Option<(u8, String)> {
         return None;
     }
     let (n, tail) = text.split_once(char::is_whitespace).unwrap_or(("", text));
+    let raw_n = n;
     let n = n.trim_end_matches(['.', ')']);
     let numbered = !n.is_empty()
         && n.len() < 12
         && (n
             .split('.')
             .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
-            || n.chars().all(|c| "IVX".contains(c)));
+            || n.chars().all(|c| "IVX".contains(c))
+            || (raw_n.ends_with(['.', ')'])
+                && n.len() == 1
+                && n.chars().all(|c| c.is_ascii_uppercase())));
     let rest = if numbered { tail.trim() } else { text };
+    let numbered_heading = numbered && rest.starts_with(char::is_uppercase);
     let level = if numbered {
         1 + n.matches('.').count() as u8
     } else {
@@ -451,7 +516,6 @@ fn heading(l: &LineInfo, em: f64) -> Option<(u8, String)> {
         "introduction",
         "related work",
         "background",
-        "method",
         "methodology",
         "experiments",
         "results",
@@ -469,11 +533,19 @@ fn heading(l: &LineInfo, em: f64) -> Option<(u8, String)> {
 
     let known = known.contains(&normalize(rest).as_str());
     let styled = l.bold || l.em > em * 1.10;
+    let all_caps = text.chars().all(|c| !c.is_lowercase())
+        && text.chars().filter(|c| c.is_alphabetic()).count() >= 6;
+    let styled_heading = styled
+        && l.bold
+        && !numbered
+        && !text.contains('.')
+        && text.len() <= 80
+        && rest.starts_with(char::is_uppercase);
     (known
-        || styled
-            && (numbered || l.em >= em * 1.16 || text.chars().all(|c| !c.is_lowercase()))
-            && rest.starts_with(char::is_uppercase))
-    .then(|| (level.min(6), text.to_owned()))
+        || numbered_heading
+        || styled_heading
+        || (all_caps && text.split_whitespace().count() <= 12))
+        .then(|| (level.min(6), text.to_owned()))
 }
 fn median(mut values: Vec<f64>) -> f64 {
     if values.is_empty() {

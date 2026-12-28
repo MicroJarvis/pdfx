@@ -1,0 +1,109 @@
+{
+  "manifestVersion": 1,
+  "coordinateSystem": "visual-normalized-v1",
+  "pageIndex": "zero-based",
+  "reviewMethod": "independent visible-page review before parser output inspection",
+  "samples": [
+    {
+      "id": "transformer-1706.03762",
+      "source": "https://arxiv.org/pdf/1706.03762",
+      "sha256": "bdfaa68d8984f0dc02beaca527b76f207d99b666d31d1da728ee0728182df697",
+      "pages": 15,
+      "linkMode": "native-internal-goto",
+      "sections": [
+        { "title": "Introduction", "pageIndex": 1 },
+        { "title": "Model Architecture", "pageIndex": 1 },
+        { "title": "Conclusion", "pageIndex": 9 }
+      ],
+      "entities": [
+        { "kind": "Figure", "number": "1", "pageIndex": 2, "bbox": [0.30, 0.08, 0.70, 0.50], "caption": "The Transformer - model architecture." },
+        { "kind": "Equation", "number": "1", "pageIndex": 3, "bbox": [0.35, 0.57, 0.85, 0.64], "caption": "Attention(Q, K, V)" },
+        { "kind": "Table", "number": "1", "pageIndex": 5, "bbox": [0.17, 0.13, 0.83, 0.35], "caption": "Maximum path lengths, per-layer complexity and minimum number of sequential operations" }
+      ],
+      "citations": [
+        { "pageIndex": 1, "text": "[1]", "referenceLabel": "1", "class": "numeric", "linkExpected": true }
+      ]
+    },
+    {
+      "id": "alexnet",
+      "source": "https://papers.nips.cc/paper_files/paper/2012/file/c399862d3b9d6b76c8436e924a68c45b-Paper.pdf",
+      "sha256": "90137160c57217953d5f61857e64ca58e85f06e1b13b4f475c918b1b582b9771",
+      "pages": 9,
+      "linkMode": "no-link-annotations",
+      "sections": [
+        { "title": "1 Introduction", "pageIndex": 0 },
+        { "title": "2 The Dataset", "pageIndex": 1 }
+      ],
+      "entities": [
+        { "kind": "Figure", "number": "2", "pageIndex": 4, "bbox": [0.17, 0.09, 0.84, 0.38], "caption": "An illustration of the architecture of our CNN" }
+      ],
+      "citations": [
+        { "pageIndex": 0, "text": "[16]", "referenceLabel": "16", "class": "numeric", "linkExpected": false },
+        { "pageIndex": 0, "text": "[4]", "referenceLabel": "4", "class": "numeric", "linkExpected": false }
+      ]
+    },
+    {
+      "id": "resnet-1512.03385",
+      "source": "https://arxiv.org/pdf/1512.03385",
+      "sha256": "1e0651b6810ecba34a3dbc5b5b0209226f889004607c1f203540a48d64e5a93a",
+      "pages": 12,
+      "linkMode": "native-internal-goto",
+      "sections": [
+        { "title": "1. Introduction", "pageIndex": 0 },
+        { "title": "2. Related Work", "pageIndex": 1 },
+        { "title": "4. Experiments", "pageIndex": 3 }
+      ],
+      "entities": [
+        { "kind": "Figure", "number": "1", "pageIndex": 0, "bbox": [0.49, 0.25, 0.92, 0.41], "caption": "Training error (left) and test error (right) on CIFAR-10" },
+        { "kind": "Figure", "number": "2", "pageIndex": 1, "bbox": [0.15, 0.09, 0.39, 0.25], "caption": "Residual learning: a building block." }
+      ],
+      "citations": [
+        { "pageIndex": 0, "text": "[16]", "referenceLabel": "16", "class": "numeric", "linkExpected": true }
+      ]
+    },
+    {
+      "id": "bahdanau-1409.0473",
+      "source": "https://arxiv.org/pdf/1409.0473",
+      "sha256": "84801c8410da51b449d379d2fa4939a416123f2c93991077a680f863026022a7",
+      "pages": 15,
+      "linkMode": "native-internal-goto",
+      "sections": [
+        { "title": "1 Introduction", "pageIndex": 0 },
+        { "title": "5 Results", "pageIndex": 4 },
+        { "title": "6 Related Work", "pageIndex": 7 },
+        { "title": "7 Conclusion", "pageIndex": 8 }
+      ],
+      "entities": [
+        { "kind": "Figure", "number": "1", "pageIndex": 2, "bbox": [0.58, 0.43, 0.83, 0.65], "caption": "The graphical illustration of the proposed model" }
+      ],
+      "citations": [
+        { "pageIndex": 0, "text": "(Kalchbrenner and Blunsom, 2013)", "author": "Kalchbrenner", "year": "2013", "class": "author-year", "linkExpected": true },
+        { "pageIndex": 0, "text": "(Sutskever et al., 2014)", "author": "Sutskever", "year": "2014", "class": "author-year", "linkExpected": true },
+        { "pageIndex": 0, "text": "(Cho et al., 2014b)", "author": "Cho", "year": "2014b", "class": "author-year", "linkExpected": true }
+      ],
+      "fallbackReplay": {
+        "kind": "constructed",
+        "linksRemoved": true,
+        "authorYearLabels": 3,
+        "expectedReferenceKey": "author+year+suffix"
+      }
+    },
+    {
+      "id": "nonbinary-ldpc-1006.1024",
+      "source": "https://arxiv.org/pdf/1006.1024",
+      "sha256": "560c10f97995b0491d0d32a8c8ecbd83a1f67e9765fecfd1570f7e266a4c6789",
+      "pages": 5,
+      "linkMode": "no-link-annotations",
+      "sections": [
+        { "title": "I. INTRODUCTION", "pageIndex": 0 },
+        { "title": "II. SYSTEM MODEL", "pageIndex": 0 }
+      ],
+      "entities": [
+        { "kind": "Figure", "number": "1", "pageIndex": 1, "bbox": [0.13, 0.07, 0.48, 0.20], "caption": "A nonbinary LDPC-coded modulation system" }
+      ],
+      "citations": [
+        { "pageIndex": 0, "text": "[1]", "referenceLabel": "1", "class": "numeric", "linkExpected": false }
+      ]
+    }
+  ]
+}
