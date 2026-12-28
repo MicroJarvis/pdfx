@@ -14,7 +14,8 @@ const papers = [
   { docId: otherId, title: "Beta", fileName: "second.pdf", pageCount: 4, pageIndex: 2, pathExists: true },
 ];
 let epoch = 6, pick = docId;
-let mixed;
+let mixed, cropCount = 0;
+const diagnostic = ["?scan", "?corrupt"].includes(location.search);
 let discovery = "ready", releaseCatalogue;
 const discoveryCalls = [];
 const opened = [], closed = [], turns = [], stopped = [], progress = [];
@@ -95,19 +96,26 @@ window.__TAURI_INTERNALS__ = {
       }
       case "magpie_cancel_stream": stopped.push(args.streamId); return true;
       case "render_page": return new Promise(() => {});
-      case "index_viewport": return { ready: true, pages: 1, error: null };
+      case "index_viewport": if (diagnostic) {
+        const scan = location.search === "?scan";
+        return { ready:true, pages:3, scannedPages:scan ? 3 : 0, error:null, diagnostics:{
+          0:{ kind:scan ? "scan" : "corrupted", hint:scan ? "扫描页" : "corrupted · 文字层损坏", corrupted:scan ? 0 : 2, hidden:0,imagePercent:scan ? 100 : 0 }
+        }};
+      }
+      return { ready: true, pages: 1, error: null };
       case "magpie_probe": discoveryCalls.push(cmd); return { hello: { version: "mock" } };
       case "magpie_models":
         discoveryCalls.push(cmd);
         if (discovery === "hold") await new Promise(resolve => { releaseCatalogue = resolve; });
         if (discovery === "offline") throw "OFFLINE";
         if (discovery === "empty") return { data: [] };
-        return { data: [{ id: "Mock", native_endpoints: ["/v1/responses"] }] };
+        return { data: [{ id: "Mock", ...(diagnostic ? {modalities:{input:["image","text"]}} : {}), native_endpoints: ["/v1/responses"] }] };
       case "magpie_load_settings": return { primary: {}, translation: {} };
       case "list_backlinks": return opened.at(-1).docId === docId ? ["reply"] : [];
       case "select_text": return packet(key, { groupId: "group", evidence: [{ ordinal: 0, anchorId: "text_sample",
         pageIndex: 0, geometryVersion, bbox: [.2, .13, .34, .16], text: "The proof follows.", quads: [] }] });
       case "crop_region":
+        cropCount++;
         await pendingCrop;
         return packet(key, { pageIndex: 0, geometryVersion, binaryId: "crop_sample", mime: "image/png",
           width: 1, height: 1, byteLength: png.length, pixelRect: [0, 0, 1, 1], bbox: input.bbox }, png);
@@ -290,7 +298,7 @@ async function tabs() {
   await click("确认翻译");
   const first = opened[0], turn = turns[0];
   check(turn.input.sessionId === "session-" + docId && turn.input.docHandle === first.docHandle &&
-    turn.input.epoch === first.epoch, "wrong session grant");
+    turn.input.epoch === first.epoch && turn.input.autoTools === false, "wrong session grant");
   pick = otherId;
   await click(".open");
   await measure();
@@ -305,8 +313,10 @@ async function tabs() {
   if (innerWidth > 900) check(rect(".agent-dock").width === 406, "lost width after switch");
   await type("textarea", "Draft B");
   await click("配置");
+  check(!find(".agent-toggle input").checked, "Beta inherited a tool grant");
   await click(".agent-toggle input");
   await click("返回对话");
+  check(find(".agent-header").textContent.includes("仅当前文档"), "explicit Beta grant not active");
   await click("Alpha");
   await measure();
   check(current() === "Alpha" && find("nav span").textContent === "2 / 3" &&
@@ -315,14 +325,14 @@ async function tabs() {
   check(find("#agent-message-reply") && find(".agent-messages").textContent.includes("Only Alpha") &&
     !find(".agent-messages").textContent.includes("late event") && !find("textarea").value &&
     !loadAgentMessages(otherId).length && !find(".context-pill"), "Agent transcript or evidence isolation");
-  check(find(".agent-header").textContent.includes("仅当前文档"), "other tab changed Alpha tool permission");
+  check(find(".agent-header").textContent.includes("工具读取关闭"), "other tab changed Alpha tool permission");
   check(opened.at(-1).epoch > first.epoch && opened.at(-1).docHandle !== first.docHandle, "grant reused");
   await click("Alpha");
   check(opened.length === 3, "active tab reopened");
   await click(".open");
   check(tabCount() === 3 && current() === "Renamed" && find("textarea").value === "Draft B" &&
     button("适应页宽").ariaPressed === "true", "picker duplicate or lost draft");
-  check(find(".agent-header").textContent.includes("工具读取关闭"), "tool permission reset on restore");
+  check(find(".agent-header").textContent.includes("工具读取关闭"), "old grant survived a new native handle");
   pick = null;
   await click(".open");
   check(current() === "Renamed" && find("textarea").value === "Draft B", "picker cancellation");
@@ -356,6 +366,9 @@ async function pointerFixture() {
   }
   window.fixture = {
     closeEvents, ...full?.controls,
+    async crop() { await pointer(true, 35); },
+    async discoverVision() { await click("配置"); await click("返回对话"); },
+    crops: () => cropCount,
     async loadMixed(data, rgba) {
       mixed = mixedPage(data, rgba, route, packet);
       await click(".open");
@@ -530,4 +543,4 @@ async function run() {
   await tabs();
   document.body.dataset.result = "pass";
 }
-(full || ["?pointer","?sidebar"].includes(location.search) ? pointerFixture() : run()).catch(error => { document.body.dataset.result = String(error); });
+(full || diagnostic || ["?pointer","?sidebar"].includes(location.search) ? pointerFixture() : run()).catch(error => { document.body.dataset.result = String(error); });

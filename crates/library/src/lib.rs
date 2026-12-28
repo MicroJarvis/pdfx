@@ -483,7 +483,7 @@ fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PaperRecord> {
 
 fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch("PRAGMA synchronous=NORMAL;")?;
-    if connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? >= 2 {
+    if connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? >= 5 {
         return Ok(());
     }
     connection.execute_batch("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;
@@ -547,7 +547,9 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS watched_files(
         path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, doc_id TEXT
-    ); PRAGMA user_version=2; COMMIT;",
+    );
+    UPDATE papers SET body_text=NULL,body_excerpt=NULL WHERE body_text IS NOT NULL OR body_excerpt IS NOT NULL;
+    PRAGMA user_version=5; COMMIT;",
     )
 }
 
@@ -865,6 +867,7 @@ mod tests {
             });
         }
         PageText {
+            diagnostic: Default::default(),
             page_index: 0,
             glyphs,
             lines: ranges,
@@ -879,6 +882,94 @@ mod tests {
             std::process::id(),
             now_millis()
         ))
+    }
+
+    #[test]
+    fn numeric_heading_after_review_label() {
+        let title = "2025 Research on Model Accuracy";
+        assert_eq!(review_title(title, None), title);
+        for gap in [3.773, 17.035] {
+            assert_eq!(review_title(title, Some((gap, 8., "026"))), title);
+            // A number in the heading type or outside the sequence belongs to the title.
+            for (em, suffix) in [(15., "026"), (8., "125")] {
+                let actual = review_title(title, Some((gap, em, suffix)));
+                assert_eq!(actual.strip_prefix(title).unwrap().trim(), suffix);
+            }
+        }
+        // Optional cross-crate check against the actual cold and warm PDFium pages.
+        if let Some(dir) = std::env::var_os("PDFX_GUTTER_DIR") {
+            for name in ["tight0", "tight1", "wide0", "wide1"] {
+                let data = fs::read(PathBuf::from(&dir).join(format!("{name}.bin"))).unwrap();
+                let page: PageText = pdfx_paper::decode(&data).unwrap();
+                let actual = extract_title(&page, None, "fallback");
+                println!("{name} title={actual:?}");
+                assert_eq!(actual, title);
+            }
+        }
+    }
+
+    fn review_title(title: &str, gutter: Option<(f64, f64, &str)>) -> String {
+        let mut glyphs = Vec::new();
+        for i in 1..=25 {
+            let y = 32. + f64::from(i) * 14.;
+            let mut draw = |x: f64, em: f64, text: &str| {
+                let step = match gutter {
+                    Some((gap, ..)) if text == title => {
+                        (293. - gap - x - 0.5 * em) / (text.len() - 1) as f64
+                    }
+                    _ => em * 0.55,
+                };
+                for (j, ch) in text.chars().enumerate() {
+                    let left = x + j as f64 * step;
+                    glyphs.push(Glyph {
+                        raw: glyphs.len() as u32,
+                        ch,
+                        turn: 0,
+                        baseline: y,
+                        em,
+                        bbox: [
+                            left / 612.,
+                            (y - em) / 792.,
+                            (left + 0.5 * em) / 612.,
+                            y / 792.,
+                        ],
+                    });
+                }
+            };
+            draw(50., 8., &format!("{i:03}"));
+            if i == 1 {
+                draw(78., 15., title);
+            } else {
+                draw(78., 11., "42 subjects completed the study.");
+            }
+            if let Some((_, em, suffix)) = gutter {
+                if i == 1 {
+                    draw(293., em, suffix);
+                } else {
+                    draw(293., 8., &format!("{:03}", i + 25));
+                }
+                // Leave room for the wider, title-sized suffix in the negative control.
+                let body = if i == 1 && em == 15. { 345. } else { 322. };
+                draw(body, 11., "We measured model performance.");
+            }
+        }
+        let page = pdfx_paper::Layout::new(0, glyphs, [612., 792.])
+            .finish(&pdfx_paper::Context::default());
+        extract_title(&page, None, "fallback")
+    }
+
+    #[test]
+    fn review_numbers_cannot_become_title_or_search_text() {
+        let mut page = page(&[
+            ("001", 28., 0.04),
+            ("A readable title for testing", 18., 0.10),
+            ("Body text.", 10., 0.60),
+        ]);
+        page.lines[0].role = Role::MarginArtifact;
+        assert_eq!(
+            extract_title(&page, None, "fallback"),
+            "A readable title for testing"
+        );
     }
 
     #[test]

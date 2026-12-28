@@ -55,7 +55,7 @@ fn rotated_pdf(content: &str, geometry: &str) -> Vec<u8> {
     pdf.into_bytes()
 }
 
-async fn render_page(h: &Supervisor, doc: &Document, i: u32) -> ([u32; 2], Vec<u8>) {
+pub(super) async fn render_page(h: &Supervisor, doc: &Document, i: u32) -> ([u32; 2], Vec<u8>) {
     let args = Render {
         page_index: i,
         view_rev: 1,
@@ -65,7 +65,7 @@ async fn render_page(h: &Supervisor, doc: &Document, i: u32) -> ([u32; 2], Vec<u
     };
     let Output::Rendered(bitmap, rgba) = h
         .execute(
-            key(1, i + 1),
+            key(h.epoch(), i + 1),
             Action::Render {
                 doc_handle: doc.doc_handle.clone(),
                 args,
@@ -98,6 +98,7 @@ async fn mixed_page_graphics() {
     } else {
         fs::write(&path, &bytes).unwrap();
     }
+    let _preserved = super::hard_pdf::Sample::capture(path.clone());
     let before = sha256(&bytes);
     let doc = open(&h, 1, path.clone()).await.unwrap();
     let mut violations = vec![];
@@ -193,21 +194,39 @@ async fn mixed_page_graphics() {
                 .any(|prefix| b.source.starts_with(prefix))
         }));
     }
-    // Older paper-4 entries may have incomplete table bounds.
+    // Earlier generations may have incomplete table bounds or leaked review labels.
     let db = rusqlite::Connection::open(dir.join("cache.sqlite")).unwrap();
-    for (epoch, old) in [(3, "/"), (4, "/mask-1/"), (5, "/mask-2/"), (6, "/mask-3/")] {
-        for table in ["text_page", "academic_index"] {
-            db.execute(
-                &format!("UPDATE {table} SET cache_key=replace(cache_key,'/mask-4/',?1)"),
-                [old],
-            )
-            .unwrap();
+    for (epoch, old) in [
+        (3, "/paper-4/mask-4/"),
+        (4, "/paper-4/mask-1/"),
+        (5, "/paper-4/mask-2/"),
+        (6, "/paper-4/mask-3/"),
+        (7, "/paper-5/mask-5/"),
+        (8, "/paper-6/mask-6/"),
+    ] {
+        for table in ["text_page", "academic_index", "index_summary"] {
+            let current = "/paper-6/mask-7/";
+            let moved = db
+                .execute(
+                    &format!("UPDATE {table} SET cache_key=replace(cache_key,?1,?2) WHERE instr(cache_key,?1)>0"),
+                    [current, old],
+                )
+                .unwrap();
+            assert_eq!(moved, if table == "text_page" { 4 } else { 1 });
         }
         let reopened = open(&h, epoch, path.clone()).await.unwrap();
-        assert!(!wait(&h, &reopened, 1, 0, true).await.cached);
+        let status = wait(&h, &reopened, 1, 0, true).await;
+        assert!(!status.cached && status.batches > 0);
+        println!("rebuilt from {old} pages={}", status.pages);
     }
-    let rebuilt = open(&h, 7, path.clone()).await.unwrap();
-    assert!(wait(&h, &rebuilt, 1, 0, true).await.cached);
+    let rebuilt = open(&h, 9, path.clone()).await.unwrap();
+    let hit = wait(&h, &rebuilt, 1, 0, true).await;
+    assert!(hit.cached && hit.batches == 0);
+    println!(
+        "warm {} pages={}",
+        pdfx_paper::TEXT_CACHE_VERSION,
+        hit.pages
+    );
     let after = sha256(&fs::read(path).unwrap());
     println!("mixed.pdf before={before} after={after}");
     assert_eq!(before, after);
@@ -403,6 +422,7 @@ async fn check_ruled_page(name: &str, content: &str, labels: &[[&str; 2]], prose
     } else {
         fs::write(&path, &bytes).unwrap();
     }
+    let _preserved = super::hard_pdf::Sample::capture(path.clone());
     let doc = open(&h, 1, path.clone()).await.unwrap();
     let mut violations = vec![];
     for i in 0..4 {

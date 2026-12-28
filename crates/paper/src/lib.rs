@@ -6,12 +6,14 @@ use std::collections::HashMap;
 mod blocks;
 pub use blocks::Paragraph;
 mod excerpt;
+mod quality;
+pub use quality::{Diagnostic, OcrProvider, PageKind, suspicious};
 mod layout;
 pub use layout::Layout;
 
-/// Match the worker writer and library search reader exactly. Older paper-4
-/// rows may omit sparse booktabs tables from protected bounds.
-pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-4/mask-4";
+/// Keep the worker writer and library search reader in sync. Earlier rows
+/// can include the first gutter label in a large heading.
+pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-6/mask-7";
 
 pub const MAX_CHARS: usize = 64_000;
 pub const MAX_BYTES: usize = 16 << 20;
@@ -84,6 +86,7 @@ pub struct Line {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PageText {
+    pub diagnostic: Diagnostic,
     pub page_index: u32,
     pub glyphs: Vec<Glyph>,
     pub lines: Vec<Line>,
@@ -96,13 +99,15 @@ impl PageText {
     pub fn validate(&self, page: u32) -> Result<(), ErrorCode> {
         let mut end = 0;
         let mut seen = vec![false; MAX_CHARS];
-        if self.page_index != page
+        if !self.diagnostic.valid()
+            || self.page_index != page
             || self.glyphs.len() > MAX_CHARS
             || self.source.len() != self.text.chars().count()
-            || !self
-                .glyphs
-                .iter()
-                .all(|g| g.valid() && !std::mem::replace(&mut seen[g.raw as usize], true))
+            || !self.glyphs.iter().all(|g| {
+                g.valid()
+                    && !suspicious(g.ch)
+                    && !std::mem::replace(&mut seen[g.raw as usize], true)
+            })
         {
             return Err(ErrorCode::ProtocolError);
         }
@@ -301,6 +306,22 @@ mod tests {
             }
         }
         Layout::new(0, glyphs, [600., 800.])
+    }
+
+    #[test]
+    fn private_use_and_replacement_runs_do_not_swallow_clear_neighbors() {
+        let page = layout(&[
+            ("Good text\u{e010}More text", 60, 100),
+            ("X\u{e212}\u{e023}\u{fffd}", 60, 150),
+            ("中文 α + ∑", 60, 190),
+        ])
+        .diagnose(Diagnostic::default(), false)
+        .with_graphics(&[])
+        .finish(&Context::default());
+        assert_eq!(page.diagnostic.kind, PageKind::Corrupted);
+        assert_eq!(page.diagnostic.corrupted.len(), 2);
+        assert_eq!(page.text, "Good text\nMore text\n中文 α + ∑");
+        page.validate(0).unwrap();
     }
 
     #[test]
@@ -687,6 +708,43 @@ mod tests {
         );
         rows.push(("We compare the models on another dataset.", 50, 470));
         assert_eq!(layout(&rows).with_graphics(&rules).graphics, rules);
+    }
+
+    #[test]
+    fn isolated_header_or_footer_rule_leaves_short_aligned_prose_alone() {
+        let rows = [
+            ("We ran trials.", 65, 100),
+            ("Both groups improved.", 320, 100),
+            ("We measured accuracy.", 65, 400),
+            ("Scores rose.", 320, 400),
+            ("This was consistent.", 65, 710),
+            ("Results held.", 320, 710),
+        ];
+        for y in [0.06, 0.94] {
+            let rules = [[0.05, y, 0.95, y + 0.002]];
+            let page = layout(&rows)
+                .with_graphics(&rules)
+                .finish(&Context::default());
+            assert_eq!(page.translation_blocks([600., 800.]).len(), rows.len());
+        }
+    }
+
+    #[test]
+    fn continued_without_rules_stops_before_prose() {
+        let p = layout(&[
+            ("Table 8 (continued)", 60, 35),
+            ("Training set", 60, 61),
+            ("Task group", 320, 61),
+            ("Evaluation set", 60, 91),
+            ("Word prediction", 320, 91),
+            ("Both groups improved.", 60, 130),
+        ])
+        .with_graphics(&[])
+        .finish(&Context::default());
+        let blocks = p.translation_blocks([600., 800.]);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].source, "Both groups improved.");
+        assert!(p.text.contains("Word prediction"));
     }
 
     #[test]

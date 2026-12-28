@@ -7,7 +7,13 @@ use std::time::Duration;
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("pdfx-annotations-{}", stamp()));
+        // Concurrent tests can observe the same system clock tick.
+        let root = std::env::temp_dir().join(format!(
+            "pdfx-annotations-{}-{:?}-{}",
+            std::process::id(),
+            std::thread::current().id(),
+            stamp()
+        ));
         fs::create_dir(&root).unwrap();
         Self(root)
     }

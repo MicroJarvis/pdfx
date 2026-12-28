@@ -362,6 +362,28 @@ it.runIf(chrome)("lays out real browser page overlays, synchronizes panes and ca
     console.log("73 pages", JSON.stringify({plans:end.plans,peak:end.peak,cancelled:end.cancelled.length}));
   }, "?pages")), 60000);
 
+for (const [query, label] of [["?scan","扫描文档"],["?corrupt","文字层损坏"]]) {
+  it.runIf(chrome)("requires an explicit crop and separate image consent " + label, () =>
+    withFixture((dir,page) => withPointerPage(dir,page, async ({ evaluate,pointer }) => {
+      expect(await evaluate("document.querySelector('footer button').textContent")).toContain(label);
+      expect(await evaluate("document.querySelector('.agent-sidebar').textContent")).toContain(label);
+      await pointer("footer button");
+      expect(await evaluate("fixture.crops()")).toBe(0);
+      expect((await evaluate("fixture.agent()")).turns).toHaveLength(0);
+      await evaluate("fixture.crop()");
+      expect(await evaluate("fixture.crops()")).toBe(1);
+      expect(await evaluate("document.querySelector('.agent-pills').textContent")).toContain("仅本地预览");
+      await evaluate("fixture.discoverVision()");
+      expect(await evaluate("document.querySelector('.agent-pills input').checked")).toBe(false);
+      if (query === "?corrupt") await pointer(".agent-pills input");
+      await evaluate('fixture.typeQuestion("What is visible?")');
+      await pointer(".agent-compose [type=submit]");
+      const {turns}=await evaluate("fixture.agent()");
+      expect(turns).toHaveLength(1);
+      expect(turns[0].contextPills.filter(p => p.imagePng)).toHaveLength(query === "?scan" ? 0 : 1);
+      expect(turns[0].confirmedImages).toEqual(query === "?scan" ? [] : ["crop_sample"]);
+    },query)),30000);
+}
 it.runIf(chrome)("sends the first question exactly once by clicking with both slots unset", () =>
   withFixture((dir, page) => withPointerPage(dir, page, async ({ evaluate, pointer }) => {
     const prompt = "What does the current paper measure?";
@@ -465,6 +487,10 @@ it.runIf(chrome)("leaves a run spanning two background colors uncovered even wit
 const nativeBrowser = it.runIf(chrome && process.platform === "darwin" && process.arch === "arm64");
 nativeBrowser("preserves real PDFium chart pixels in both translation modes at all four rotations",
   () => checkPages("mixed", "mixed_page_graphics", "PDFX_MIXED_DIR"), 240000);
+nativeBrowser("preserves every PDFium review number next to large headings on cold and warm opens",
+  () => checkPages("gutter", "hard::gutter_heading", "PDFX_GUTTER_DIR"), 45000);
+nativeBrowser("protects both halves of a PDFium continued table through all rotations",
+  () => checkPages("continued", "hard::continued_tables", "PDFX_CONTINUED_DIR"), 75000);
 nativeBrowser("protects a PDFium booktabs table and translates both outside columns",
   () => checkPages("booktabs", "mixed::booktabs_graphics", "PDFX_BOOKTABS_DIR"), 30000);
 nativeBrowser("protects a tall PDFium booktabs table and translates both outside columns",
@@ -503,14 +529,20 @@ function checkPages(fixture, test, variable) {
     const root = exported ?? dir;
     if (!exported) await promisify(execFile)("cargo", ["test","--offline","--locked","-p","pdfx-pdf-worker","--test","index",
       test,"--","--nocapture"], { env:{...process.env,[variable]:join(root,fixture)} });
-    const samples = ruledPages[fixture] ? { [fixture]:ruledPages[fixture] } : exported ? regions : { mixed:regions.mixed };
+    const gutter = fixture === "gutter";
+    const review = { review:true, text:[[120,45,470,74],[120,265,470,283],[520,265,880,283]] };
+    const samples = gutter ? { tight0:review, tight1:review, wide0:review, wide1:review }
+      : fixture === "continued" ? { opening: ruledPages.opening, longOpening: ruledPages.longOpening, continued: ruledPages.continued }
+      : ruledPages[fixture] ? { [fixture]:ruledPages[fixture] }
+      : exported ? regions : { mixed:regions.mixed };
     for (const [sample, areas] of Object.entries(samples)) {
-      const source=join(root,sample);
+      const source=join(root, gutter || fixture === "continued" ? fixture : sample);
       await withPointerPage(dir,page,async ({evaluate,resize,pointer,screenshot}) => {
         const pause=()=>evaluate("new Promise(resolve => setTimeout(resolve, 160))");
-        for (let turn=0;turn<4;turn++) {
-          const metadata = JSON.parse(await readFile(join(source,turn+".json"),"utf8"));
-          const rgba = (await readFile(join(source,turn+".rgba"))).toString("base64");
+        for (let turn=0;turn<(gutter ? 1 : 4);turn++) {
+          const file = gutter ? sample : fixture === "continued" ? sample+"-"+turn : turn;
+          const metadata = JSON.parse(await readFile(join(source,file+".json"),"utf8"));
+          const rgba = (await readFile(join(source,file+".rgba"))).toString("base64");
           const letterSize=sample!=="mixed";
           await resize(letterSize ? (turn%2 ? 1261 : 1073) : (turn%2 ? 1139 : 989), letterSize ? 1320 : 1000);
           await evaluate('fixture.loadMixed('+JSON.stringify({...metadata,regions:areas})+',"'+rgba+'")');
@@ -559,6 +591,11 @@ function checkPages(fixture, test, variable) {
             console.log(name, JSON.stringify(metrics));
             if (exported) await writeFile(join(root,name+".json"), JSON.stringify(metrics));
             expect.soft(metrics,name).toMatchObject({visible:true,angle:turn*90,chartInk:0,chartMasks:0,changed:0,clipped:0,unstable:0,ruleDamage:0,residual:0,orphan:0});
+            if (gutter) {
+              expect.soft(metrics.review,name).toMatchObject({covered:50,changed:0,changed026:0});
+              expect.soft(metrics.review.ink026,name).toBeGreaterThan(0);
+              expect.soft(metrics.textInk.every(n => n>0),name).toBe(true);
+            }
             if (areas.rules) expect.soft(metrics.ruleInk,name).toBeGreaterThan(60);
             expect.soft(metrics.rendered,name).toBe(metrics.candidates);
             expect.soft(metrics.lines,name).toBe(metrics.expected);

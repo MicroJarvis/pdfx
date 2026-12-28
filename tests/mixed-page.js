@@ -10,7 +10,7 @@ export function mixedPage({ page, blocks, raster, regions }, rgba, route, packet
     cached: raster ? "研究表明该方法提高了模型精度。".repeat(Math.ceil(source.length / 42)).slice(0,Math.max(2,Math.floor(source.length / 3))) : translations[["Measuring", "We compare", "Figure"].findIndex(prefix => source.startsWith(prefix))] ?? "误盖图表" }));
   return {
     // Present each native orientation as an isolated one-page paper.
-    doc: { docId: "sha256:" + String(page.pageIndex+1).repeat(64), pageCount: 1,
+    doc: { docId: "sha256:" + (page.pageIndex+1).toString(16).padStart(64,"0"), pageCount: 1,
       lastPageIndex: 0, pages: [{ ...page, pageIndex: 0 }] },
     plan: { pageIndex: 0, geometryVersion: page.geometryVersion, route, blocks: translated },
     raster(key, { viewRev, tileOrigin, zoom, dpr }) {
@@ -69,6 +69,29 @@ export function mixedPage({ page, blocks, raster, regions }, rgba, route, packet
         g.drawImage(paper,Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height));
         return new Uint32Array(g.getImageData(0,0,innerWidth,innerHeight).data.buffer);
       };
+      // Independently labelled in PDF points, including an antialiasing margin.
+      // Compare the original Chrome frame directly with both mask and paint.
+      let review;
+      if (regions.review) {
+        const counts = [], damage = [];
+        for (let i=0;i<50;i++) {
+          const left = i < 25 ? 50 : 293, baseline = 52 + (i%25)*14;
+          const [l,t,u,b] = project([(left-2)*1000/612,(baseline-9)*1000/792,
+            (left+15)*1000/612,(baseline+3)*1000/792]);
+          let ink = 0, changed = 0;
+          for (let y=Math.ceil(t);y<b;y++) for (let x=Math.ceil(l);x<u;x++) {
+            const idx = y*innerWidth+x;
+            if (a[idx]===0xffffffff) continue;
+            ink++;
+            if (a[idx]!==c[idx] || a[idx]!==m[idx]) changed++;
+          }
+          counts.push(ink);
+          damage.push(changed);
+        }
+        const sum = values => values.reduce((a,b)=>a+b,0);
+        review = { covered:counts.filter(n => n>0).length, ink:sum(counts),
+          ink026:counts[25], changed:sum(damage), changed026:damage[25] };
+      }
       const rules=reference(regions.rules);
       const email=reference(page.pdfRotate===270 ? regions.email270 ?? regions.email : regions.email);
       let ruleInk=0,ruleDamage=0,unrelated=0,clipped=0,unstable=0;
@@ -111,7 +134,7 @@ export function mixedPage({ page, blocks, raster, regions }, rgba, route, packet
       }
       const rendered = [...section.querySelectorAll(".page-paragraph")].filter(p =>
         [...p.querySelectorAll(".page-ink span")].some(span => span.textContent.trim())).length;
-      return { rendered, textInk, candidates:blocks.length, angle:page.pdfRotate, zoom:Number(section.closest(".viewport").dataset.zoom), chartInk:masks.filter(inside).length,
+      return { rendered, textInk, review, candidates:blocks.length, angle:page.pdfRotate, zoom:Number(section.closest(".viewport").dataset.zoom), chartInk:masks.filter(inside).length,
         chartMasks:[...section.querySelectorAll(".page-mask")].filter(inside).length,unstable,
         ruleInk,ruleDamage,unrelated,clipped,rect:[r.left,r.top,r.width,r.height], area,changed,exterior,erased,newInk,source,residual,translatedInk,
         markers:markers.length,orphan:orphan.size,examples,lines:masks.length,expected:blocks.flatMap(b=>b.lines).length,

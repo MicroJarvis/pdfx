@@ -88,6 +88,7 @@ it("keeps the two Magpie slots independent and preserves unknown vision", () => 
   const settings = { primary: { modelId: "primary", protocol: "open-ai-responses" as const }, translation: { modelId: "quick", protocol: null } };
   validateSlotSelection(settings, catalogue);
   expect(visualCapability(catalogue.data[0]!)).toBe("supported");
+  expect(visualCapability({ id: "output-only", modalities: { input: ["text"], output: ["image"] } })).toBe("unsupported");
   expect(visualCapability(catalogue.data[1]!)).toBe("unknown");
   expect(visualCapability({ id: "null-modalities", modalities: null })).toBe("unknown");
   expect(() => validateSlotSelection({ ...settings, translation: { modelId: "missing", protocol: null } }, catalogue)).toThrow(TypeError);

@@ -137,8 +137,10 @@ export async function streamMagpie(input: MagpieStreamInput): Promise<MagpieStre
 
 export function visualCapability(model: MagpieModel): Capability {
   if (model.modalities === undefined || model.modalities === null) return "unknown";
-  const serialized = JSON.stringify(model.modalities).toLowerCase();
-  return serialized.includes("image") ? "supported" : "unsupported";
+  const metadata = model.modalities;
+  const input = typeof metadata === "object" && "input" in metadata ? metadata.input : metadata;
+  return (Array.isArray(input) ? input : [input]).some(v => typeof v === "string" && v.toLowerCase() === "image")
+    ? "supported" : "unsupported";
 }
 
 export function validateSlotSelection(settings: MagpieSettings, catalogue: MagpieCatalogue): void {

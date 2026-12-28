@@ -2,6 +2,7 @@ use super::{Context, Edge, Glyph, Line, PageText, Role};
 use std::cmp::Ordering;
 
 pub struct Layout {
+    pub diagnostic: super::Diagnostic,
     pub(super) page_index: u32,
     pub(super) lines: Vec<Segment>,
     em: f64,
@@ -252,7 +253,14 @@ struct Label {
     digits: usize,
 }
 
-fn label(line: usize, s: &Segment, size: [f64; 2], em: f64, right: bool) -> Option<Label> {
+fn label(
+    line: usize,
+    s: &Segment,
+    size: [f64; 2],
+    em: f64,
+    right: bool,
+    review: bool,
+) -> Option<Label> {
     let glyphs = &s.glyphs;
     let at = |i: usize| &glyphs[if right { glyphs.len() - 1 - i } else { i }];
     let edge = |g: &Glyph| {
@@ -260,7 +268,7 @@ fn label(line: usize, s: &Segment, size: [f64; 2], em: f64, right: bool) -> Opti
         if right { [w - r, w - l, w] } else { [l, r, w] }
     };
     let [x, mut end, w] = edge(at(0));
-    if x >= 0.06 * w || !at(0).ch.is_ascii_digit() {
+    if (!review && x >= 0.06 * w) || !at(0).ch.is_ascii_digit() {
         return None;
     }
     let mut digits = 1;
@@ -270,7 +278,7 @@ fn label(line: usize, s: &Segment, size: [f64; 2], em: f64, right: bool) -> Opti
         let gap = start - end;
         // Within a normal segment require a real gap and smaller type.
         // Keep ordinary numeric prefixes (including numbered lists) intact.
-        if gap >= 0.75 * em && at(0).em < g.em {
+        if (gap >= 0.75 * em && at(0).em < g.em) || (review && digits == 3 && gap >= 0.5 * em) {
             break;
         }
         if !g.ch.is_ascii_digit() || digits == 5 {
@@ -279,7 +287,12 @@ fn label(line: usize, s: &Segment, size: [f64; 2], em: f64, right: bool) -> Opti
         end = stop;
         digits += 1;
     }
-    if (x + end) / 2. >= 0.06 * w {
+    let center = (x + end) / (2. * w);
+    if review {
+        if digits != 3 || !(center < 0.16 || (0.38..=0.62).contains(&center)) {
+            return None;
+        }
+    } else if center >= 0.06 {
         return None;
     }
     let start = if right { glyphs.len() - digits } else { 0 };
@@ -294,13 +307,64 @@ fn label(line: usize, s: &Segment, size: [f64; 2], em: f64, right: bool) -> Opti
     })
 }
 
+// A large heading can absorb the first gutter number into its trailing
+// edge. Extend only an already confirmed track by one matching baseline.
+fn gutter_predecessor(
+    lines: &[Segment],
+    first: Label,
+    pitch: f64,
+    size: [f64; 2],
+    em: f64,
+) -> Option<usize> {
+    let base = &lines[first.line];
+    let model = &base.glyphs[0];
+    let width = frame(model, size)[2];
+    if !(0.38..=0.62).contains(&(first.x / width)) {
+        return None;
+    }
+    let row = base.row.checked_sub(1)?;
+    let start = lines[..first.line].partition_point(|s| s.row < row);
+    (start..first.line)
+        .take_while(|&i| lines[i].row == row)
+        .find(|&i| {
+            let s = &lines[i];
+            let body = &lines[i + 1];
+            if body.row != row
+                || (base.y - s.y - pitch).abs() >= pitch * 0.2
+                || s.glyphs.len() <= first.digits
+            {
+                return false;
+            }
+            let (heading, digits) = s.glyphs.split_at(s.glyphs.len() - first.digits);
+            let prev = heading.last().unwrap();
+            let x = frame(&digits[0], size)[0];
+            let gap = body.left - s.right;
+            prev.em > em
+                && prev.em > model.em
+                && frame(prev, size)[1] < x
+                && body.glyphs[0].em > model.em
+                && (0.5 * em..=5. * em).contains(&gap)
+                && (x - first.x).abs() < 0.25 * em
+                && digits.iter().all(|g| {
+                    g.turn == model.turn
+                        && (g.em - model.em).abs() < 0.1 * model.em
+                        && g.ch.is_ascii_digit()
+                })
+                && digits
+                    .iter()
+                    .fold(0, |v, g| v * 10 + (g.ch as u32 - '0' as u32))
+                    + 1
+                    == first.value
+        })
+}
+
 fn mark_numbers(lines: &mut Vec<Segment>, size: [f64; 2], em: f64, right: bool) {
     let mut cuts = vec![0; lines.len()];
     let candidates: Vec<_> = lines
         .iter()
         .enumerate()
         .filter(|(_, s)| !s.artifact)
-        .filter_map(|(i, s)| label(i, s, size, em, right))
+        .filter_map(|(i, s)| label(i, s, size, em, right, false))
         .collect();
     // Two aligned numbers alone can be paragraph subjects. Require a
     // regular run, counting unnumbered baselines as well as numbered ones.
@@ -335,7 +399,67 @@ fn mark_numbers(lines: &mut Vec<Segment>, size: [f64; 2], em: f64, right: bool) 
             }
         }
     }
-    for (line, digits) in cuts.into_iter().enumerate() {
+    let mut tails = std::collections::BTreeMap::new();
+    if !right {
+        // Separate aligned tracks before looking for consecutive numbers.
+        // Two-column review copies often restart numbering at the gutter.
+        let mut tracks = std::collections::BTreeMap::<(u8, i32), Vec<Label>>::new();
+        for (i, line) in lines.iter().enumerate() {
+            let Some(candidate) = label(i, line, size, em, false, true) else {
+                continue;
+            };
+            let first = &line.glyphs[0];
+            let next = if candidate.digits == line.glyphs.len() {
+                lines
+                    .get(i + 1)
+                    .filter(|s| s.row == line.row)
+                    .map(|s| &s.glyphs[0])
+            } else {
+                line.glyphs.get(candidate.digits)
+            };
+            let Some(body) = next else { continue };
+            // Numbers, punctuation and letters can all start the real text.
+            // Require a smaller detached label, not a same-size list prefix.
+            let gap = frame(body, size)[0] - frame(&line.glyphs[2], size)[1];
+            if first.em >= body.em || !(0.5 * em..=5. * em).contains(&gap) {
+                continue;
+            }
+            tracks
+                .entry((first.turn, (candidate.x / em).round() as i32))
+                .or_default()
+                .push(candidate);
+        }
+        for track in tracks.values() {
+            for run in track.windows(6) {
+                let pitch = lines[run[1].line].y - lines[run[0].line].y;
+                if (0.7 * em..=2.5 * em).contains(&pitch)
+                    && run.windows(2).all(|pair| {
+                        let (a, b) = (pair[0], pair[1]);
+                        b.value == a.value + 1
+                            && (lines[b.line].y - lines[a.line].y - pitch).abs() < pitch * 0.2
+                    })
+                {
+                    if cuts[run[0].line] == 0
+                        && let Some(i) = gutter_predecessor(lines, run[0], pitch, size, em)
+                    {
+                        tails.insert(i, run[0].digits);
+                    }
+                    for c in run {
+                        cuts[c.line] = c.digits;
+                    }
+                }
+            }
+        }
+    }
+    // Never let ambiguous cuts overlap or consume the entire heading.
+    tails.retain(|&i, n| cuts[i] + *n < lines[i].glyphs.len());
+    // Split the prefix first: a single heading can touch both tracks.
+    for (line, digits, right) in cuts
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| (i, n, right))
+        .chain(tails.into_iter().map(|(i, n)| (i, n, true)))
+    {
         if digits == 0 {
             continue;
         }
@@ -355,6 +479,13 @@ fn mark_numbers(lines: &mut Vec<Segment>, size: [f64; 2], em: f64, right: bool) 
             lines.push(artifact);
         }
     }
+}
+
+fn continued_caption(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.starts_with("table ")
+        && lower[6..].starts_with(|c: char| c.is_ascii_digit())
+        && lower.contains("continued")
 }
 
 impl Layout {
@@ -413,7 +544,21 @@ impl Layout {
                         end -= 1;
                     }
                     if start < end {
-                        lines.push(segment(&row[start..end], size, em, row_id));
+                        let run = &row[start..end];
+                        let bad = run.iter().filter(|g| super::suspicious(g.ch)).count();
+                        // If only isolated characters are bad, preserve readable
+                        // neighbours as separate runs. Never join across a hole.
+                        if bad > 0 && 100 * bad <= 15 * run.len() {
+                            for part in run
+                                .chunk_by(|a, b| super::suspicious(a.ch) == super::suspicious(b.ch))
+                            {
+                                if part.iter().any(|g| !g.ch.is_whitespace()) {
+                                    lines.push(segment(part, size, em, row_id));
+                                }
+                            }
+                        } else {
+                            lines.push(segment(run, size, em, row_id));
+                        }
                     }
                     start = i;
                 }
@@ -428,11 +573,51 @@ impl Layout {
         mark_numbers(&mut lines, size, em, false);
         mark_numbers(&mut lines, size, em, true);
         Self {
+            diagnostic: Default::default(),
             page_index,
             lines,
             em,
             graphics: vec![],
         }
+    }
+
+    /// Quarantine before computing edge evidence, words or reading order.
+    pub fn diagnose(mut self, mut diagnostic: super::Diagnostic, has_graphics: bool) -> Self {
+        use super::PageKind;
+        self.lines.retain(|line| {
+            if line.glyphs.iter().any(|g| super::suspicious(g.ch)) {
+                diagnostic.corrupted.push(line.bounds());
+                false
+            } else {
+                true
+            }
+        });
+        let useful = self
+            .lines
+            .iter()
+            .filter(|l| !l.artifact)
+            .flat_map(|l| l.text.chars())
+            .filter(|c| !c.is_whitespace())
+            .count();
+        diagnostic.kind = if diagnostic.kind == PageKind::Limited {
+            PageKind::Limited
+        } else if diagnostic.undecodable > 0 || !diagnostic.corrupted.is_empty() {
+            PageKind::Corrupted
+        } else if diagnostic.image_percent >= 85 && useful == 0 {
+            PageKind::Scan
+        } else if useful == 0 {
+            if has_graphics {
+                PageKind::Graphic
+            } else {
+                PageKind::Blank
+            }
+        } else if diagnostic.image_percent > 0 {
+            PageKind::Mixed
+        } else {
+            PageKind::Text
+        };
+        self.diagnostic = diagnostic;
+        self
     }
 
     // Empty space below the last row says nothing about column structure.
@@ -441,7 +626,12 @@ impl Layout {
         let cross = 1 - axis;
         let width = rule[axis + 2] - rule[axis];
         let mut previous = None;
-        let mut repeated = false;
+        // A long open side has no second rule to distinguish a table
+        // from two columns of prose. Require a continuous run of paired
+        // cells reaching the page break, in either visual direction.
+        let long_open = (start == 0. || end == 1.) && end - start >= 0.45;
+        let mut reaches_break = false;
+        let mut aligned_pairs = 0;
         for row in self.lines.chunk_by(|a, b| a.row == b.row) {
             let mut first = None;
             let mut last = None;
@@ -465,6 +655,16 @@ impl Layout {
                 {
                     return false;
                 }
+                if long_open {
+                    if line.text.ends_with(['.', '。', '?', '!']) {
+                        return false;
+                    }
+                    reaches_break |= if start == 0. {
+                        r[cross] < 0.16
+                    } else {
+                        r[cross + 2] > 0.84
+                    };
+                }
                 if first.is_none() {
                     first = Some(line);
                 } else {
@@ -477,18 +677,28 @@ impl Layout {
             };
             if let (Some(left), Some(right)) = (first, last) {
                 if let Some((a, b)) = previous {
-                    repeated |= overlaps(a, left) && overlaps(b, right);
+                    if overlaps(a, left) && overlaps(b, right) {
+                        aligned_pairs += 1;
+                    } else if long_open {
+                        return false;
+                    }
                 }
                 previous = Some((left, right));
+            } else if long_open && first.is_some() {
+                return false;
             }
         }
-        repeated
+        if long_open {
+            aligned_pairs >= 2 && reaches_break
+        } else {
+            aligned_pairs > 0
+        }
     }
 
     /// Compare each actual line (including inter-word spaces) to visual page
     /// objects. Retain the bounds as hard limits for antialiasing margins.
     pub fn with_graphics(mut self, graphics: &[[f64; 4]]) -> Self {
-        if graphics.is_empty() || self.lines.len() > 2048 {
+        if self.lines.len() > 2048 {
             return self;
         }
         self.graphics = graphics.to_vec();
@@ -523,6 +733,41 @@ impl Layout {
                 group.sort_by(|a, b| a[cross].total_cmp(&b[cross]));
                 // A stroked edge may also have a separate fill.
                 group.dedup_by(|b, a| b[cross] <= a[cross + 2]);
+                // A continued table often has only two rules. The cross axis
+                // can run in either direction after an intrinsic quarter turn.
+                if group.len() <= 2 {
+                    for pair in group.windows(2) {
+                        let (a, b) = (pair[0], pair[1]);
+                        let near_edge = a[cross] < 0.16 || b[cross + 2] > 0.84;
+                        let continued = self.lines.iter().any(|line| {
+                            let r = line.bounds();
+                            r[axis] >= a[axis] - ALIGN
+                                && r[axis + 2] <= a[axis + 2] + ALIGN
+                                && (r[cross] - a[cross]).abs().min((r[cross] - b[cross]).abs())
+                                    < 0.09
+                                && continued_caption(&line.text)
+                        });
+                        if (near_edge || continued)
+                            && b[cross] - a[cross] < 0.72
+                            && self.has_cell_rows(axis, a, a[cross + 2], b[cross])
+                        {
+                            self.graphics.push(super::blocks::union(a, b));
+                        }
+                    }
+                    // An opening rule with no closing rule (or vice versa).
+                    // Require repeated aligned cells all the way to the break.
+                    for (rule, start, end) in [
+                        (group[0], 0., group[0][cross]),
+                        (*group.last().unwrap(), group.last().unwrap()[cross + 2], 1.),
+                    ] {
+                        if self.has_cell_rows(axis, rule, start, end) {
+                            let mut area = rule;
+                            area[cross] = start;
+                            area[cross + 2] = end;
+                            self.graphics.push(area);
+                        }
+                    }
+                }
                 for trio in group.windows(3) {
                     let (a, mid, b) = (trio[0], trio[1], trio[2]);
                     let subrule = |start: f64, end: f64| {
@@ -559,14 +804,74 @@ impl Layout {
                 }
             }
         }
+        // Keep the serialized mask bounded even with many short rules.
+        if self.graphics.len() > graphics.len() * 2 {
+            self.graphics = vec![[0., 0., 1., 1.]];
+        }
+        // Exclusion boxes also constrain expansion of neighbouring masks.
+        if self.graphics.len() + self.diagnostic.corrupted.len() <= 16_384 {
+            self.graphics.extend_from_slice(&self.diagnostic.corrupted);
+        } else {
+            self.graphics = vec![[0., 0., 1., 1.]];
+        }
         for line in &mut self.lines {
             let [l, t, r, b] = line.bounds();
-            line.overlaps_graphic = self
-                .graphics
-                .iter()
-                .any(|&[x, y, u, v]| l < u && r > x && t < v && b > y);
+            line.overlaps_graphic = continued_caption(&line.text)
+                || self
+                    .graphics
+                    .iter()
+                    .any(|&[x, y, u, v]| l < u && r > x && t < v && b > y);
         }
+        self.protect_continued_rows();
         self
+    }
+
+    /// A caption can be the only cue when a rule disappears at the
+    /// page break. Require repeated short rows in the caption's own frame.
+    fn protect_continued_rows(&mut self) {
+        for i in 0..self.lines.len() {
+            let caption = &self.lines[i];
+            if !continued_caption(&caption.text) {
+                continue;
+            }
+            let mut end = i + 1;
+            let mut rows = 0;
+            let mut previous = caption.y;
+            let mut columns = Vec::<f64>::new();
+            for row in self.lines[i + 1..].chunk_by(|a, b| a.row == b.row) {
+                if row.len() < 2
+                    || row[0].y <= previous
+                    || row[0].y - previous > 6. * self.em
+                    || row[0].glyphs[0].turn != caption.glyphs[0].turn
+                    || (row[0].left - caption.left).abs() > 3. * self.em
+                    || row.iter().any(|line| {
+                        line.artifact
+                            || line.text.len() > 32
+                            || line.text.ends_with(['.', '。', '?', '!'])
+                    })
+                {
+                    break;
+                }
+                if columns.is_empty() {
+                    columns.extend(row.iter().map(|s| s.left));
+                } else if row.len() != columns.len()
+                    || row
+                        .iter()
+                        .zip(&columns)
+                        .any(|(s, x)| (s.left - x).abs() > 2. * self.em)
+                {
+                    break;
+                }
+                previous = row[0].y;
+                end += row.len();
+                rows += 1;
+            }
+            if rows >= 2 {
+                for line in &mut self.lines[i + 1..end] {
+                    line.overlaps_graphic = true;
+                }
+            }
+        }
     }
 
     pub fn glyph_count(&self) -> usize {
@@ -617,6 +922,7 @@ impl Layout {
         }
         columns(&mut body[start..], self.em, &mut ordered);
         let mut page = PageText {
+            diagnostic: self.diagnostic.clone(),
             page_index: self.page_index,
             glyphs: vec![],
             lines: vec![],

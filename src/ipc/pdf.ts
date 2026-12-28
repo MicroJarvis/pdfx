@@ -130,7 +130,9 @@ export async function renderTile(doc: Document, tile: Tile, view: View, signal: 
   }
 }
 
-interface IndexStatus {
+export interface IndexStatus {
+  scannedPages?: number;
+  diagnostics?: Record<number, { kind: "blank" | "graphic" | "scan" | "text" | "mixed" | "corrupted" | "limited"; hint: string; hidden: number; corrupted: number; imagePercent: number }>;
   ready: boolean;
   pages: number;
   error: string | null;
@@ -143,5 +145,14 @@ export async function indexViewport(doc: Document, revision: number, first: numb
   });
   protocol(typeof status.ready === "boolean" && Number.isInteger(status.pages) &&
     status.pages >= 0 && status.pages <= doc.pageCount && (status.error === null || typeof status.error === "string"));
+  if (status.diagnostics) {
+    protocol(Number.isInteger(status.scannedPages) && status.scannedPages! >= 0 && status.scannedPages! <= status.pages);
+    for (const [id, value] of Object.entries(status.diagnostics)) {
+      protocol(Number.isInteger(+id) && +id >= first && +id <= last &&
+        ["blank", "graphic", "scan", "text", "mixed", "corrupted", "limited"].includes(value.kind) &&
+        typeof value.hint === "string" && value.hint.length <= 256 &&
+        [value.hidden, value.corrupted, value.imagePercent].every(n => Number.isInteger(n) && n >= 0) && value.imagePercent <= 100);
+    }
+  }
   return status;
 }
