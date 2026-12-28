@@ -19,7 +19,7 @@ import { PageTranslation, TranslationStatus, usePageTranslation, views, type Tra
 import { viewportPages } from "./pageQueue";
 import { TranslateBubble } from "./TranslateBubble";
 import { AGENT_PANE_RESIZER_WIDTH, clampAgentPaneWidth, loadAgentPaneWidth, maxAgentPaneWidth, MIN_AGENT_PANE_WIDTH, resetAgentPaneWidth, saveAgentPaneWidth } from "./agentPane";
-import { layout, pageAt, pointsToCss, project, projectedPoint, readingPoint, visible, type Bounds, type Layout } from "./layout";
+import { layout, pageAt, pointsToCss, project, projectedPoint, readingPoint, visible, withReturnTiles, type Bounds, type Layout } from "./layout";
 import { DocumentTabs, openTab, persistPosition, portalSource, useReopen, type ReadingState, type PaperTab } from "./DocumentTabs";
 import { useZotero } from "./ZoteroLibrary";
 import { PaperLibraryList } from "./PaperLibraryList";
@@ -61,15 +61,15 @@ function scheduler() {
       }
       const r = candidate.getBoundingClientRect();
       const v = viewport.getBoundingClientRect();
-      const distance = Math.max(0, r.top - v.top - viewport.clientHeight, v.top - r.bottom,
+      const distance = Math.max(r.top - v.top - viewport.clientHeight, v.top - r.bottom,
         r.left - v.left - viewport.clientWidth, v.left - r.right);
       if (distance < best) {
         best = distance;
         canvas = candidate;
-        if (!distance) break;
       }
     }
-    if (!canvas) return;
+    // Keep one slot available for visible work while prefetching.
+    if (!canvas || (active && best >= 0)) return;
     const run = queue.get(canvas)!;
     queue.delete(canvas);
     active++;
@@ -234,19 +234,29 @@ function TextSelectionOverlay({
 }
 
 function PillPreview({ pill, remove, translate, annotate }: { pill: EvidencePill; remove: () => void; translate: () => void; annotate: (() => void) | undefined }) {
-  const url = useMemo(() => pill.bytes ? URL.createObjectURL(new Blob([pill.bytes.buffer as ArrayBuffer], { type: "image/png" })) : undefined, [pill.bytes]);
-  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
+  const preview = useRef<HTMLImageElement>(null);
+  useLayoutEffect(() => {
+    const image = preview.current;
+    if (!image || !pill.bytes) return;
+    const url = URL.createObjectURL(new Blob([pill.bytes.buffer as ArrayBuffer], { type: "image/png" }));
+    image.src = url;
+    return () => {
+      image.removeAttribute("src");
+      URL.revokeObjectURL(url);
+    };
+  }, [pill.bytes]);
   return <article className="context-pill">
     <div className="pill-heading"><span>第 {pill.pageIndex + 1} 页</span>
       <button className="annotate-selection" disabled={!annotate} onClick={annotate}>{pill.image ? "区域批注" : "高亮"}</button>
       <button className="translate-pill" onClick={translate}>翻译</button><button aria-label="移除材料" onClick={remove}>×</button></div>
-    {url ? <img src={url} alt={`第 ${pill.pageIndex + 1} 页裁区 ${pill.image?.width}×${pill.image?.height}`} /> : <p>{pill.text}</p>}
+    {pill.bytes ? <img ref={preview} alt={`第 ${pill.pageIndex + 1} 页裁区 ${pill.image?.width}×${pill.image?.height}`} /> : <p>{pill.text}</p>}
     {pill.image && <small>{pill.image.width} × {pill.image.height} px · {pill.image.byteLength} bytes</small>}
   </article>;
 }
 
 const PageTile = memo(function PageTile({ doc, tile, view, schedule, retry, fail }: TileProps) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const painted = useRef<View>(undefined);
   const [x, y] = tile.tileOrigin;
   const [w, h] = tile.fullSize;
   useLayoutEffect(() => {
@@ -258,6 +268,7 @@ const PageTile = memo(function PageTile({ doc, tile, view, schedule, retry, fail
   useLayoutEffect(() => {
     if (!schedule) return;
     const canvas = ref.current!;
+    if (painted.current === view && canvas.width && canvas.height) return;
     const abort = new AbortController();
     const remove = schedule(canvas, async () => {
       try {
@@ -266,6 +277,7 @@ const PageTile = memo(function PageTile({ doc, tile, view, schedule, retry, fail
         canvas.width = image.width;
         canvas.height = image.height;
         canvas.getContext("2d", { alpha: false })!.putImageData(image, 0, 0);
+        painted.current = view;
         canvas.dataset.view = String(view.viewRev);
         // putImageData copies synchronously. Discard the single-use IPC
         // response now instead of waiting for WebKit to collect each 4 MiB
@@ -280,7 +292,7 @@ const PageTile = memo(function PageTile({ doc, tile, view, schedule, retry, fail
     });
     return () => { remove(); abort.abort(); };
   }, [doc, tile.pageIndex, x, y, view, retry, schedule, fail]);
-  return <canvas ref={ref} style={{ left: x / w * 100 + "%", top: y / h * 100 + "%",
+  return <canvas ref={ref} data-origin={tile.tileOrigin.join("-")} style={{ left: x / w * 100 + "%", top: y / h * 100 + "%",
     width: tile.width / w * 100 + "%", height: tile.height / h * 100 + "%" }} />;
 }, (a, b) => a.doc === b.doc && a.view === b.view && a.schedule === b.schedule &&
   a.retry === b.retry && a.fail === b.fail && a.tile.pageIndex === b.tile.pageIndex &&
@@ -574,6 +586,9 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     };
   }, [pages]);
 
+  const [previous, setPrevious] = useState<{
+    row: ReturnType<typeof visible>[number]; layout: Layout; view: View; target: number;
+  }>();
   const jump = (i: number, instantOverride = false) => {
     cancelCitationHover();
     const el = ref.current!;
@@ -581,13 +596,22 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     // even while visible. Commit the target now so later input always wins.
     const instant = instantOverride || pages.height > pages.track || document.hidden ||
       matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // Bound the return path to one adjacent, already painted page. A new
+    // document remounts the viewer. Never carry work across a view change.
+    const source = paintRows.find(r => r.page.pageIndex === current);
+    if (source && pills.length && !pair && !translating && pages.height <= pages.track && Math.abs(i-current) === 1) {
+      const painted = new Set(Array.from(el.querySelectorAll<HTMLCanvasElement>(
+        `section[data-page="${current}"] canvas[data-view="${view.viewRev}"]`), c => c.dataset.origin));
+      const tiles = source.tiles.filter(t => painted.has(t.tileOrigin.join("-")));
+      setPrevious({ row: { ...source, tiles }, layout: pages, view, target: i });
+    } else setPrevious(undefined);
     const row = pages.rows[i]!;
     const top = pages.physical(row.top - Math.max(20, (box.height - row.height) / 2));
     el.scrollTo({ top: instant ? Math.round(top) : top, behavior: instant ? "instant" : "smooth" });
     if (instant) {
       const next = { ...box, top: el.scrollTop, left: el.scrollLeft };
       remember(next);
-      setBox(next);
+      flushSync(() => setBox(next));
     }
   };
   const jumpAcademic = (target: { pageIndex: number; bbox?: [number, number, number, number]; entityId?: string }, instantOverride = false) => {
@@ -735,8 +759,13 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   }, [doc, first, last, box.height, opening, restored, revoke]);
 
   const pair = dual && !panelOpen;
-  const rows = view.viewRev ? visible(pages, { ...box, top: logicalTop }, view, pair ? 2 : 1) : [];
+  // Leave space for the full-resolution preview while dragging a region.
+  const margin = mode === "region" ? Math.min(128, box.height) : box.height;
+  const rows = view.viewRev ? visible(pages, { ...box, top: logicalTop }, view, pair ? 2 : 1, margin) : [];
   const translating = translationMode !== "original" && restored && !opening;
+  const paintRows = previous && previous.layout === pages && previous.view === view &&
+    previous.target === current && pills.length && !opening && !pair && !translating
+    ? withReturnTiles(rows, previous.row, { ...box, top: logicalTop }) : rows;
   const queue = usePageTranslation(doc, translating ? viewportPages(rows, { ...box, top: logicalTop }) : [], translationMode);
   // Both panes share one layout, zoom and logical track. Only the primary
   // drives projection. A scroll on the right feeds the same primary viewport.
@@ -849,9 +878,9 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const browse = () => setMode(browseReaderMode());
   const strip = (right: boolean, translated: boolean) => (
     <div className="strip" style={{ width: pages.width, height: pages.track }}>
-      {rows.map(({ page, top, left, width, height, tiles }) =>
-        <section key={page.pageIndex} aria-label={`第 ${page.pageIndex + 1} 页`} style={{ top: top - logicalTop + box.top, left, width, height }}>
-          {tiles.map(tile => <PageTile key={tile.tileOrigin.join("-")} {...{ tile, doc, view, schedule, retry, fail }} />)}
+      {paintRows.map(({ page, top, left, width, height, tiles }) =>
+        <section key={page.pageIndex} data-page={page.pageIndex} inert={tiles === previous?.row.tiles} aria-label={`第 ${page.pageIndex + 1} 页`} style={{ top: top - logicalTop + box.top, left, width, height }}>
+          {tiles.map(tile => <PageTile key={tile.tileOrigin.join("-")} {...{ tile, doc, view, retry, fail }} schedule={tiles === previous?.row.tiles ? null : schedule} />)}
           {translated && <PageTranslation queue={queue} pageIndex={page.pageIndex} width={width} height={height} />}
           <AnnotationLayer state={annotations} page={page.pageIndex} />
           <SelectionOverlay doc={doc} pageIndex={page.pageIndex} pills={pills} onSelection={addSelection}

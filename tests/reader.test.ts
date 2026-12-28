@@ -7,7 +7,7 @@ import { geometryVersion, pageIndex } from "../src/ipc/region";
 import vectors from "./contracts.json";
 import { documentPacket, tilePixels, type Page, type Tile } from "../src/ipc/pdf";
 import { filterPapers, paperProgress, type PaperRecord } from "../src/ipc/library";
-import { layout, pageAt, project, projectedPoint, readingPoint, visible } from "../src/reader/layout";
+import { layout, pageAt, project, projectedPoint, readingPoint, visible, withReturnTiles } from "../src/reader/layout";
 import { browseReaderMode, escapeReaderMode, isReaderModePressed, toggleReaderMode, type ReaderMode } from "../src/reader/selectionMode";
 import { clampAgentPaneWidth, loadAgentPaneWidth, maxAgentPaneWidth, MIN_AGENT_PANE_WIDTH, MIN_PDF_PANE_WIDTH, resetAgentPaneWidth, saveAgentPaneWidth } from "../src/reader/agentPane";
 
@@ -335,4 +335,41 @@ it("charges tile rounding against the scrollport prefetch budget", () => {
   expect(bytes).toBeLessThanOrEqual(3 * box.width * box.height * 16);
   expect(rows.find(row => row.page.pageIndex === 1)?.tiles.map(t => t.tileOrigin))
     .toEqual(expect.arrayContaining([[0, 0], [1024, 0], [2048, 0], [0, 1024], [1024, 1024], [2048, 1024]]));
+});
+
+it("retains only painted neighbors and never displaces current tiles", () => {
+  const pages = Array.from({ length: 3 }, (_, i): Page => ({
+    ...unitPage, pageIndex: pageIndex(i, 3), width: 612, height: 792,
+  }));
+  const box = { top: 0, left: 170, width: 881, height: 678 };
+  const strip = layout(pages, view.zoom, box.width, box.height);
+  const first = visible(strip, box, view, 1, 128)[0]!;
+  const next = visible(strip, { ...box, top: 1604 }, view, 1, 128);
+  const target = { ...box, top: 1604 };
+  const added = withReturnTiles(next, first, target);
+  expect(added.find(row => row.page === pages[1])).toBe(next.find(row => row.page === pages[1]));
+  const retained = added.find(row => row.page === pages[0])!;
+  expect(retained.tiles).toEqual(expect.arrayContaining(first.tiles));
+  expect(withReturnTiles(added, first, target)).toEqual(added);
+  expect(withReturnTiles(next, first, { ...target, top: 1603 })).toBe(next);
+  expect(withReturnTiles(next, { ...first, tiles: [] }, target)).toBe(next);
+  const huge = Array.from({ length: 24 }, (_, i): Tile => ({
+    ...tile, width: 1024, height: 1024, tileOrigin: [i*1024,0], fullSize: [24*1024,1024],
+  }));
+  expect(withReturnTiles(next, { ...first, tiles: huge }, target)).toBe(next);
+  const full = [{ ...next.at(-1)!, tiles: huge }];
+  expect(withReturnTiles(full, first, target)).toBe(full);
+});
+
+it("keeps all visible region pixels on both sides of a page boundary", () => {
+  const pages = Array.from({ length: 3 }, (_, i): Page => ({
+    ...unitPage, pageIndex: pageIndex(i, 3), width: 612, height: 792,
+  }));
+  const box = { top: 1234, left: 170, width: 881, height: 678 };
+  const rows = visible(layout(pages, view.zoom, box.width, box.height), box, view, 1, 128);
+  expect(rows.map(row => row.page.pageIndex)).toEqual([0,1]);
+  for (const x of [0,1024,2048]) {
+    for (const y of [2048,3072]) expect(rows[0]!.tiles.map(t => t.tileOrigin)).toContainEqual([x,y]);
+    expect(rows[1]!.tiles.map(t => t.tileOrigin)).toContainEqual([x,0]);
+  }
 });

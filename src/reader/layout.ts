@@ -87,11 +87,11 @@ export function projectedPoint(pages: Layout, box: Bounds, point?: ReturnType<ty
 
 // Only materialize the viewport and nearby tiles. Scroll offsets and zoom
 // are display inputs and never become part of a persistent region.
-export function visible(layout: Layout, box: Bounds, view: View, panes: 1 | 2 = 1) {
+export function visible(layout: Layout, box: Bounds, view: View, panes: 1 | 2 = 1, margin = box.height) {
   const scale = pointsToCss * view.zoom;
   const extent = (points: number) => Math.max(1, Math.round(points * scale * view.dpr));
-  const first = pageAt(layout, box.top - box.height);
-  const last = pageAt(layout, box.top + 2 * box.height);
+  const first = pageAt(layout, box.top - margin);
+  const last = pageAt(layout, box.top + box.height + margin);
   // Tile rounding can more than double the one-screen margin on small
   // scrollports. Charge exact pixels against three viewport areas (at most
   // 96 MiB across both panes), with room for at least two whole tiles.
@@ -104,8 +104,8 @@ export function visible(layout: Layout, box: Bounds, view: View, panes: 1 | 2 = 
     const start = (v: number) => Math.max(0, Math.floor(v / edge) * edge);
     const x0 = start((box.left - left - 64) * w / row.width);
     const x1 = Math.min(w, (box.left + box.width - left + 64) * w / row.width);
-    const y0 = start((box.top - box.height - row.top) * h / row.height);
-    const y1 = Math.min(h, (box.top + 2 * box.height - row.top) * h / row.height);
+    const y0 = start((box.top - margin - row.top) * h / row.height);
+    const y1 = Math.min(h, (box.top + box.height + margin - row.top) * h / row.height);
     const tiles: Tile[] = [];
     for (let y = y0; y < y1; y += edge) {
       for (let x = x0; x < x1; x += edge) {
@@ -138,4 +138,16 @@ export function visible(layout: Layout, box: Bounds, view: View, panes: 1 | 2 = 
     for (const row of rows) row.tiles = row.tiles.filter(t => !dropped.has(t));
   }
   return rows;
+}
+
+// A marked round trip may retain one adjacent page of already painted tiles.
+// Replace speculative tiles on a wholly offscreen page with the return target.
+// Even a partial intersection must preserve the entire normal viewport set.
+export function withReturnTiles(rows: ReturnType<typeof visible>, previous: ReturnType<typeof visible>[number], box: Bounds) {
+  if (!previous.tiles.length || (previous.top < box.top + box.height && previous.top + previous.height > box.top)) return rows;
+  const cost = (row: typeof previous) => row.tiles.reduce((n, t) => n + t.width * t.height * 4, 0);
+  const extra = cost(previous);
+  const others = rows.filter(row => row.page !== previous.page);
+  if (extra > (28 << 20) || others.reduce((n, row) => n + cost(row), extra) > (96 << 20)) return rows;
+  return [...others, previous].sort((a, b) => a.top - b.top);
 }
