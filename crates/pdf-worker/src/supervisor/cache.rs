@@ -1,9 +1,12 @@
 //! Disposable, app-private page cache. A chunk becomes visible at one COMMIT.
 //! Partial documents are rebuilt. No path or handle is stored in the database.
 use super::Document;
+use pdfx_academic::{AcademicIndex, PARSER_VERSION};
 use pdfx_contracts::ErrorCode;
 use pdfx_paper::{MAX_BYTES, PageText, decode, encode};
-use rusqlite::{Connection, OpenFlags, Result, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Result, Transaction, TransactionBehavior, params,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -108,6 +111,13 @@ impl Store {
                 geometry_version TEXT NOT NULL, logical_text TEXT NOT NULL, body BLOB NOT NULL,
                 digest BLOB NOT NULL, updated INTEGER NOT NULL,
                 PRIMARY KEY(cache_key,page_index)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS academic_index(
+                cache_key TEXT PRIMARY KEY,
+                parser_version TEXT NOT NULL,
+                body BLOB NOT NULL,
+                digest BLOB NOT NULL,
+                updated INTEGER NOT NULL
             ) WITHOUT ROWID;",
         )?;
         Ok(db)
@@ -188,6 +198,43 @@ impl Cache<'_> {
         drop(insert);
         Ok(tx)
     }
+
+    pub fn read_academic(&self) -> Result<Option<AcademicIndex>> {
+        let row = self
+            .db
+            .query_row(
+                "SELECT parser_version,body,digest FROM academic_index WHERE cache_key=?1",
+                [&self.key],
+                |row| {
+                    let version: String = row.get(0)?;
+                    let body = row.get_ref(1)?.as_blob()?.to_vec();
+                    let digest = row.get_ref(2)?.as_blob()?.to_vec();
+                    if version != PARSER_VERSION || digest != digest_bytes(&self.key, &body) {
+                        return Err(rusqlite::Error::InvalidQuery);
+                    }
+                    serde_json::from_slice(&body).map_err(|_| rusqlite::Error::InvalidQuery)
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn write_academic(&mut self, index: &AcademicIndex) -> Result<()> {
+        let body = serde_json::to_vec(index).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        if body.len() > 16 << 20 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.db.execute(
+            "INSERT OR REPLACE INTO academic_index VALUES (?1,?2,?3,?4,unixepoch())",
+            params![
+                self.key,
+                PARSER_VERSION,
+                body,
+                digest_bytes(&self.key, &body)
+            ],
+        )?;
+        Ok(())
+    }
 }
 
 fn digest(key: &str, id: u32, data: &[u8]) -> Vec<u8> {
@@ -195,6 +242,14 @@ fn digest(key: &str, id: u32, data: &[u8]) -> Vec<u8> {
     let mut digest = Sha256::new();
     digest.update(key);
     digest.update(id.to_be_bytes());
+    digest.update(data);
+    digest.finalize().to_vec()
+}
+
+fn digest_bytes(key: &str, data: &[u8]) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(key);
     digest.update(data);
     digest.finalize().to_vec()
 }

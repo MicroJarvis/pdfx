@@ -2,6 +2,7 @@ mod cache;
 mod index;
 use crate::{process::Process, sha256, wire::*};
 pub use index::IndexStatus;
+use pdfx_academic::AcademicIndex;
 use pdfx_contracts::{
     CropInput, DocId, ErrorCode, GeometryVersion, PageIndex, Quad, Rect, TextEvidence,
     TextSelection, TextSelectionInput,
@@ -104,6 +105,7 @@ struct Session {
     epoch: u32,
     view_rev: u32,
     snapshot: Option<Arc<Snapshot>>,
+    academic: Option<Arc<AcademicIndex>>,
     pending: HashMap<(u32, String), Pending>,
     requests: HashSet<String>,
     streams: HashSet<String>,

@@ -1,0 +1,9 @@
+[package]
+name = "pdfx-academic"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+pdfx-paper = { path = "../paper" }
+serde.workspace = true

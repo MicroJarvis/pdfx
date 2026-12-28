@@ -13,7 +13,7 @@ use pdfx_contracts::{
 use pdfx_library::{
     PaperLibrary, PaperRecord, extract_metadata_title, extract_title, filename_title,
 };
-use pdfx_pdf_worker::{Action, Outcome, Output, Supervisor, wire::Render};
+use pdfx_pdf_worker::{AcademicIndex, Action, Outcome, Output, Supervisor, wire::Render};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -374,7 +374,7 @@ struct AgentStreamInput {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct DocumentOutlineToolArgs {
     #[serde(rename = "include_entities", default)]
-    _include_entities: Option<bool>,
+    include_entities: Option<bool>,
 }
 
 #[derive(serde::Deserialize)]
@@ -583,7 +583,7 @@ fn agent_tool_definitions() -> Vec<pdfx_assistant::ToolDefinition> {
                     },
                     "preset":{"type":"string","enum":["standard","high"]}
                 },
-                "required":["entity_id","region"],
+                "required":["entity_id"],
                 "additionalProperties":false
             }),
         },
@@ -757,6 +757,7 @@ fn build_document_context_card(
     current_page: u32,
     turn_id: &str,
     registry: &Mutex<EvidenceRegistry>,
+    academic: Option<&AcademicIndex>,
 ) -> Result<(DocumentContextCard, BTreeMap<String, GroundingEvidence>), ErrorCode> {
     let title = library
         .get(document.doc_id.as_str())
@@ -773,27 +774,33 @@ fn build_document_context_card(
         context_page_text(host, epoch, &document.doc_handle, current_page)?
             .unwrap_or_else(|| "当前页文字索引仍在建立中。".into())
     };
-    let index_status = if home_summary != "首页文字索引仍在建立中。"
+    let index_status = if academic.is_some()
+        && home_summary != "首页文字索引仍在建立中。"
         && current_summary != "当前页文字索引仍在建立中。"
     {
         "ready"
     } else {
         "building"
     };
-    let structure = document
-        .pages
-        .iter()
-        .take(6)
-        .map(|page| {
-            format!(
-                "P{} {:.0}×{:.0}pt rotation={}°",
-                page.page_index + 1,
-                page.width,
-                page.height,
-                page.pdf_rotate
-            )
-        })
-        .collect::<Vec<_>>();
+    let structure = academic
+        .map(|index| index.compact_structure(12))
+        .filter(|values| !values.is_empty())
+        .unwrap_or_else(|| {
+            document
+                .pages
+                .iter()
+                .take(6)
+                .map(|page| {
+                    format!(
+                        "P{} {:.0}×{:.0}pt rotation={}°",
+                        page.page_index + 1,
+                        page.width,
+                        page.height,
+                        page.pdf_rotate
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
     let mut evidence_ids = vec![context_evidence_id(current_page)];
     if current_page != 0 {
         evidence_ids.push(context_evidence_id(0));
@@ -922,6 +929,20 @@ async fn agent_stream(
         return Err(ErrorCode::BadInput);
     }
     let document = host.current_document(input.epoch, &input.doc_handle)?;
+    let mut academic_index = None;
+    for attempt in 0..2 {
+        match host.academic_index(input.epoch, &input.doc_handle) {
+            Ok(index) => {
+                academic_index = Some(index);
+                break;
+            }
+            Err(ErrorCode::Busy | ErrorCode::NotFound) if attempt == 0 => {
+                tokio::time::sleep(Duration::from_millis(140)).await;
+            }
+            Err(ErrorCode::Busy | ErrorCode::NotFound) => break,
+            Err(error) => return Err(error),
+        }
+    }
     let discovered = discover_endpoint(input.manual.as_deref()).map_err(ErrorCode::from)?;
     let catalogue_endpoint = discovered.endpoint.clone();
     let catalogue =
@@ -969,6 +990,7 @@ async fn agent_stream(
         input.current_page,
         &turn_id,
         runtime.evidence_registry.as_ref(),
+        academic_index.as_deref(),
     )?;
     let mut grounding_evidence = context_grounding;
     grounding_evidence.extend(pill_grounding);
@@ -1034,6 +1056,7 @@ async fn agent_stream(
     let protocol = input.protocol;
     let max_tool_steps = input.max_tool_steps.unwrap_or(6);
     let message_id = input.message_id.clone();
+    let academic_index_for_loop = academic_index.clone();
     let handle = tokio::runtime::Handle::current();
     let result = tauri::async_runtime::spawn_blocking(move || {
         run_agent_loop(
@@ -1054,6 +1077,7 @@ async fn agent_stream(
             grounding_evidence,
             Some(evidence_registry.as_ref()),
             Some(on_event),
+            academic_index_for_loop,
         )
     })
     .await
@@ -1240,23 +1264,31 @@ fn page_from_identifier(value: &str) -> Option<u32> {
         .and_then(|page| page.parse::<u32>().ok())
 }
 
-fn authorized_region(
+fn entity_region(
     session: &AgentSession,
+    academic: Option<&AcademicIndex>,
     entity_id: &str,
-    page: u32,
-    rect: [f64; 4],
-) -> Result<(), ErrorCode> {
-    let Some((authorized_page, authorized_rect)) = session.allowed_regions.get(entity_id) else {
-        return Err(ErrorCode::ToolDenied);
-    };
-    if *authorized_page != page || *authorized_rect != rect {
+    requested: Option<(u32, [f64; 4])>,
+) -> Result<(u32, [f64; 4]), ErrorCode> {
+    if let Some((page, rect)) = session.allowed_regions.get(entity_id).copied() {
+        if requested.is_some_and(|value| value != (page, rect)) {
+            return Err(ErrorCode::ToolDenied);
+        }
+        return Ok((page, rect));
+    }
+    let entity = academic
+        .and_then(|index| index.entity(entity_id))
+        .ok_or(ErrorCode::ToolDenied)?;
+    authorized_page(session, entity.page_index)?;
+    if requested.is_some_and(|(_, rect)| rect != entity.bbox) {
         return Err(ErrorCode::ToolDenied);
     }
-    Ok(())
+    Ok((entity.page_index, entity.bbox))
 }
 
 fn plan_agent_tool(
     session: &AgentSession,
+    academic: Option<&AcademicIndex>,
     call: &pdfx_assistant::ToolCall,
 ) -> Result<AgentToolDisclosure, ErrorCode> {
     if !session.auto_tools {
@@ -1280,9 +1312,17 @@ fn plan_agent_tool(
         }
         "read_section" => {
             let args: ReadSectionToolArgs = parse_tool_args(call)?;
-            let page = page_from_identifier(&args.section_id).ok_or(ErrorCode::NotFound)?;
-            authorized_page(session, page)?;
-            Ok(disclosure(call, vec![page], Vec::new()))
+            if let Some(section) = academic.and_then(|index| index.section(&args.section_id)) {
+                let pages = (section.start_page..=section.end_page).collect::<Vec<_>>();
+                for page in &pages {
+                    authorized_page(session, *page)?;
+                }
+                Ok(disclosure(call, pages, Vec::new()))
+            } else {
+                let page = page_from_identifier(&args.section_id).ok_or(ErrorCode::NotFound)?;
+                authorized_page(session, page)?;
+                Ok(disclosure(call, vec![page], Vec::new()))
+            }
         }
         "search_paper" => {
             let args: SearchToolArgs = parse_tool_args(call)?;
@@ -1299,21 +1339,33 @@ fn plan_agent_tool(
         }
         "get_entity" => {
             let args: EntityToolArgs = parse_tool_args(call)?;
-            let page = page_from_identifier(&args.entity_id).ok_or(ErrorCode::NotFound)?;
+            let (page, rect) =
+                if let Some(entity) = academic.and_then(|index| index.entity(&args.entity_id)) {
+                    (entity.page_index, entity.bbox)
+                } else {
+                    (
+                        page_from_identifier(&args.entity_id).ok_or(ErrorCode::NotFound)?,
+                        [0., 0., 1., 1.],
+                    )
+                };
             authorized_page(session, page)?;
-            Ok(disclosure(call, vec![page], Vec::new()))
+            Ok(disclosure_with_evidence(
+                call,
+                vec![page],
+                vec![rect],
+                vec![args.entity_id],
+            ))
         }
         "render_region_image" => {
             let args: RegionToolArgs = parse_tool_args(call)?;
             let entity_id = args.entity_id.as_str();
-            let region = args.region.ok_or(ErrorCode::ToolDenied)?;
-            authorized_page(session, region.page)?;
-            authorized_region(session, entity_id, region.page, region.rect)?;
-            pdfx_contracts::Rect::try_from(region.rect).map_err(|_| ErrorCode::GeometryUnsafe)?;
+            let requested = args.region.map(|region| (region.page, region.rect));
+            let (page, rect) = entity_region(session, academic, entity_id, requested)?;
+            pdfx_contracts::Rect::try_from(rect).map_err(|_| ErrorCode::GeometryUnsafe)?;
             Ok(disclosure_with_evidence(
                 call,
-                vec![region.page],
-                vec![region.rect],
+                vec![page],
+                vec![rect],
                 vec![entity_id.to_owned()],
             ))
         }
@@ -1345,6 +1397,7 @@ fn execute_agent_tool(
     host: &Supervisor,
     handle: &tokio::runtime::Handle,
     session: &AgentSession,
+    academic: Option<&AcademicIndex>,
     call: &pdfx_assistant::ToolCall,
     control: &StreamControl,
 ) -> Result<(pdfx_assistant::ToolResult, AgentToolDisclosure), ErrorCode> {
@@ -1357,14 +1410,28 @@ fn execute_agent_tool(
     }
     match call.name.as_str() {
         "get_document_outline" => {
-            let _: DocumentOutlineToolArgs = parse_tool_args(call)?;
+            let args: DocumentOutlineToolArgs = parse_tool_args(call)?;
             let pages = (0..session.page_count).collect::<Vec<_>>();
+            let (sections, entities) = academic
+                .map(|index| {
+                    (
+                        json!(index.sections),
+                        if args.include_entities.unwrap_or(true) {
+                            json!(index.entities)
+                        } else {
+                            json!([])
+                        },
+                    )
+                })
+                .unwrap_or_else(|| (json!([]), json!([])));
             let output = json!({
                 "docId": session.doc_id,
                 "pageCount": session.page_count,
                 "pages": pages.iter().map(|page| json!({"pageIndex":page,"displayPage":page + 1})).collect::<Vec<_>>(),
-                "sections": [],
-                "entities": []
+                "sections": sections,
+                "entities": entities,
+                "parserVersion": academic.map(|index| index.parser_version.as_str()),
+                "geometryVersion": "visual-normalized-v1"
             });
             Ok((
                 pdfx_assistant::ToolResult {
@@ -1398,34 +1465,54 @@ fn execute_agent_tool(
         }
         "read_section" => {
             let args: ReadSectionToolArgs = parse_tool_args(call)?;
-            let page = args
-                .section_id
-                .strip_prefix("page_")
-                .or_else(|| args.section_id.strip_prefix("page:"))
-                .and_then(|value| value.parse::<u32>().ok())
-                .ok_or(ErrorCode::NotFound)?;
-            let payload = read_page(host, session, page)?;
-            let blocks = payload
-                .get("blocks")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
             let offset = args.offset_block.unwrap_or(0) as usize;
             let limit = args.limit_blocks.unwrap_or(16).min(64) as usize;
-            let selected = blocks
-                .into_iter()
-                .skip(offset)
-                .take(limit)
-                .collect::<Vec<_>>();
-            let output = json!({"sectionId":args.section_id,"pageIndex":page,"blocks":selected});
-            Ok((
-                pdfx_assistant::ToolResult {
-                    call_id: call.id.clone(),
-                    output: output.to_string(),
-                    image_png: None,
-                },
-                disclosure(call, vec![page], Vec::new()),
-            ))
+            if let Some(section) = academic.and_then(|index| index.section(&args.section_id)) {
+                let pages = (section.start_page..=section.end_page).collect::<Vec<_>>();
+                for page in &pages {
+                    authorized_page(session, *page)?;
+                }
+                let blocks = academic
+                    .expect("section came from academic index")
+                    .blocks_for_section(section, offset, limit);
+                let output = json!({"sectionId":args.section_id,"startPage":section.start_page,"endPage":section.end_page,"blocks":blocks});
+                Ok((
+                    pdfx_assistant::ToolResult {
+                        call_id: call.id.clone(),
+                        output: output.to_string(),
+                        image_png: None,
+                    },
+                    disclosure(call, pages, Vec::new()),
+                ))
+            } else {
+                let page = args
+                    .section_id
+                    .strip_prefix("page_")
+                    .or_else(|| args.section_id.strip_prefix("page:"))
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .ok_or(ErrorCode::NotFound)?;
+                let payload = read_page(host, session, page)?;
+                let blocks = payload
+                    .get("blocks")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let selected = blocks
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit)
+                    .collect::<Vec<_>>();
+                let output =
+                    json!({"sectionId":args.section_id,"pageIndex":page,"blocks":selected});
+                Ok((
+                    pdfx_assistant::ToolResult {
+                        call_id: call.id.clone(),
+                        output: output.to_string(),
+                        image_png: None,
+                    },
+                    disclosure(call, vec![page], Vec::new()),
+                ))
+            }
         }
         "search_paper" => {
             let args: SearchToolArgs = parse_tool_args(call)?;
@@ -1442,25 +1529,43 @@ fn execute_agent_tool(
             let needle = query.to_ascii_lowercase();
             let mut hits = Vec::new();
             let mut pages = Vec::new();
-            for page in 0..session.page_count {
-                if !session.allowed_pages.contains(&page) {
-                    continue;
+            if let Some(index) = academic {
+                for block in &index.blocks {
+                    if !session.allowed_pages.contains(&block.page_index) {
+                        continue;
+                    }
+                    if let Some(section_filter) = args.section_filter.as_deref()
+                        && index.section(section_filter).is_some_and(|section| {
+                            block.page_index < section.start_page
+                                || block.page_index > section.end_page
+                        })
+                    {
+                        continue;
+                    }
+                    if let Some(offset) = block.text.to_ascii_lowercase().find(&needle) {
+                        pages.push(block.page_index);
+                        hits.push(json!({"pageIndex":block.page_index,"anchorId":block.id,"blockId":block.id,"snippet":bounded_text(&block.text[offset.saturating_sub(160)..], 320)}));
+                        if hits.len() >= top_k {
+                            break;
+                        }
+                    }
                 }
-                let Ok(text) = host.text_page(session.epoch, &session.doc_handle, page) else {
-                    continue;
-                };
-                if let Some(offset) = text.text.to_ascii_lowercase().find(&needle) {
-                    let start = offset.saturating_sub(160);
-                    let snippet = text.text.get(start..).unwrap_or(&text.text);
-                    pages.push(page);
-                    hits.push(json!({
-                        "pageIndex": page,
-                        "anchorId": format!("search_{page}_{offset}"),
-                        "blockId": format!("p{page}_b0"),
-                        "snippet": bounded_text(snippet, 320)
-                    }));
-                    if hits.len() >= top_k {
-                        break;
+            } else {
+                for page in 0..session.page_count {
+                    if !session.allowed_pages.contains(&page) {
+                        continue;
+                    }
+                    let Ok(text) = host.text_page(session.epoch, &session.doc_handle, page) else {
+                        continue;
+                    };
+                    if let Some(offset) = text.text.to_ascii_lowercase().find(&needle) {
+                        let start = offset.saturating_sub(160);
+                        let snippet = text.text.get(start..).unwrap_or(&text.text);
+                        pages.push(page);
+                        hits.push(json!({"pageIndex":page,"anchorId":format!("search_{page}_{offset}"),"blockId":format!("p{page}_b0"),"snippet":bounded_text(snippet, 320)}));
+                        if hits.len() >= top_k {
+                            break;
+                        }
                     }
                 }
             }
@@ -1476,6 +1581,23 @@ fn execute_agent_tool(
         }
         "get_entity" => {
             let args: EntityToolArgs = parse_tool_args(call)?;
+            if let Some(entity) = academic.and_then(|index| index.entity(&args.entity_id)) {
+                authorized_page(session, entity.page_index)?;
+                let output = json!({"entity":entity,"mentions":entity.mentions});
+                return Ok((
+                    pdfx_assistant::ToolResult {
+                        call_id: call.id.clone(),
+                        output: output.to_string(),
+                        image_png: None,
+                    },
+                    disclosure_with_evidence(
+                        call,
+                        vec![entity.page_index],
+                        vec![entity.bbox],
+                        vec![entity.id.clone()],
+                    ),
+                ));
+            }
             let page = page_from_identifier(&args.entity_id).ok_or(ErrorCode::NotFound)?;
             let payload = read_page(host, session, page)?;
             let output = json!({"entityId":args.entity_id,"pageIndex":page,"content":payload});
@@ -1491,10 +1613,9 @@ fn execute_agent_tool(
         "render_region_image" => {
             let args: RegionToolArgs = parse_tool_args(call)?;
             let entity_id = args.entity_id.as_str();
-            let region = args.region.ok_or(ErrorCode::ToolDenied)?;
-            authorized_page(session, region.page)?;
-            authorized_region(session, entity_id, region.page, region.rect)?;
-            let bbox = pdfx_contracts::Rect::try_from(region.rect)
+            let requested = args.region.map(|region| (region.page, region.rect));
+            let (page, rect) = entity_region(session, academic, entity_id, requested)?;
+            let bbox = pdfx_contracts::Rect::try_from(rect)
                 .map_err(|_| ErrorCode::GeometryUnsafe)?
                 .bounds();
             let dpi = match args.preset.as_deref() {
@@ -1515,7 +1636,7 @@ fn execute_agent_tool(
                 Action::Crop {
                     doc_handle: session.doc_handle.clone(),
                     input: CropInput {
-                        page_index: region.page,
+                        page_index: page,
                         geometry_version: GeometryVersion::VisualNormalizedV1,
                         bbox,
                         dpi,
@@ -1543,12 +1664,7 @@ fn execute_agent_tool(
                     output: output.to_string(),
                     image_png: Some(png),
                 },
-                disclosure_with_evidence(
-                    call,
-                    vec![region.page],
-                    vec![region.rect],
-                    vec![entity_id.to_owned()],
-                ),
+                disclosure_with_evidence(call, vec![page], vec![rect], vec![entity_id.to_owned()]),
             ))
         }
         "resolve_citation" => {
@@ -1556,7 +1672,12 @@ fn execute_agent_tool(
             if args.ref_ids.len() > 32 || args.ref_ids.iter().any(|id| id.len() > 128) {
                 return Err(ErrorCode::ToolLimit);
             }
-            let output = json!({"references":[],"mentions":if args.include_mentions.unwrap_or(true) { json!([]) } else { Value::Null },"unresolved":args.ref_ids});
+            let (references, mentions, unresolved) = academic
+                .map(|index| {
+                    index.references_for(&args.ref_ids, args.include_mentions.unwrap_or(true))
+                })
+                .unwrap_or_else(|| (Vec::new(), Vec::new(), args.ref_ids.clone()));
+            let output = json!({"references":references,"mentions":if args.include_mentions.unwrap_or(true) { json!(mentions) } else { Value::Null },"unresolved":unresolved});
             Ok((
                 pdfx_assistant::ToolResult {
                     call_id: call.id.clone(),
@@ -1746,6 +1867,7 @@ fn run_agent_loop(
     mut grounding_evidence: BTreeMap<String, GroundingEvidence>,
     evidence_registry: Option<&Mutex<EvidenceRegistry>>,
     channel: Option<Channel<Value>>,
+    academic: Option<Arc<AcademicIndex>>,
 ) -> Result<Vec<Value>, ErrorCode> {
     let mut sink = AgentEventSink::new(channel);
     let mut seq = 0;
@@ -1981,7 +2103,7 @@ fn run_agent_loop(
                 );
                 return Ok(sink.events);
             }
-            let planned_disclosure = match plan_agent_tool(session, &call) {
+            let planned_disclosure = match plan_agent_tool(session, academic.as_deref(), &call) {
                 Ok(disclosure) => disclosure,
                 Err(code) => {
                     push_agent_terminal(
@@ -2028,7 +2150,8 @@ fn run_agent_loop(
                 }
                 (old.clone(), old_disclosure.clone())
             } else {
-                let disclosure_or_error = execute_agent_tool(host, handle, session, &call, control);
+                let disclosure_or_error =
+                    execute_agent_tool(host, handle, session, academic.as_deref(), &call, control);
                 let (result, _execution_disclosure) = match disclosure_or_error {
                     Ok(result) => result,
                     Err(code) => {
@@ -2799,6 +2922,7 @@ mod agent_tests {
         let session = session();
         let pages = plan_agent_tool(
             &session,
+            None,
             &call("read_page_range", r#"{"start_page":1,"end_page":2}"#),
         )
         .unwrap();
@@ -2807,6 +2931,7 @@ mod agent_tests {
 
         let region = plan_agent_tool(
             &session,
+            None,
             &call(
                 "render_region_image",
                 r#"{"entity_id":"figure-1","region":{"page":2,"rect":[0.1,0.2,0.8,0.9]},"preset":"standard"}"#,
@@ -2818,6 +2943,7 @@ mod agent_tests {
         assert_eq!(
             plan_agent_tool(
                 &session,
+                None,
                 &call(
                     "render_region_image",
                     r#"{"entity_id":"figure-1","region":{"page":2,"rect":[0.0,0.2,0.8,0.9]}}"#,
@@ -2830,8 +2956,12 @@ mod agent_tests {
     #[test]
     fn tool_planner_scopes_search_to_the_current_document_and_rejects_ungranted_pages() {
         let session = session();
-        let search =
-            plan_agent_tool(&session, &call("search_paper", r#"{"query":"needle"}"#)).unwrap();
+        let search = plan_agent_tool(
+            &session,
+            None,
+            &call("search_paper", r#"{"query":"needle"}"#),
+        )
+        .unwrap();
         assert_eq!(search.page_indices, vec![0, 1, 2]);
 
         let mut restricted = session;
@@ -2839,6 +2969,7 @@ mod agent_tests {
         assert_eq!(
             plan_agent_tool(
                 &restricted,
+                None,
                 &call("read_page_range", r#"{"start_page":1,"end_page":1}"#),
             ),
             Err(ErrorCode::ToolDenied)
@@ -2850,6 +2981,7 @@ mod agent_tests {
         assert_eq!(
             plan_agent_tool(
                 &session(),
+                None,
                 &call(
                     "read_page_range",
                     r#"{"start_page":1,"start_page":2,"end_page":2}"#,
@@ -2926,6 +3058,7 @@ mod agent_tests {
                 evidence_ids: vec![context_evidence_id(1), context_evidence_id(0)],
             },
             BTreeMap::new(),
+            None,
             None,
             None,
         )
@@ -3502,6 +3635,45 @@ async fn select_text(
 }
 
 #[tauri::command]
+fn get_document_outline(
+    window: WebviewWindow,
+    host: State<'_, Supervisor>,
+    key: Envelope,
+    doc_handle: String,
+    include_entities: Option<bool>,
+) -> Result<Value, ErrorCode> {
+    authorize(&window)?;
+    Cursor::new(&key)?;
+    let document = host.current_document(key.epoch, &doc_handle)?;
+    let index = host.academic_index(key.epoch, &doc_handle)?;
+    Ok(json!({
+        "docId": document.doc_id,
+        "pageCount": document.page_count,
+        "pages": (0..document.page_count).map(|page| json!({"pageIndex":page,"displayPage":page + 1})).collect::<Vec<_>>(),
+        "parserVersion": index.parser_version.as_str(),
+        "geometryVersion": index.geometry_version.as_str(),
+        "sections": index.sections.clone(),
+        "entities": if include_entities.unwrap_or(true) { json!(index.entities.clone()) } else { json!([]) },
+    }))
+}
+
+#[tauri::command]
+fn get_entity(
+    window: WebviewWindow,
+    host: State<'_, Supervisor>,
+    key: Envelope,
+    doc_handle: String,
+    entity_id: String,
+) -> Result<Value, ErrorCode> {
+    authorize(&window)?;
+    Cursor::new(&key)?;
+    let document = host.current_document(key.epoch, &doc_handle)?;
+    let index = host.academic_index(key.epoch, &doc_handle)?;
+    let entity = index.entity(&entity_id).ok_or(ErrorCode::NotFound)?;
+    Ok(json!({"docId":document.doc_id,"entity":entity,"mentions":entity.mentions}))
+}
+
+#[tauri::command]
 async fn index_viewport(
     window: WebviewWindow,
     host: State<'_, Supervisor>,
@@ -3833,6 +4005,8 @@ fn main() {
         render_page,
         crop_region,
         select_text,
+        get_document_outline,
+        get_entity,
         cancel_stream,
         resolve_anchor,
         list_backlinks,
@@ -3867,6 +4041,8 @@ fn main() {
         render_page,
         crop_region,
         select_text,
+        get_document_outline,
+        get_entity,
         cancel_stream,
         resolve_anchor,
         list_backlinks

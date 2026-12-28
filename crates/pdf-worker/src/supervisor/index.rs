@@ -127,6 +127,56 @@ impl Supervisor {
         }
         job.visible.get(&index).cloned().ok_or(ErrorCode::Busy)
     }
+
+    /// Build or load the deterministic academic index only after the complete
+    /// text snapshot is durable. The derived result is keyed by docId,
+    /// geometry and parser version in the same private SQLite cache as pages.
+    pub fn academic_index(
+        &self,
+        epoch: u32,
+        handle: &str,
+    ) -> Result<Arc<pdfx_academic::AcademicIndex>, ErrorCode> {
+        let (snapshot, cached) = {
+            let session = self.session.lock().unwrap();
+            session.authorize(epoch, handle)?;
+            if let Some(index) = session.academic.clone() {
+                return Ok(index);
+            }
+            (
+                session.snapshot.clone().ok_or(ErrorCode::StaleHandle)?,
+                self.cache.clone(),
+            )
+        };
+        let store = cached.ok_or(ErrorCode::Busy)?;
+        let index = store.with(&snapshot.data, |db| {
+            if !db
+                .complete(snapshot.data.page_count)
+                .map_err(|_| ErrorCode::Busy)?
+            {
+                return Err(ErrorCode::Busy);
+            }
+            if let Some(index) = db.read_academic().map_err(|_| ErrorCode::IoFailed)? {
+                return Ok(index);
+            }
+            let pages = (0..snapshot.data.page_count as u32)
+                .map(|page| db.read(page).map_err(|_| ErrorCode::IoFailed))
+                .collect::<Result<Vec<_>, _>>()?;
+            let index = pdfx_academic::AcademicIndex::parse(&pages, &snapshot.bytes);
+            db.write_academic(&index).map_err(|_| ErrorCode::IoFailed)?;
+            Ok(index)
+        })?;
+        let index = Arc::new(index);
+        let mut session = self.session.lock().unwrap();
+        if session.epoch == epoch
+            && session
+                .snapshot
+                .as_ref()
+                .is_some_and(|current| current.data.doc_handle == handle)
+        {
+            session.academic = Some(index.clone());
+        }
+        Ok(index)
+    }
 }
 
 impl Session {

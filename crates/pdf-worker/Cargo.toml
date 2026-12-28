@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+pdfx-academic = { path = "../academic" }
 pdfx-geometry = { path = "../geometry" }
 pdfx-paper = { path = "../paper" }
 rusqlite = "0.32.1"

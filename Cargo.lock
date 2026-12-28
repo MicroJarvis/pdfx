@@ -2168,6 +2168,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdfx-academic"
+version = "0.1.0"
+dependencies = [
+ "pdfx-paper",
+ "serde",
+]
+
+[[package]]
 name = "pdfx-assistant"
 version = "0.1.0"
 dependencies = [
@@ -2219,6 +2227,7 @@ dependencies = [
  "lz4_flex",
  "objc2-core-graphics",
  "pdfium-render",
+ "pdfx-academic",
  "pdfx-contracts",
  "pdfx-geometry",
  "pdfx-paper",
