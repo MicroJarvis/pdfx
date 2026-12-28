@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { geometryVersion, pageIndex } from "../src/ipc/region";
 import type { EvidencePill } from "../src/ipc/selection";
 import {
-  cancelTranslation, initialTranslation, previewTranslation, selectionFor, streamTranslation, updateTranslation, verifyTranslationVision,
+  cancelTranslation, documentGlossary, initialTranslation, previewTranslation, selectionFor, streamTranslation, updateTranslation, verifyTranslationVision,
   type Action, type Preview,
 } from "../src/ipc/translate";
 import { TranslatePanel } from "../src/reader/TranslatePanel";
@@ -43,6 +43,31 @@ describe("controlled translation", () => {
     invoke.mockResolvedValueOnce(preview);
     expect(await previewTranslation(selection)).toEqual(preview);
     expect(invoke).toHaveBeenCalledWith("translation_preview", { selection: { ...doc, anchors: ["text_123", "text_2"] } });
+  });
+
+  it("binds glossary changes to the visible document and version without sending PDF data", async () => {
+    const binding = { ...doc, docId: `sha256:${"b".repeat(64)}` as const };
+    const document = { ...binding, pages: ["unrelated"], name: "private" };
+    const edit = { expectedVersion: 3, previous: "energy", replacement: null, visibleBlock: "block" };
+    await documentGlossary(document, edit);
+    expect(invoke).toHaveBeenLastCalledWith("document_glossary", { binding, edit });
+  });
+
+  it("clears cache metadata before a forced stream and ignores a late hit", async () => {
+    const hit = { ...terminal, data: { ...terminal.data, cacheHit: true, blockHash: "block" } };
+    const cached = updateTranslation(partial, { type: "event", event: hit });
+    expect(cached).toMatchObject({ phase: "completed", cacheHit: true, blockHash: "block" });
+    const retryKey = { ...key, streamId: "fresh", requestId: "retry" };
+    const retry = updateTranslation(cached, { type: "start", key: retryKey });
+    expect(retry.cacheHit).toBeUndefined();
+    expect(retry.blockHash).toBeUndefined();
+    expect(updateTranslation(retry, { type: "event", event: hit })).toBe(retry);
+    invoke.mockImplementationOnce(async (command, { input, onEvent }) => {
+      expect(command).toBe("translate_stream");
+      expect(input).toMatchObject({ force: true, key: retryKey, imagePng: null });
+      for (const event of [accepted, delta, terminal]) onEvent.onmessage({ ...event, ...retryKey });
+    });
+    await streamTranslation(selectionFor(doc, [pill]), preview, "zh", retryKey, undefined, vi.fn(), false, true);
   });
 
   it.each(["text", "region", "image"])("streams a %s selection with no unrelated materials", async kind => {

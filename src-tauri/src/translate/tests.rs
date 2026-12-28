@@ -4,6 +4,10 @@ use std::{
     cell::Cell,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
 };
 
@@ -26,6 +30,7 @@ fn sample(route: Route) -> Input {
             epoch: 7,
         },
         confirm_image: false,
+        force: false,
         image_png: None,
         target: Target::Chinese,
     }
@@ -96,33 +101,43 @@ fn mock(
 ) -> (MagpieEndpoint, thread::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = MagpieEndpoint::parse(&listener.local_addr().unwrap().to_string()).unwrap();
-    let handle = thread::spawn(move || {
-        let verified = || {
-            let (mut stream, _) = listener.accept().unwrap();
-            request(&mut stream, "GET /api/hello ");
-            response(
-                &mut stream,
-                "application/json",
-                r#"{"name":"magpie","version":"mock"}"#,
-            );
-            stream
-        };
-        let mut catalogue = verified();
-        request(&mut catalogue, "GET /v1/models ");
-        response(
-            &mut catalogue,
-            "application/json",
-            r#"{"data":[{"id":"fast"}]}"#,
-        );
-        let Some(frames) = frames else {
-            return String::new();
-        };
-        let mut stream = verified();
-        let body = request(&mut stream, &format!("POST {} ", protocol.path()));
-        response(&mut stream, "text/event-stream", &frames);
-        body
-    });
+    let handle = thread::spawn(move || serve(&listener, protocol, frames, &AtomicUsize::new(0)));
     (endpoint, handle)
+}
+
+fn serve(
+    listener: &TcpListener,
+    protocol: Protocol,
+    frames: Option<String>,
+    requests: &AtomicUsize,
+) -> String {
+    let verified = || {
+        let (mut stream, _) = listener.accept().unwrap();
+        request(&mut stream, "GET /api/hello ");
+        requests.fetch_add(1, Ordering::SeqCst);
+        response(
+            &mut stream,
+            "application/json",
+            r#"{"name":"magpie","version":"mock"}"#,
+        );
+        stream
+    };
+    let mut catalogue = verified();
+    request(&mut catalogue, "GET /v1/models ");
+    requests.fetch_add(1, Ordering::SeqCst);
+    response(
+        &mut catalogue,
+        "application/json",
+        r#"{"data":[{"id":"fast"}]}"#,
+    );
+    let Some(frames) = frames else {
+        return String::new();
+    };
+    let mut stream = verified();
+    let body = request(&mut stream, &format!("POST {} ", protocol.path()));
+    requests.fetch_add(1, Ordering::SeqCst);
+    response(&mut stream, "text/event-stream", &frames);
+    body
 }
 
 fn frames(protocol: Protocol, text: &str, complete: bool) -> String {
@@ -159,6 +174,7 @@ fn replay(protocol: Protocol, reply: &str, mode: &str) -> Vec<Value> {
         &input,
         &control,
         &SyntheticVisionProbes::default(),
+        None,
         || current.get(),
         |event| {
             if event["type"] == "delta" {
@@ -198,7 +214,7 @@ fn verified_loopback_translates_on_all_three_protocols() {
         assert_eq!(events[1]["data"]["text"], "能量为");
         assert_eq!(
             events.last().unwrap()["data"],
-            json!({"state":"completed","text":"能量为$E=mc^2$ [1]。"})
+            json!({"state":"completed","cacheHit":false,"blockHash":null,"text":"能量为$E=mc^2$ [1]。"})
         );
     }
 }
@@ -339,13 +355,13 @@ fn no_text_requires_verified_vision_and_exact_crop() {
         input.preview.image_digest = Some(sha256(png));
         input.image_png = Some(png.to_vec());
         assert!(matches!(
-            input.material(&Shield::default()),
+            input.material(&Shield::default(), &[]),
             Err(ErrorCode::Denied)
         ));
         input.confirm_image = true;
         input.image_png = Some(vec![1, 2]);
         assert!(matches!(
-            input.material(&Shield::default()),
+            input.material(&Shield::default(), &[]),
             Err(ErrorCode::Denied)
         ));
         input.image_png = Some(png.to_vec());
@@ -367,6 +383,7 @@ fn no_text_requires_verified_vision_and_exact_crop() {
             &input,
             &StreamControl::new(),
             &probes,
+            None,
             || true,
             |e| events.push(e),
         );
@@ -397,6 +414,7 @@ fn live_academic_translation() {
         &input,
         &StreamControl::new(),
         &SyntheticVisionProbes::default(),
+        None,
         || true,
         |event| events.push(event),
     );
@@ -408,4 +426,126 @@ fn live_academic_translation() {
     assert_eq!(terminal["state"], "completed");
     let text = terminal["text"].as_str().unwrap();
     assert!(text.contains("$E=mc^2$") && text.contains("[1]"));
+}
+
+#[test]
+fn stale_glossary_binding_and_protected_whitespace() {
+    let binding = Binding {
+        epoch: 7,
+        doc_handle: "test".into(),
+        doc_id: "old".into(),
+    };
+    assert_eq!(binding.validate("new"), Err(ErrorCode::StaleHandle));
+    let hash = |s| Shield::new(s, "PX").block_hash();
+    assert_eq!(hash("The  cat"), hash("The cat"));
+    assert_ne!(hash("The $x + y$"), hash("The $x  + y$"));
+}
+
+#[test]
+fn persistent_hits_and_unrelated_edits_skip_every_http_request() {
+    use pdfx_library::translation::Rule;
+    let protocol = Protocol::OpenAiResponses;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "pdfx-translate-{}-{}.sqlite",
+        std::process::id(),
+        addr.port()
+    ));
+    let endpoint = MagpieEndpoint::parse(&addr.to_string()).unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let requests = count.clone();
+    let server = thread::spawn(move || {
+        ["甲", "乙", "丙", "丁", "戊", "己", "庚"].map(|answer| {
+            serve(
+                &listener,
+                protocol,
+                Some(frames(protocol, answer, true)),
+                &requests,
+            )
+        })
+    });
+    let translate = |doc: &str, source: &str, force: bool, hit: bool, answer: &str| {
+        let mut input = sample(Route::resolve(&endpoint, settings(protocol)).unwrap());
+        input.preview.source = source.into();
+        input.preview.context = "The neural network.".into();
+        input.force = force;
+        let mut events = vec![];
+        let before = count.load(Ordering::SeqCst);
+        run(
+            &endpoint,
+            &input,
+            &StreamControl::new(),
+            &SyntheticVisionProbes::default(),
+            Some((&PaperLibrary::new(path.clone()), doc)),
+            || true,
+            |event| events.push(event),
+        );
+        let calls = count.load(Ordering::SeqCst) - before;
+        println!("{doc} {source} force={force} cacheHit={hit} HTTP={calls}");
+        assert_eq!(calls, if hit { 0 } else { 4 });
+        let terminal = &events.last().unwrap()["data"];
+        assert_eq!(terminal["state"], "completed", "{events:?}");
+        assert_eq!(terminal["cacheHit"], hit);
+        assert_eq!(terminal["text"], format!("能量为{answer}"));
+        assert_eq!(terminal["blockHash"].as_str().unwrap().len(), 64);
+        if hit {
+            assert_eq!(events.len(), 3);
+            assert_eq!(events[1]["data"]["text"], terminal["text"]);
+        }
+    };
+    let a = "A baseline study.";
+    let b = "A separate paragraph.";
+    translate("first", a, false, false, "甲");
+    translate("first", "A  baseline study.", false, true, "甲");
+    translate("first", b, false, false, "乙");
+    let result = PaperLibrary::new(path.clone())
+        .glossary(
+            "first",
+            Some(Edit {
+                expected_version: 0,
+                previous: Some("baseline".into()),
+                visible_block: None,
+                replacement: Some(Rule {
+                    source_term: "baseline".into(),
+                    target_term: "基准".into(),
+                    case_sensitive: false,
+                    whole_word: true,
+                }),
+            }),
+        )
+        .unwrap();
+    assert_eq!(result.invalidated, 1);
+    translate("first", b, false, true, "乙");
+    translate("first", a, false, false, "丙");
+    translate("first", a, true, false, "丁");
+    translate("first", a, false, true, "丁");
+    translate("other", a, false, false, "戊");
+    let lib = PaperLibrary::new(path.clone());
+    for (version, answer) in [(1, "己"), (2, "庚")] {
+        let add = version == 2;
+        let edit = Edit {
+            expected_version: version,
+            previous: (!add).then(|| "baseline".into()),
+            replacement: add.then(|| Rule {
+                source_term: "study".into(),
+                target_term: "研究".into(),
+                case_sensitive: false,
+                whole_word: true,
+            }),
+            visible_block: None,
+        };
+        let changed = lib.glossary("first", Some(edit)).unwrap();
+        assert_eq!(changed.invalidated, 1);
+        translate("first", b, false, true, "乙");
+        translate("first", a, false, false, answer);
+        translate("first", a, false, true, answer);
+    }
+    let prompts = server.join().unwrap();
+    assert!(!prompts[5].contains("基准") && prompts[6].contains("研究"));
+    assert!(prompts[0].contains("基线") && prompts[4].contains("基线"));
+    assert!(!prompts[1].contains("基线"));
+    assert!(prompts[2].contains("基准") && prompts[3].contains("基准"));
+    assert!(prompts.iter().all(|body| !body.contains("神经网络")));
+    std::fs::remove_file(path).unwrap();
 }

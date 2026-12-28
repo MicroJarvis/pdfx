@@ -33,6 +33,17 @@ impl Shield {
         result
     }
 
+    // Whitespace between words is insignificant, but cached restored formulas
+    // and references must match the original bytes exactly.
+    pub fn block_hash(&self) -> String {
+        let text = pdfx_library::translation::normalize(&self.masked);
+        super::sha256(
+            serde_json::json!([text, self.values])
+                .to_string()
+                .as_bytes(),
+        )
+    }
+
     pub fn decoder(&self) -> Decoder<'_> {
         Decoder {
             values: &self.values,

@@ -7,12 +7,13 @@ import {
   type Preview, type StreamKey, type Target,
 } from "../ipc/translate";
 import type { Bounds, Layout } from "./layout";
-import { CropOriginal, TranslatePanel } from "./TranslatePanel";
+import { CropOriginal, DocumentGlossary, TranslatePanel } from "./TranslatePanel";
 import "./translate.css";
 
 function problem(code: string) {
   switch (code) {
     case "PLACEHOLDER_MISMATCH": return "公式或引用校验失败，已丢弃译文。请核对原文。";
+    case "IO_FAILED": return "无法读写本地翻译缓存，请检查磁盘空间和权限。";
     case "BUSY": return "当前页文字索引尚未就绪，请稍后重试。";
     case "DENIED": return "框选区域无文字层，当前模型未确认支持图片。请在 Agent 设置中验证视觉能力。";
     case "NOT_FOUND": return "未找到可用模型或选区。请检查 Agent 模型设置并重新选择。";
@@ -58,6 +59,8 @@ export function TranslateBubble({ doc, pills, pages, box, close, openPreview }: 
   const [error, setError] = useState("");
   const [target, setTarget] = useState<Target>("zh");
   const [copied, setCopied] = useState("");
+  const [glossaryBusy, setGlossaryBusy] = useState(false);
+  const [stale, setStale] = useState(false);
   const [state, dispatch] = useReducer(updateTranslation, initialTranslation);
   const root = useRef<HTMLDivElement>(null);
   const active = useRef<StreamKey | null>(null);
@@ -103,13 +106,15 @@ export function TranslateBubble({ doc, pills, pages, box, close, openPreview }: 
   }
 
   async function send() {
-    if (!preview || active.current || (preview.imageDigest && (!confirmImage || vision !== "supported"))) return;
+    if (!preview || glossaryBusy || active.current || (preview.imageDigest && (!confirmImage || vision !== "supported"))) return;
     const key = { requestId: crypto.randomUUID(), streamId: crypto.randomUUID(), epoch: doc.epoch };
     active.current = key;
+    setCopied("");
+    setStale(false);
     setConfirmImage(false);
     dispatch({ type: "start", key });
     try {
-      await streamTranslation(selection, preview, target, key, anchor.bytes, dispatch, confirmImage);
+      await streamTranslation(selection, preview, target, key, anchor.bytes, dispatch, confirmImage, state.phase !== "ready");
     } catch (e) {
       dispatch({ type: "failure", key, error: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -125,9 +130,12 @@ export function TranslateBubble({ doc, pills, pages, box, close, openPreview }: 
     {streaming && <small role="status">正在翻译…</small>}
     {state.phase === "cancelled" && <small role="status">已取消翻译</small>}
     {state.error && <p role="alert">{problem(state.error)}</p>}
+    {state.phase === "completed" && !preview?.imageDigest && <small className="translate-cache" role="status">
+      {stale ? "术语已更新 · 当前译文待刷新" : state.cacheHit ? "缓存命中 · 未请求模型" : "新译文 · 已缓存"}
+    </small>}
     {state.text && <p>{state.text}</p>}
   </>;
-  const canSend = state.phase === "ready" || state.phase === "failed" || state.phase === "cancelled";
+  const canSend = !streaming;
   return <div ref={root} className={`translate-box ${panel ? "translate-panel" : "translate-bubble"}${compact ? " compact" : ""}`}
     role="region" aria-label={panel ? "翻译对照" : "选区翻译"}
     style={panel ? undefined : bubblePosition(anchor, pages, box, compact)}>
@@ -151,8 +159,11 @@ export function TranslateBubble({ doc, pills, pages, box, close, openPreview }: 
       </>}
       {state.phase === "ready" && <>
         {preview.context && <details><summary>随选区发送的完整句子</summary><p>{preview.context}</p></details>}
-        <small>本机 Magpie 可能将选区及上下文转发至远端模型并消耗额度。无对话历史。</small>
+        <small>本机 Magpie 可能将选区、上下文和命中术语转发至远端模型并消耗额度。无对话历史。</small>
+        {!preview.imageDigest && <small>原文与译文保存在本机，命中缓存时不发送。</small>}
       </>}
+      {!preview.imageDigest && <DocumentGlossary doc={doc} block={state.blockHash ?? null}
+        streaming={streaming} onBusy={setGlossaryBusy} onInvalidate={() => setStale(true)} />}
       {preview.imageDigest && canSend && <>
         {vision === "unavailable" && <p role="alert">{problem("DENIED")}</p>}
         {vision === "supported" && <label className="translate-consent">
@@ -166,15 +177,17 @@ export function TranslateBubble({ doc, pills, pages, box, close, openPreview }: 
             <option value="zh">简体中文</option><option value="en">English</option>
           </select>
         </>}
-        {canSend && <button className="translate-primary" onClick={send}
-          disabled={Boolean(preview.imageDigest && (vision !== "supported" || !confirmImage))}>
-          {state.phase === "ready" ? "确认翻译" : "重新翻译"}
-        </button>}
+
         {streaming && state.key && <button onClick={() => { cancel(); dispatch({ type: "cancel", key: state.key! }); }}>取消翻译</button>}
         {state.phase === "completed" && <button onClick={async () => {
           try { await navigator.clipboard.writeText(state.text); setCopied("已复制"); }
           catch { setCopied("复制失败，请手动选择译文"); }
         }}>{copied || "复制译文"}</button>}
+        {canSend && <button className="translate-primary" onClick={send}
+          title={state.phase === "completed" ? "重新请求模型，可能消耗额度" : undefined}
+          disabled={glossaryBusy || Boolean(preview.imageDigest && (vision !== "supported" || !confirmImage))}>
+          {state.phase === "ready" ? "确认翻译" : stale ? "刷新关联段落" : "重新翻译"}
+        </button>}
       </div>
     </>}
   </div>;

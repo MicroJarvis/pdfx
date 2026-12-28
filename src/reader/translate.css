@@ -64,3 +64,16 @@
   .translate-heading b { flex-basis: 100%; }
   .translate-heading button { padding-inline: 4px; }
 }
+
+.translate-box .translate-cache { color: #155949; font-weight: 600; }
+.translate-glossary { flex: none; border-top: 1px solid #e7ece9; margin-top: 8px; }
+.translate-glossary fieldset { min-width: 0; border: 0; margin: 0; padding: 0; }
+.term-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr)); gap: 6px; }
+.term-fields input { min-width: 0; font: inherit; padding: 6px; border: 1px solid #cbd9d2; border-radius: 6px; }
+.term-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: 6px 0; font-size: 12px; }
+.term-controls input { accent-color: #155949; vertical-align: middle; }
+.term-controls button:last-child { margin-left: auto; }
+.translate-glossary ul { max-height: 185px; overflow: auto; margin: 6px 0 0; padding: 0; }
+.translate-glossary li { display: flex; align-items: center; flex-wrap: wrap; padding: 6px 0; border-top: 1px solid #e7ece9; }
+.translate-glossary li div { flex: 1 1 110px; min-width: 0; }
+.translate-glossary li button { padding: 5px; font-size: 12px; }

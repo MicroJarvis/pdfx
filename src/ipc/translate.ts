@@ -7,13 +7,28 @@ type Selection = Pick<Document, "epoch" | "docHandle"> & { anchors: string[] };
 type Route = { slot: "primary" | "translation"; modelId: string; protocol: Protocol; origin: string };
 export type Preview = { source: string; context: string; imageDigest: string | null; route: Route };
 export type Target = "zh" | "en";
+export type Rule = { sourceTerm: string; targetTerm: string; caseSensitive: boolean; wholeWord: boolean };
+export type Glossary = {
+  glossaryVersion: number;
+  terms: (Rule & { origin: "user" | "builtin"; updatedAt: number })[];
+  invalidated: number;
+  visibleInvalidated: boolean;
+};
+type Edit = { expectedVersion: number; previous: string | null; replacement: Rule | null; visibleBlock: string | null };
+
+export function documentGlossary(
+  { docId, docHandle, epoch }: Pick<Document, "docId" | "docHandle" | "epoch">, edit: Edit | null = null,
+): Promise<Glossary> {
+  return invoke("document_glossary", { binding: { docId, docHandle, epoch }, edit });
+}
+
 export type StreamKey = { requestId: string; streamId: string; epoch: number };
 type Packet = StreamKey & { v: 1; seq: number } & (
   | { type: "accepted"; data: Route }
   | { type: "delta"; data: { text: string } }
   | { type: "terminal"; data:
     | { state: "cancelled" }
-    | { state: "completed"; text: string }
+    | { state: "completed"; text: string; cacheHit?: boolean; blockHash?: string | null }
     | { state: "failed"; code: string; fallback?: string } }
 );
 
@@ -42,6 +57,8 @@ export type Translation = {
   phase: "ready" | "streaming" | "completed" | "cancelled" | "failed";
   text: string;
   error: string;
+  cacheHit?: boolean;
+  blockHash?: string | null;
   key?: StreamKey;
   seq: number;
 };
@@ -75,20 +92,22 @@ export function updateTranslation(state: Translation, action: Action): Translati
   if (e.type === "terminal") {
     if (e.data.state === "cancelled") return { ...next, phase: "cancelled", text: "" };
     if (e.data.state === "failed" && typeof e.data.code === "string") return failed(e.data.code);
-    if (e.data.state === "completed" && state.text && e.data.text === state.text) return { ...next, phase: "completed" };
+    if (e.data.state === "completed" && state.text && e.data.text === state.text) return {
+      ...next, phase: "completed", cacheHit: e.data.cacheHit === true, blockHash: e.data.blockHash ?? null,
+    };
   }
   return failed("PROTOCOL_ERROR");
 }
 
 export async function streamTranslation(
   selection: Selection, preview: Preview, target: Target, key: StreamKey, crop: Uint8Array | undefined,
-  dispatch: (action: Action) => void, confirmImage = false,
+  dispatch: (action: Action) => void, confirmImage = false, force = false,
 ) {
   if (key.epoch !== selection.epoch) throw new Error("STALE_HANDLE");
   if (preview.imageDigest && (!crop?.length || !confirmImage)) throw new Error("DENIED");
   if (preview.imageDigest && crop && crop.length > 5 * 1024 * 1024) throw new Error("LIMIT");
   const input = {
-    key, selection, preview, target, confirmImage,
+    key, selection, preview, target, confirmImage, ...(force ? { force } : {}),
     imagePng: preview.imageDigest && crop ? Array.from(crop) : null,
   };
   let ended = false;

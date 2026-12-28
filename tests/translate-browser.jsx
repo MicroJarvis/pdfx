@@ -10,7 +10,10 @@ const page = { pageIndex: 0, geometryVersion, cropBox, mediaBox: cropBox, userUn
 const route = { origin: "http://127.0.0.1:3425", slot: "translation", modelId: "Mock", protocol: "open-ai-responses" };
 const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), c => c.charCodeAt(0));
 const sends = [], cancels = [], checks = [];
-let vision = false, pendingCrop;
+let vision = false, pendingCrop, finish = false;
+let glossaryVersion = 0;
+let terms = [{ sourceTerm: "baseline", targetTerm: "基线", caseSensitive: false, wholeWord: true, origin: "builtin", updatedAt: 1 }];
+const edits = [];
 
 function packet(key, data, bytes = []) {
   const header = new TextEncoder().encode(JSON.stringify({ envelope: { ...key, seq: 1 },
@@ -47,16 +50,42 @@ window.__TAURI_INTERNALS__ = {
       case "translation_preview": return { route, context: "", ...(selection.anchors[0] === "crop_sample"
         ? { source: "", imageDigest: "digest" } : { source: "The proof follows.", imageDigest: null }) };
       case "translation_vision": checks.push(args); return vision;
+      case "document_glossary": {
+        check(args.binding.docId === docId && args.binding.docHandle === "doc" && args.binding.epoch === selectionEpoch,
+          "wrong glossary binding");
+        const { edit } = args;
+        if (edit) {
+          check(edit.expectedVersion === glossaryVersion, "wrong glossary version");
+          edits.push(edit);
+          terms = terms.filter(term => term.sourceTerm !== edit.previous);
+          if (edit.replacement) terms.unshift({ ...edit.replacement, origin: "user", updatedAt: 2 });
+          glossaryVersion++;
+        }
+        const affected = glossaryVersion === 1 && edit?.visibleBlock === "hash";
+        return { terms, glossaryVersion, invalidated: affected ? 1 : 0, visibleInvalidated: affected };
+      }
       case "translate_stream":
         sends.push(input);
         onEvent.onmessage({ v: 1, ...input.key, seq: 0, type: "accepted", data: route });
         onEvent.onmessage({ v: 1, ...input.key, seq: 1, type: "delta", data: { text: "证明如下。" } });
+        if (finish) {
+          onEvent.onmessage({ v: 1, ...input.key, seq: 2, type: "terminal",
+            data: { state: "completed", text: "证明如下。", blockHash: "hash", cacheHit: !input.force } });
+          return;
+        }
         return new Promise(() => {});
       case "cancel_translation": cancels.push(key); return true;
       default: throw new Error(cmd);
     }
   },
 };
+
+let selectionEpoch;
+function fill(label, text) {
+  const field = document.querySelector(`input[aria-label="${label}"]`);
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, text);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+}
 
 const find = selector => document.querySelector(selector);
 const rect = selector => find(selector).getBoundingClientRect();
@@ -176,6 +205,38 @@ async function run() {
   release();
   await wait();
   check(!find(".translate-box"), "late crop reopened a dismissed translation");
+  finish = true;
+  await select(false);
+  await click("确认翻译");
+  selectionEpoch = sends.at(-1).selection.epoch;
+  check(find(".translate-cache").textContent.includes("缓存命中") && !sends.at(-1).force, "missing cache badge");
+  await click("对照翻译");
+  await click(".translate-glossary summary");
+  await measure();
+  geometry();
+  check(find(".translate-glossary").textContent.includes("内置"), "missing builtins");
+  fill("原词", "proof");
+  fill("译法", "证明");
+  await wait();
+  await click("添加术语");
+  check(edits.length === 1 && edits[0].previous === null && edits[0].replacement.targetTerm === "证明" &&
+    find(".translate-glossary").textContent.includes("1 条关联缓存已失效") &&
+    find(".translate-cache").textContent.includes("待刷新") && sends.length === 7, "bad invalidation or unsolicited refresh");
+  await click("刷新关联段落");
+  check(sends.length === 8 && sends.at(-1).force && find(".translate-cache").textContent.includes("新译文"), "refresh missed");
+  await click('[aria-label="编辑 proof"]');
+  fill("原词", "Test");
+  fill("译法", "测试");
+  await click(".term-controls input");
+  await click("保存修改");
+  check(edits[1].previous === "proof" && edits[1].replacement.caseSensitive && edits[1].replacement.sourceTerm === "Test",
+    "editing lost match options");
+  await click('[aria-label="删除 Test"]');
+  check(edits[2].previous === "Test" && !edits[2].replacement && !find('[aria-label="编辑 Test"]') &&
+    find(".translate-glossary").textContent.includes("0 条关联缓存已失效") && sends.length === 8, "delete triggered inference");
+  await click("重新翻译");
+  check(sends.length === 9 && sends.at(-1).force && sends.at(-1).key.streamId !== sends[7].key.streamId, "did not force new stream");
+  await escape();
   document.body.dataset.result = "pass";
 }
 run().catch(error => { document.body.dataset.result = String(error); });

@@ -14,6 +14,10 @@ use super::{
 use pdfx_assistant::{
     MagpieEndpoint, PromptMaterial, StreamEventKind, stream_protocol_with_history_streaming,
 };
+use pdfx_library::{
+    PaperLibrary,
+    translation::{Block, Edit, Glossary, normalize},
+};
 use pdfx_pdf_worker::sha256;
 use serde::{Deserialize, Serialize};
 use shield::Shield;
@@ -65,12 +69,55 @@ pub(super) struct Preview {
     image_digest: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Binding {
+    epoch: u32,
+    doc_handle: String,
+    doc_id: String,
+}
+
+impl Binding {
+    fn validate(&self, current_id: &str) -> Result<(), ErrorCode> {
+        if self.doc_id != current_id {
+            return Err(ErrorCode::StaleHandle);
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub(super) async fn document_glossary(
+    window: WebviewWindow,
+    host: State<'_, Supervisor>,
+    library: State<'_, PaperLibrary>,
+    binding: Binding,
+    edit: Option<Edit>,
+) -> Result<Glossary, ErrorCode> {
+    authorize(&window)?;
+    let host = host.inner().clone();
+    let library = library.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let doc = host.current_document(binding.epoch, &binding.doc_handle)?;
+        binding.validate(doc.doc_id.as_str())?;
+        doc.check_access()?;
+        let result = library.glossary(doc.doc_id.as_str(), edit)?;
+        if host.epoch() != binding.epoch {
+            return Err(ErrorCode::StaleHandle);
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|_| ErrorCode::IoFailed)?
+}
+
 fn prepare(
     host: &Supervisor,
     runtime: &GatewayRuntime,
     selection: &Selection,
-) -> Result<(MagpieEndpoint, Preview), ErrorCode> {
+) -> Result<(MagpieEndpoint, Preview, String), ErrorCode> {
     let doc = host.current_document(selection.epoch, &selection.doc_handle)?;
+    doc.check_access()?;
     let endpoint = discover_endpoint(None)?.endpoint;
     let route = Route::resolve(&endpoint, load_gateway_settings(&pdfx_settings_path())?)?;
     let preview = registered_preview(
@@ -83,7 +130,7 @@ fn prepare(
                 .map(|page| page.translation_excerpt(bbox, selected))
         },
     )?;
-    Ok((endpoint, preview))
+    Ok((endpoint, preview, doc.doc_id.as_str().to_owned()))
 }
 
 fn registered_preview(
@@ -171,7 +218,7 @@ pub(super) async fn translation_preview(
     selection: Selection,
 ) -> Result<Preview, ErrorCode> {
     authorize(&window)?;
-    prepare(&host, &runtime, &selection).map(|(_, preview)| preview)
+    prepare(&host, &runtime, &selection).map(|(_, preview, _)| preview)
 }
 
 // Preview verification has no PNG or inference input. The streaming path
@@ -185,7 +232,7 @@ pub(super) async fn translation_vision(
     preview: Preview,
 ) -> Result<bool, ErrorCode> {
     authorize(&window)?;
-    let (endpoint, registered) = prepare(&host, &runtime, &selection)?;
+    let (endpoint, registered, _) = prepare(&host, &runtime, &selection)?;
     if preview != registered || registered.image_digest.is_none() {
         return Err(ErrorCode::Conflict);
     }
@@ -247,10 +294,16 @@ pub(super) struct Input {
     target: Target,
     key: StreamKey,
     confirm_image: bool,
+    #[serde(default)]
+    force: bool,
 }
 
 impl Input {
-    fn material(&self, shield: &Shield) -> Result<PromptMaterial, ErrorCode> {
+    fn material(
+        &self,
+        shield: &Shield,
+        terms: &[(String, String)],
+    ) -> Result<PromptMaterial, ErrorCode> {
         let target = match self.target {
             Target::Chinese => "Simplified Chinese",
             Target::English => "English",
@@ -274,8 +327,8 @@ impl Input {
             if self.image_png.is_some() || self.confirm_image {
                 return Err(ErrorCode::Denied);
             }
-            ("Translate only the selection field. Context is read-only. Copy every ⟦PXn⟧ token literally, once, in the original order. Never include context tokens.",
-                json!({"selection":shield.masked,"context":Shield::new(&self.preview.context,"CTX").masked}).to_string())
+            ("Translate only the selection field. Context is read-only. Use glossary [source, target] pairs where applicable to the target language. Copy every ⟦PXn⟧ token literally, once, in the original order. Never include context tokens.",
+                json!({"selection":shield.masked,"glossary":terms,"context":Shield::new(&self.preview.context,"CTX").masked}).to_string())
         };
         Ok(PromptMaterial {
             system: Some(format!(
@@ -309,6 +362,7 @@ fn run(
     input: &Input,
     control: &StreamControl,
     probes: &SyntheticVisionProbes,
+    cache: Option<(&PaperLibrary, &str)>,
     current: impl Fn() -> bool,
     mut send: impl FnMut(Value),
 ) {
@@ -324,6 +378,8 @@ fn run(
             "epoch":epoch,"seq":seq,"type":kind,"data":data}));
         seq += 1;
     };
+    let mut cache_hit = false;
+    let mut block_hash = None;
     let mut damaged = false;
     let mut translated = String::new();
     let mut execute = || -> Result<(), ErrorCode> {
@@ -331,7 +387,44 @@ fn run(
             return Err(ErrorCode::Cancelled);
         }
         let shield = Shield::new(&input.preview.source, "PX");
-        let material = input.material(&shield)?;
+        let lookup =
+            if let Some((library, doc)) = cache.filter(|_| input.preview.image_digest.is_none()) {
+                if input.image_png.is_some() || input.confirm_image {
+                    return Err(ErrorCode::Denied);
+                }
+                let block = Block {
+                    doc,
+                    target: match input.target {
+                        Target::Chinese => "zh",
+                        Target::English => "en",
+                    },
+                    model_key: json!(["translation-v2", route]).to_string(),
+                    hash: shield.block_hash(),
+                    source: normalize(&input.preview.source),
+                };
+                let lookup = library.lookup(&block, input.force)?;
+                if control.is_cancelled() || !current() {
+                    return Err(ErrorCode::Cancelled);
+                }
+                block_hash = Some(block.hash.clone());
+                if let Some(text) = &lookup.cached {
+                    cache_hit = true;
+                    translated.clone_from(text);
+                    emit("accepted", json!(route));
+                    if control.is_cancelled() || !current() {
+                        return Err(ErrorCode::Cancelled);
+                    }
+                    emit("delta", json!({"text":text}));
+                    return Ok(());
+                }
+                Some((library, block, lookup))
+            } else {
+                None
+            };
+        let terms = lookup
+            .as_ref()
+            .map_or(&[][..], |(_, _, lookup)| lookup.terms.as_slice());
+        let material = input.material(&shield, terms)?;
         let catalogue = assistant_models(endpoint)?;
         let model = catalogue
             .data
@@ -412,17 +505,27 @@ fn run(
                 }
             },
         )?;
-        result
+        result?;
+        if control.is_cancelled() || !current() {
+            return Err(ErrorCode::Cancelled);
+        }
+        if let Some((library, block, lookup)) = lookup {
+            library.store_translation(&block, &lookup, &translated)?;
+        }
+        Ok(())
     };
     let result = execute();
-    let terminal = if !current() || result == Err(ErrorCode::Cancelled) {
+    let terminal = if !current()
+        || result == Err(ErrorCode::Cancelled)
+        || (result.is_ok() && control.is_cancelled())
+    {
         json!({"state":"cancelled"})
     } else if damaged {
         json!({"state":"failed","code":"PLACEHOLDER_MISMATCH","fallback":input.preview.source})
     } else if let Err(code) = result {
         json!({"state":"failed","code":code})
     } else {
-        json!({"state":"completed","text":translated})
+        json!({"state":"completed","text":translated,"cacheHit":cache_hit,"blockHash":block_hash})
     };
     emit("terminal", terminal);
 }
@@ -447,6 +550,7 @@ pub(super) async fn translate_stream(
     window: WebviewWindow,
     host: State<'_, Supervisor>,
     runtime: State<'_, GatewayRuntime>,
+    library: State<'_, PaperLibrary>,
     input: Input,
     on_event: Channel<Value>,
 ) -> Result<(), ErrorCode> {
@@ -455,7 +559,8 @@ pub(super) async fn translate_stream(
         return Err(ErrorCode::StaleHandle);
     }
     // Reconstruct trusted material and freeze the route shown at confirmation.
-    let (endpoint, preview) = prepare(&host, &runtime, &input.selection)?;
+    let library = library.inner().clone();
+    let (endpoint, preview, doc_id) = prepare(&host, &runtime, &input.selection)?;
     if input.preview != preview {
         return Err(ErrorCode::Conflict);
     }
@@ -473,6 +578,7 @@ pub(super) async fn translate_stream(
             &input,
             &control,
             &probes,
+            Some((&library, &doc_id)),
             || host.epoch() == input.selection.epoch,
             |event| {
                 if on_event.send(event).is_err() {

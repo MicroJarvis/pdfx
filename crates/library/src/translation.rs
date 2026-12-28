@@ -1,0 +1,422 @@
+//! One glossary per immutable PDF. Only the main process supplies document IDs.
+use super::{PaperLibrary, now_millis};
+use pdfx_contracts::ErrorCode;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS document_glossaries(
+  doc_sha256 TEXT PRIMARY KEY, glossary_version INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS glossary_terms(
+  doc_sha256 TEXT NOT NULL, source_term TEXT NOT NULL, target_term TEXT NOT NULL,
+  origin TEXT NOT NULL, case_sensitive INTEGER NOT NULL, whole_word INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL, PRIMARY KEY(doc_sha256,source_term)
+);
+CREATE TABLE IF NOT EXISTS glossary_changes(
+  doc_sha256 TEXT NOT NULL, glossary_version INTEGER NOT NULL,
+  old_source TEXT, new_source TEXT, invalidated INTEGER NOT NULL,
+  PRIMARY KEY(doc_sha256,glossary_version)
+);
+CREATE TABLE IF NOT EXISTS translations(
+  doc_sha256 TEXT NOT NULL, target_lang TEXT NOT NULL, model_key TEXT NOT NULL,
+  block_hash TEXT NOT NULL, glossary_version INTEGER NOT NULL,
+  normalized_source TEXT NOT NULL, matched_terms TEXT NOT NULL, translation TEXT NOT NULL,
+  PRIMARY KEY(doc_sha256,target_lang,model_key,block_hash,glossary_version)
+);";
+
+const BUILTINS: &[(&str, &str)] = &[
+    ("ablation study", "消融实验"),
+    ("attention mechanism", "注意力机制"),
+    ("baseline", "基线"),
+    ("confidence interval", "置信区间"),
+    ("gradient descent", "梯度下降"),
+    ("large language model", "大语言模型"),
+    ("loss function", "损失函数"),
+    ("neural network", "神经网络"),
+    ("overfitting", "过拟合"),
+    ("regularization", "正则化"),
+    ("standard deviation", "标准差"),
+    ("training set", "训练集"),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Rule {
+    pub source_term: String,
+    pub target_term: String,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Term {
+    #[serde(flatten)]
+    pub rule: Rule,
+    pub origin: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Edit {
+    pub expected_version: i64,
+    pub previous: Option<String>,
+    pub replacement: Option<Rule>,
+    pub visible_block: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Glossary {
+    pub glossary_version: i64,
+    pub terms: Vec<Term>,
+    pub invalidated: usize,
+    pub visible_invalidated: bool,
+}
+
+pub fn normalize(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+impl Rule {
+    fn validated(mut self) -> Result<Self, ErrorCode> {
+        for text in [&mut self.source_term, &mut self.target_term] {
+            if text.len() > 160
+                || text.trim().is_empty()
+                || text.contains(['⟦', '⟧'])
+                || text.chars().any(char::is_control)
+            {
+                return Err(ErrorCode::BadInput);
+            }
+            *text = normalize(text);
+        }
+        Ok(self)
+    }
+
+    fn matches(&self, text: &str, folded: &str) -> bool {
+        let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let lower;
+        let (haystack, needle) = if self.case_sensitive {
+            (text, self.source_term.as_str())
+        } else {
+            lower = self.source_term.to_lowercase();
+            (folded, lower.as_str())
+        };
+        haystack.match_indices(needle).any(|(start, found)| {
+            !self.whole_word
+                || (!haystack[..start].chars().next_back().is_some_and(word)
+                    && !haystack[start + found.len()..]
+                        .chars()
+                        .next()
+                        .is_some_and(word))
+        })
+    }
+}
+
+impl Glossary {
+    // Prefer user decisions and longer phrases. Cap both count and UTF-8 payload.
+    pub fn matching(&self, source: &str) -> Vec<(&str, &str)> {
+        let folded = source.to_lowercase();
+        let mut remaining = 1024;
+        self.terms
+            .iter()
+            .filter_map(|term| {
+                let rule = &term.rule;
+                let json_len = |s: &str| s.len() + s.matches(['"', '\\']).count();
+                let size = json_len(&rule.source_term) + json_len(&rule.target_term) + 9;
+                if size > remaining || !rule.matches(source, &folded) {
+                    return None;
+                }
+                remaining -= size;
+                Some((rule.source_term.as_str(), rule.target_term.as_str()))
+            })
+            .take(16)
+            .collect()
+    }
+}
+
+fn io(_: rusqlite::Error) -> ErrorCode {
+    ErrorCode::IoFailed
+}
+
+fn snapshot(db: &Connection, doc: &str) -> rusqlite::Result<Glossary> {
+    if db.execute(
+        "INSERT OR IGNORE INTO document_glossaries VALUES(?1,0)",
+        [doc],
+    )? == 1
+    {
+        let now = now_millis();
+        for (source, target) in BUILTINS {
+            db.execute(
+                "INSERT INTO glossary_terms VALUES(?1,?2,?3,'builtin',0,1,?4)",
+                params![doc, source, target, now],
+            )?;
+        }
+    }
+    let glossary_version = db.query_row(
+        "SELECT glossary_version FROM document_glossaries WHERE doc_sha256=?1",
+        [doc],
+        |row| row.get(0),
+    )?;
+    let mut stmt = db.prepare("SELECT source_term,target_term,origin,case_sensitive,whole_word,updated_at
+        FROM glossary_terms WHERE doc_sha256=?1 ORDER BY origin DESC,length(source_term) DESC,source_term")?;
+    let terms = stmt
+        .query_map([doc], |row| {
+            Ok(Term {
+                rule: Rule {
+                    source_term: row.get(0)?,
+                    target_term: row.get(1)?,
+                    case_sensitive: row.get(3)?,
+                    whole_word: row.get(4)?,
+                },
+                origin: row.get(2)?,
+                updated_at: row.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Glossary {
+        glossary_version,
+        terms,
+        invalidated: 0,
+        visible_invalidated: false,
+    })
+}
+
+impl PaperLibrary {
+    fn translation_db(&self) -> Result<Connection, ErrorCode> {
+        let db = self.connection().map_err(|_| ErrorCode::IoFailed)?;
+        db.execute_batch(SCHEMA).map_err(io)?;
+        Ok(db)
+    }
+
+    pub fn glossary(&self, doc: &str, edit: Option<Edit>) -> Result<Glossary, ErrorCode> {
+        let mut db = self.translation_db()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(io)?;
+        let mut book = snapshot(&tx, doc).map_err(io)?;
+        if let Some(edit) = edit {
+            if edit.expected_version != book.glossary_version {
+                return Err(ErrorCode::Conflict);
+            }
+            let old = edit
+                .previous
+                .as_ref()
+                .map(|key| {
+                    book.terms
+                        .iter()
+                        .find(|t| &t.rule.source_term == key)
+                        .map(|t| &t.rule)
+                        .ok_or(ErrorCode::NotFound)
+                })
+                .transpose()?;
+            let new = edit.replacement.map(Rule::validated).transpose()?;
+            if old.is_none() && new.is_none() {
+                return Err(ErrorCode::BadInput);
+            }
+            if old == new.as_ref() {
+                tx.commit().map_err(io)?;
+                return Ok(book);
+            }
+            if let Some(rule) = old {
+                tx.execute(
+                    "DELETE FROM glossary_terms WHERE doc_sha256=?1 AND source_term=?2",
+                    params![doc, rule.source_term],
+                )
+                .map_err(io)?;
+            }
+            if let Some(rule) = &new {
+                if old.is_none() && book.terms.len() >= 512 {
+                    return Err(ErrorCode::Limit);
+                }
+                if book.terms.iter().any(|t| {
+                    Some(&t.rule) != old
+                        && (t.rule.source_term == rule.source_term
+                            || ((!t.rule.case_sensitive || !rule.case_sensitive)
+                                && t.rule.source_term.to_lowercase()
+                                    == rule.source_term.to_lowercase()))
+                }) {
+                    return Err(ErrorCode::Conflict);
+                }
+                tx.execute(
+                    "INSERT INTO glossary_terms VALUES(?1,?2,?3,'user',?4,?5,?6)",
+                    params![
+                        doc,
+                        rule.source_term,
+                        rule.target_term,
+                        rule.case_sensitive,
+                        rule.whole_word,
+                        now_millis()
+                    ],
+                )
+                .map_err(io)?;
+            }
+
+            let (invalidated, visible) =
+                invalidate(&tx, doc, old, new.as_ref(), edit.visible_block.as_deref())
+                    .map_err(io)?;
+            tx.execute(
+                "UPDATE document_glossaries SET glossary_version=glossary_version+1 WHERE doc_sha256=?1",
+                [doc],
+            ).map_err(io)?;
+            tx.execute(
+                "INSERT INTO glossary_changes VALUES(?1,?2,?3,?4,?5)",
+                params![
+                    doc,
+                    book.glossary_version + 1,
+                    edit.previous,
+                    new.as_ref().map(|r| &r.source_term),
+                    invalidated
+                ],
+            )
+            .map_err(io)?;
+            book = snapshot(&tx, doc).map_err(io)?;
+            book.invalidated = invalidated;
+            book.visible_invalidated = visible;
+        }
+        tx.commit().map_err(io)?;
+        Ok(book)
+    }
+}
+
+// A new term cannot be found in the cached match summary. Check the original
+// against both rules, including changed word boundaries, before deleting rows.
+fn invalidate(
+    tx: &rusqlite::Transaction<'_>,
+    doc: &str,
+    old: Option<&Rule>,
+    new: Option<&Rule>,
+    visible_block: Option<&str>,
+) -> rusqlite::Result<(usize, bool)> {
+    let mut affected = Vec::new();
+    let mut visible = false;
+    let mut stmt = tx.prepare(
+        "SELECT rowid,block_hash,normalized_source FROM translations WHERE doc_sha256=?1",
+    )?;
+    let mut rows = stmt.query([doc])?;
+    while let Some(row) = rows.next()? {
+        let source: String = row.get(2)?;
+        let folded = source.to_lowercase();
+        if old
+            .into_iter()
+            .chain(new)
+            .any(|rule| rule.matches(&source, &folded))
+        {
+            affected.push(row.get::<_, i64>(0)?);
+            let hash: String = row.get(1)?;
+            visible |= visible_block == Some(hash.as_str());
+        }
+    }
+    let mut remove = tx.prepare("DELETE FROM translations WHERE rowid=?1")?;
+    for row in &affected {
+        remove.execute([row])?;
+    }
+    Ok((affected.len(), visible))
+}
+
+pub struct Block<'a> {
+    pub doc: &'a str,
+    pub target: &'a str,
+    pub model_key: String,
+    pub hash: String,
+    pub source: String,
+}
+
+pub struct Lookup {
+    pub version: i64,
+    pub terms: Vec<(String, String)>,
+    pub cached: Option<String>,
+}
+
+impl PaperLibrary {
+    pub fn lookup(&self, block: &Block<'_>, force: bool) -> Result<Lookup, ErrorCode> {
+        let mut db = self.translation_db()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(io)?;
+        let book = snapshot(&tx, block.doc).map_err(io)?;
+        let terms = book.matching(&block.source);
+        // An older version remains effective until a matching edit deletes the row.
+        let cached = if force {
+            None
+        } else {
+            tx.query_row(
+                "SELECT translation FROM translations
+                WHERE doc_sha256=?1 AND target_lang=?2 AND model_key=?3 AND block_hash=?4
+                AND glossary_version<=?5 AND normalized_source=?6 AND matched_terms=?7
+                ORDER BY glossary_version DESC LIMIT 1",
+                params![
+                    block.doc,
+                    block.target,
+                    block.model_key,
+                    block.hash,
+                    book.glossary_version,
+                    block.source,
+                    summary(&terms)
+                ],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(io)?
+        };
+        tx.commit().map_err(io)?;
+        Ok(Lookup {
+            version: book.glossary_version,
+            terms: terms
+                .into_iter()
+                .map(|(s, t)| (s.into(), t.into()))
+                .collect(),
+            cached,
+        })
+    }
+
+    pub fn store_translation(
+        &self,
+        block: &Block<'_>,
+        lookup: &Lookup,
+        text: &str,
+    ) -> Result<(), ErrorCode> {
+        let mut db = self.translation_db()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(io)?;
+        let book = snapshot(&tx, block.doc).map_err(io)?;
+        let terms = book.matching(&block.source);
+        // An edit racing a stream may have changed the prompt while it was in flight.
+        if book.glossary_version < lookup.version
+            || !terms
+                .iter()
+                .copied()
+                .eq(lookup.terms.iter().map(|(s, t)| (s.as_str(), t.as_str())))
+        {
+            return Err(ErrorCode::Conflict);
+        }
+        tx.execute("DELETE FROM translations WHERE doc_sha256=?1 AND target_lang=?2 AND model_key=?3 AND block_hash=?4",
+            params![block.doc,block.target,block.model_key,block.hash]).map_err(io)?;
+        tx.execute(
+            "INSERT INTO translations VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                block.doc,
+                block.target,
+                block.model_key,
+                block.hash,
+                book.glossary_version,
+                block.source,
+                summary(&terms),
+                text
+            ],
+        )
+        .map_err(io)?;
+        tx.commit().map_err(io)
+    }
+}
+
+// Control characters are forbidden in rules, so separators are unambiguous.
+fn summary(terms: &[(&str, &str)]) -> String {
+    terms.iter().map(|(s, t)| format!("{s}\t{t}\n")).collect()
+}
+
+#[cfg(test)]
+mod tests;

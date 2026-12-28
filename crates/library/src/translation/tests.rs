@@ -1,0 +1,276 @@
+use super::*;
+use std::{fs, path::PathBuf};
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "pdfx-{name}-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+    fn library(&self) -> PaperLibrary {
+        PaperLibrary::new(self.0.join("papers.sqlite"))
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn rule(s: &str, t: &str) -> Rule {
+    Rule {
+        source_term: s.into(),
+        target_term: t.into(),
+        case_sensitive: false,
+        whole_word: true,
+    }
+}
+fn edit(version: i64, previous: Option<&str>, replacement: Option<Rule>) -> Option<Edit> {
+    Some(Edit {
+        expected_version: version,
+        previous: previous.map(String::from),
+        replacement,
+        visible_block: Some("a".into()),
+    })
+}
+fn block(hash: &str, source: &str) -> Block<'static> {
+    Block {
+        doc: "first",
+        target: "zh",
+        model_key: "translation/model".into(),
+        hash: hash.into(),
+        source: normalize(source),
+    }
+}
+fn save(lib: &PaperLibrary, b: &Block<'_>) {
+    let query = lib.lookup(b, false).unwrap();
+    lib.store_translation(b, &query, "译文").unwrap();
+}
+fn hit(lib: &PaperLibrary, b: &Block<'_>) -> bool {
+    lib.lookup(b, false).unwrap().cached.as_deref() == Some("译文")
+}
+
+#[test]
+fn edits_are_atomic_persistent_and_scan_old_and_new_matches_only() {
+    let f = Fixture::new("glossary-crud");
+    let lib = f.library();
+    let a = block("a", "A   CAT.");
+    let b = block("b", "category and cat_food");
+    let c = block("c", "new dog");
+    for row in [&a, &b, &c] {
+        save(&lib, row);
+    }
+    let initial = lib.glossary("first", None).unwrap();
+    assert_eq!(initial.glossary_version, 0);
+    assert!(
+        initial
+            .terms
+            .iter()
+            .all(|term| term.origin == "builtin" && term.updated_at > 0)
+    );
+    let add = lib
+        .glossary("first", edit(0, None, Some(rule("cat", "猫"))))
+        .unwrap();
+    assert_eq!(
+        (
+            add.glossary_version,
+            add.invalidated,
+            add.visible_invalidated
+        ),
+        (1, 1, true)
+    );
+    assert!(!hit(&lib, &a) && hit(&lib, &b) && hit(&lib, &c));
+    save(&lib, &a);
+    for invalid in [
+        edit(0, Some("cat"), None),
+        edit(1, Some("cat"), Some(rule("Baseline", "基础"))),
+    ] {
+        assert_eq!(
+            lib.glossary("first", invalid).unwrap_err(),
+            ErrorCode::Conflict
+        );
+    }
+    assert_eq!(
+        lib.glossary("first", edit(1, None, Some(rule(" ", "x"))))
+            .unwrap_err(),
+        ErrorCode::BadInput
+    );
+    assert!(hit(&lib, &a));
+    let rename = f
+        .library()
+        .glossary("first", edit(1, Some("cat"), Some(rule("dog", "狗"))))
+        .unwrap();
+    assert_eq!((rename.glossary_version, rename.invalidated), (2, 2));
+    assert!(!hit(&lib, &a) && hit(&lib, &b) && !hit(&lib, &c));
+    assert_eq!(rename.terms[0].origin, "user");
+    let log: (String, String) = lib
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT old_source,new_source FROM glossary_changes
+         WHERE doc_sha256='first' AND glossary_version=2",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(log, ("cat".into(), "dog".into()));
+    save(&lib, &c);
+    let translate = lib
+        .glossary("first", edit(2, Some("dog"), Some(rule("dog", "犬"))))
+        .unwrap();
+    assert_eq!(translate.invalidated, 1);
+    assert!(!translate.visible_invalidated);
+    assert_eq!(
+        lib.lookup(&c, false).unwrap().terms,
+        [("dog".into(), "犬".into())]
+    );
+    save(&lib, &c);
+    let delete = lib.glossary("first", edit(3, Some("dog"), None)).unwrap();
+    assert_eq!((delete.glossary_version, delete.invalidated), (4, 1));
+    assert!(hit(&lib, &b) && !hit(&lib, &c));
+    lib.glossary("first", edit(4, Some("baseline"), None))
+        .unwrap();
+    assert!(
+        f.library()
+            .glossary("first", None)
+            .unwrap()
+            .matching("baseline")
+            .is_empty()
+    );
+    assert_eq!(
+        lib.glossary("other", None).unwrap().matching("baseline"),
+        [("baseline", "基线")]
+    );
+}
+
+#[test]
+fn scoped_cache_guards_racing_streams_and_replaces_only_successful_results() {
+    let f = Fixture::new("glossary-scope");
+    let lib = f.library();
+    let mut b = block("a", "Test");
+    let original = lib.lookup(&b, false).unwrap();
+    save(&lib, &b);
+    b.doc = "other";
+    assert!(!hit(&lib, &b));
+    save(&lib, &b);
+    b.doc = "first";
+    b.target = "en";
+    assert!(!hit(&lib, &b));
+    b.target = "zh";
+    b.model_key = "primary/model".into();
+    assert!(!hit(&lib, &b));
+    b.model_key = "translation/model".into();
+    assert!(lib.lookup(&b, true).unwrap().cached.is_none());
+    assert!(hit(&lib, &b));
+    lib.glossary("first", edit(0, None, Some(rule("test", "测试"))))
+        .unwrap();
+    assert_eq!(
+        lib.store_translation(&b, &original, "old"),
+        Err(ErrorCode::Conflict)
+    );
+    assert!(!hit(&lib, &b));
+    b.doc = "other";
+    assert!(hit(&lib, &b));
+    b.doc = "first";
+    let valid = lib.lookup(&b, false).unwrap();
+    lib.glossary("first", edit(1, None, Some(rule("unrelated", "无关"))))
+        .unwrap();
+    lib.store_translation(&b, &valid, "译文").unwrap();
+    assert!(hit(&lib, &b));
+}
+
+#[test]
+fn matching_respects_case_boundaries_and_prompt_budget() {
+    let mut book = Glossary {
+        glossary_version: 0,
+        terms: vec![],
+        invalidated: 0,
+        visible_invalidated: false,
+    };
+    let mut rule = rule("X", "变量");
+    rule.case_sensitive = true;
+    assert!(!rule.matches("x X1 _X", ""));
+    assert!(rule.matches("(X)", ""));
+    rule.whole_word = false;
+    assert!(rule.matches("XX", ""));
+    let mut source = String::new();
+    for i in 0..32 {
+        rule.source_term = format!("X{i}");
+        source.push_str(&format!(" X{i} "));
+        book.terms.push(Term {
+            rule: rule.clone(),
+            origin: "user".into(),
+            updated_at: 1,
+        });
+    }
+    assert_eq!(book.matching(&source).len(), 16);
+    for t in &mut book.terms {
+        t.rule.target_term = "字".repeat(50);
+    }
+    assert!(summary(&book.matching(&source)).len() <= 1024);
+}
+
+#[test]
+fn corrupt_cache_is_backed_up_and_original_pdf_bytes_never_change() {
+    let f = Fixture::new("glossary-recovery");
+    let pdf = f.0.join("paper.pdf");
+    let bytes = include_bytes!("../../../../tests/rotations.pdf");
+    fs::write(&pdf, bytes).unwrap();
+    let before = fs::metadata(&pdf).unwrap().modified().unwrap();
+    let lib = f.library();
+    lib.upsert_open("first", &pdf, 4, "Title").unwrap();
+    let a = block("a", "baseline");
+    save(&lib, &a);
+    assert!(hit(&lib, &a));
+    lib.glossary("first", edit(0, Some("baseline"), None))
+        .unwrap();
+    let db = f.0.join("papers.sqlite");
+    fs::write(&db, b"invalid sqlite").unwrap();
+    assert!(!hit(&f.library(), &a));
+    assert_eq!(
+        fs::read(db.with_extension("corrupt")).unwrap(),
+        b"invalid sqlite"
+    );
+    assert_eq!(lib.glossary("first", None).unwrap().glossary_version, 0);
+    assert_eq!(fs::read(&pdf).unwrap(), bytes);
+    assert_eq!(fs::metadata(&pdf).unwrap().modified().unwrap(), before);
+}
+
+#[test]
+fn simultaneous_writers_cannot_overwrite_a_newer_glossary() {
+    let f = Fixture::new("glossary-race");
+    let lib = f.library();
+    let b = block("a", "baseline");
+    save(&lib, &b);
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let writes = ["甲", "乙"].map(|target| {
+            let start = &start;
+            let lib = &lib;
+            scope.spawn(move || {
+                start.wait();
+                lib.glossary(
+                    "first",
+                    edit(0, Some("baseline"), Some(rule("baseline", target))),
+                )
+            })
+        });
+        let results = writes.map(|write| write.join().unwrap());
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| matches!(r, Err(ErrorCode::Conflict)))
+                .count(),
+            1
+        );
+    });
+    assert_eq!(lib.glossary("first", None).unwrap().glossary_version, 1);
+    assert!(!hit(&lib, &b));
+}

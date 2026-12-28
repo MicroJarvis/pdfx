@@ -9,6 +9,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+pub mod translation;
+
 pub mod pages {
     use pdfx_contracts::{ErrorCode, PageIndex};
 
