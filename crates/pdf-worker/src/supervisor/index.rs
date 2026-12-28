@@ -38,6 +38,7 @@ pub(super) struct Job {
     revision: u32,
     window: watch::Sender<Window>,
     _cancel: oneshot::Sender<()>,
+    graphics: HashMap<u32, Arc<Vec<[f64; 4]>>>,
     pub(super) visible: HashMap<u32, Arc<PageText>>,
     pub(super) status: IndexStatus,
 }
@@ -73,6 +74,7 @@ impl Supervisor {
         if changed {
             job.status.ready = false;
             job.visible.clear();
+            job.graphics.clear();
             job.window.send_replace(Window { rev, first, last });
         }
         Ok(job.status.clone())
@@ -87,7 +89,7 @@ impl Supervisor {
         doc_id: &str,
         index: u32,
     ) -> Result<Vec<pdfx_paper::Paragraph>, ErrorCode> {
-        let (page, size) = {
+        let (page, graphics, size) = {
             let session = self.session.lock().unwrap();
             PageIndex::new(index, session.authorize(epoch, handle)?)?;
             let doc = &session
@@ -108,10 +110,11 @@ impl Supervisor {
             }
             (
                 job.visible.get(&index).cloned().ok_or(ErrorCode::Busy)?,
+                job.graphics.get(&index).cloned().ok_or(ErrorCode::Busy)?,
                 doc.pages[index as usize].visual_points(),
             )
         };
-        Ok(page.translation_blocks(size))
+        Ok(page.translation_blocks_with_graphics(size, &graphics))
     }
 
     pub fn text_page(
@@ -218,6 +221,7 @@ impl Job {
                     job.status.error = Some(error);
                     job.status.ready = false;
                     job.visible.clear();
+                    job.graphics.clear();
                 }
             }
         });
@@ -227,6 +231,7 @@ impl Job {
             window: tx,
             _cancel: stop,
             visible: HashMap::new(),
+            graphics: HashMap::new(),
             status: IndexStatus {
                 open_us,
                 ..IndexStatus::default()
@@ -323,6 +328,7 @@ impl Run {
                             .contains(&id)
                 });
                 let mut visible = HashMap::new();
+                let mut graphics = HashMap::new();
                 let mut context = Context::default();
                 let mut count = 0;
                 for &id in &wanted {
@@ -334,7 +340,9 @@ impl Run {
                         break;
                     }
                     if id < done {
-                        let page = store.with(&self.snap.data, |db| db.read(id).map_err(io))?;
+                        let (page, bounds) =
+                            store.with(&self.snap.data, |db| db.read(id).map_err(io))?;
+                        graphics.insert(id, Arc::new(bounds));
                         count += page.glyphs.len();
                         visible.insert(id, Arc::new(page));
                     } else {
@@ -395,11 +403,13 @@ impl Run {
                 for &id in &wanted {
                     if id >= done {
                         visible.insert(id, Arc::new(pending[&id].finish(&context)));
+                        graphics.insert(id, Arc::new(pending[&id].graphics.clone()));
                     }
                 }
                 self.publish(|job| {
                     if *job.window.borrow() == window {
                         job.visible = visible;
+                        job.graphics = graphics;
                         job.status.ready = true;
                         job.status.cached = cached;
                         job.status.pages = done as usize;
@@ -462,7 +472,7 @@ impl Run {
             };
             self.features.clear();
             store.with(&self.snap.data, |db| {
-                let tx = db.stage(&pages, parsed.as_deref()).map_err(io)?;
+                let tx = db.stage(&pages, &pending, parsed.as_deref()).map_err(io)?;
                 // Invalidation and publication share a linearization point.
                 // A cancelled batch drops its transaction without a commit.
                 self.publish(|job| {

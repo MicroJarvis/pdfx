@@ -484,5 +484,221 @@ mod tests {
         data.push(0);
         assert!(decode::<PageText>(&data).is_err());
     }
+
+    #[test]
+    fn attaches_local_superscript_markers_to_their_body_line() {
+        let mut glyphs = vec![];
+        for (i, ch) in "Author".chars().enumerate() {
+            let x = 40. + i as f64 * 6.;
+            glyphs.push(Glyph {
+                raw: glyphs.len() as u32,
+                ch,
+                bbox: [x / 600., 92. / 800., (x + 5.) / 600., 100. / 800.],
+                turn: 0,
+                baseline: 100.,
+                em: 10.,
+            });
+        }
+        glyphs.push(Glyph {
+            raw: glyphs.len() as u32,
+            ch: '†',
+            bbox: [77. / 600., 92. / 800., 81. / 600., 96. / 800.],
+            turn: 0,
+            baseline: 96.,
+            em: 5.,
+        });
+        let page = Layout::new(0, glyphs, [600., 800.]).finish(&Context::default());
+        assert_eq!(page.text, "Author†");
+        assert_eq!(page.lines.len(), 1);
+        page.validate(0).unwrap();
+    }
+
+    #[test]
+    fn local_scripts_keep_raw_coordinates_and_do_not_bridge_columns() {
+        for (ch, dy) in [
+            ('†', -3.6),
+            ('∗', -4.),
+            ('*', -4.8),
+            ('§', -4.5),
+            ('°', -4.),
+            ('‡', -4.2),
+            ('1', -4.),
+            ('2', 4.),
+        ] {
+            let mut glyphs = layout(&[
+                ("First Author", 40, 100),
+                ("Second Author", 330, 100),
+                ("Another line", 40, 112),
+            ])
+            .finish(&Context::default())
+            .glyphs;
+            let raw = glyphs.len() as u32;
+            for (id, x) in [(raw, 113.), (raw + 1, 227.)] {
+                glyphs.push(Glyph {
+                    raw: id,
+                    ch,
+                    bbox: [
+                        x / 600.,
+                        (96. + dy) / 800.,
+                        (x + 4.) / 600.,
+                        (100. + dy) / 800.,
+                    ],
+                    turn: 0,
+                    baseline: 100. + dy,
+                    em: 7.,
+                });
+            }
+            let page = Layout::new(0, glyphs, [600., 800.]).finish(&Context::default());
+            page.validate(0).unwrap();
+            let (index, g) = page.locate(page.offsets(raw).next().unwrap()).unwrap();
+            assert_eq!(g.baseline, 100. + dy);
+            assert_eq!(page.lines[index].glyphs.len(), 13);
+            let (alone, _) = page.locate(page.offsets(raw + 1).next().unwrap()).unwrap();
+            assert_eq!(page.lines[alone].glyphs.len(), 1);
+            let blocks = page.translation_blocks([600., 800.]);
+            let author = blocks
+                .iter()
+                .find(|p| p.source.starts_with("First Author"))
+                .unwrap();
+            assert!(author.source.contains(ch));
+            assert_eq!(author.lines[0][2], 117. / 600.);
+            assert!(author.limits[0][2] <= 227. / 600.);
+        }
+    }
+
+    #[test]
+    fn numbered_headings_and_overlapping_justified_lines_survive_near_rules() {
+        let mut glyphs = layout(&[
+            ("1", 40, 60),
+            ("Introduction", 58, 60),
+            ("Some words", 40, 100),
+            ("are justified", 111, 100),
+            ("Another line", 40, 108),
+        ])
+        .finish(&Context::default())
+        .glyphs;
+        glyphs.iter_mut().find(|g| g.baseline == 100.).unwrap().bbox[3] = 101. / 800.;
+        let rule = [0.04, 110. / 800., 0.50, 111. / 800.];
+        let page = Layout::new(0, glyphs, [600., 800.])
+            .with_graphics(&[rule])
+            .finish(&Context::default());
+        let blocks = page.translation_blocks_with_graphics([600., 800.], &[rule]);
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks[0].source.ends_with("Introduction"));
+        assert_eq!(blocks[1].lines.len(), 2);
+        assert!(blocks[1].source.contains("justified"));
+        assert_eq!(blocks[1].limits[1][3], rule[1]);
+    }
+
+    #[test]
+    fn partial_rules_do_not_split_a_table_or_extend_it_into_the_next_column() {
+        let rules = [
+            [0.05, 0.11, 0.46, 0.112],
+            [0.22, 0.13, 0.46, 0.132],
+            [0.54, 0.15, 0.95, 0.152],
+            [0.051, 0.16, 0.46, 0.162],
+            [0.05, 0.28, 0.46, 0.282],
+        ];
+        let page = layout(&[
+            ("Above the table", 60, 75),
+            ("Column title", 60, 103),
+            ("Base LM", 60, 160),
+            ("Adjacent prose", 340, 160),
+            ("Below the table", 60, 245),
+        ])
+        .with_graphics(&rules)
+        .finish(&Context::default());
+        assert!(page.text.contains("Base LM"));
+        let blocks = page.translation_blocks([600., 800.]);
+        let sources: Vec<_> = blocks.iter().map(|b| b.source.as_str()).collect();
+        assert_eq!(sources.len(), 3);
+        for prose in ["Above the table", "Adjacent prose", "Below the table"] {
+            assert!(sources.contains(&prose), "{sources:?}");
+        }
+    }
+
+    #[test]
+    fn tall_tables_need_a_divided_header_and_repeated_cell_rows() {
+        for bottom in [0.62, 0.82] {
+            let rules = [
+                [0.05, 0.12, 0.49, 0.122],
+                [0.23, 0.15, 0.49, 0.152],
+                [0.05, 0.18, 0.49, 0.182],
+                [0.05, bottom, 0.49, bottom + 0.002],
+            ];
+            let last = (bottom * 800.) as u32 - 20;
+            let rows = [
+                ("Model family", 45, 113),
+                ("Base LM", 45, 170),
+                ("Text scores", 175, 170),
+                ("Large LM", 45, 300),
+                ("More scores", 175, 300),
+                ("Fine tuning", 45, last),
+                ("Final score", 175, last),
+                ("Adjacent prose", 330, 170),
+                ("Following prose", 45, last + 50),
+            ];
+            let page = layout(&rows)
+                .with_graphics(&rules)
+                .finish(&Context::default());
+            let blocks = page.translation_blocks([600., 800.]);
+            assert_eq!(blocks.len(), 2);
+            for text in ["Adjacent prose", "Following prose"] {
+                assert!(blocks.iter().any(|b| b.source == text));
+            }
+
+            let mut no_header = rules;
+            no_header[1] = [0.23, 0.25, 0.49, 0.252];
+            assert_eq!(layout(&rows).with_graphics(&no_header).graphics, no_header);
+            let prose = layout(&[
+                ("The results are shown in the figure.", 45, 170),
+                ("More results appear in the appendix.", 45, last),
+                ("Adjacent prose", 330, 170),
+                ("Adjacent prose", 330, last),
+            ]);
+            assert_eq!(prose.with_graphics(&rules).graphics, rules);
+        }
+    }
+
+    #[test]
+    fn sparse_rows_need_matching_columns_and_no_intervening_prose() {
+        let rules = [
+            [0.05, 0.12, 0.95, 0.122],
+            [0.45, 0.15, 0.95, 0.152],
+            [0.05, 0.18, 0.95, 0.182],
+            [0.05, 0.78, 0.95, 0.782],
+        ];
+        let mut rows = vec![
+            ("Results", 330, 110),
+            ("Small model", 50, 170),
+            ("First run", 330, 170),
+            ("Large model", 50, 190),
+            ("Next run", 430, 190),
+        ];
+        assert_eq!(layout(&rows).with_graphics(&rules).graphics, rules);
+        rows[4].1 = 336;
+        assert_eq!(
+            layout(&rows).with_graphics(&rules).graphics.len(),
+            rules.len() + 1
+        );
+        rows.push(("We compare the models on another dataset.", 50, 470));
+        assert_eq!(layout(&rows).with_graphics(&rules).graphics, rules);
+    }
+
+    #[test]
+    fn ruled_table_keeps_cell_labels_selectable_but_unmasked() {
+        let rules = [0.11, 0.14, 0.19].map(|y| [0.05, y, 0.7, y + 0.002]);
+        let page = layout(&[
+            ("Column title", 60, 105),
+            ("Experimental results", 60, 133),
+            ("Outside the table", 60, 170),
+        ])
+        .with_graphics(&rules)
+        .finish(&Context::default());
+        assert!(page.text.contains("Experimental results"));
+        let blocks = page.translation_blocks([600., 800.]);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].source, "Outside the table");
+    }
 }
 pub mod academic;

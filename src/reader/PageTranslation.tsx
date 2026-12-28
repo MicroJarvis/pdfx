@@ -79,43 +79,67 @@ type Ink = { x: number; y: number; w: number; h: number };
 // A form or page-sized background can hide multiple paints behind one PDFium
 // object. Sample both long edges of each actual run in backing-store pixels.
 // If the two sides disagree, leave that region in the original raster.
-function paperColors(page: HTMLElement, lines: Ink[], vertical: boolean) {
+export function paperColors(page: HTMLElement, lines: Ink[], vertical: boolean) {
   const origin = page.getBoundingClientRect();
   const tiles = Array.from(page.querySelectorAll<HTMLCanvasElement>("canvas[data-view]"), tile => {
     const box = tile.getBoundingClientRect();
     return { tile, x: box.left - origin.left, y: box.top - origin.top, sx: tile.width / box.width, sy: tile.height / box.height };
   });
-  return lines.map(line => {
-    let color: number[] | undefined;
+  return lines.map(source => {
+    // The mode is stable when a nearby row contributes many different
+    // antialiasing shades. A second flat fill persists across the band.
+    const counts = new Map<number,number>();
+    const bands: { pixels: Uint32Array; length: number; depth: number }[] = [];
     const coverage = [0, 0];
     for (const { tile, x, y, sx, sy } of tiles) {
-      const left = (line.x - x) * sx, right = left + line.w * sx;
-      const top = (line.y - y) * sy, bottom = top + line.h * sy;
+      const left = (source.x - x) * sx, right = left + source.w * sx;
+      const top = (source.y - y) * sy, bottom = top + source.h * sy;
       const start = Math.max(0, Math.floor(vertical ? top : left));
       const end = Math.min(vertical ? tile.height : tile.width, Math.ceil(vertical ? bottom : right));
       if (start >= end) continue;
-      const edges = [Math.floor(vertical ? left : top) - 1, Math.ceil(vertical ? right : bottom)];
+      const edges = [Math.floor(vertical ? left : top) - 2, Math.ceil(vertical ? right : bottom) - 1];
       for (const [side, edge] of edges.entries()) {
-        if (edge < 0 || edge >= (vertical ? tile.width : tile.height)) continue;
+        const limit = vertical ? tile.width : tile.height;
+        const bandStart = Math.max(0, edge);
+        const bandEnd = Math.min(limit, edge + 3);
+        if (bandStart >= bandEnd) continue;
         const ctx = tile.getContext("2d")!;
-        const { data } = vertical ? ctx.getImageData(edge, start, 1, end - start) : ctx.getImageData(start, edge, end - start, 1);
-        const rgb = [0,1,2].map(c => {
-          const values = Array.from({ length: end - start }, (_, i) => data[i*4+c]!).sort((a,b) => a-b);
-          return values[values.length >> 1]!;
-        });
-        color ??= rgb;
-        let different = 0;
-        for (let i = 0; i < data.length; i += 4) {
-          if (color.some((channel,c) => Math.abs(data[i+c]! - channel) > 24)) different++;
+        let data: Uint8ClampedArray;
+        try {
+          data = vertical
+            ? ctx.getImageData(bandStart, start, bandEnd - bandStart, end - start).data
+            : ctx.getImageData(start, bandStart, end - start, bandEnd - bandStart).data;
+        } catch {
+          return undefined;
         }
-        // Allow sparse antialiasing from adjacent text, not a second fill.
-        if (different > (end - start) * .08) return undefined;
+        const pixels = new Uint32Array(data.buffer);
+        bands.push({ pixels, length: end-start, depth: bandEnd-bandStart });
+        for (const pixel of pixels) counts.set(pixel, (counts.get(pixel) ?? 0)+1);
         coverage[side] = coverage[side]! + (end - start) / (vertical ? sy : sx);
       }
     }
     // Wait for all tiles spanned by the line before deciding it is safe.
-    if (!color || coverage.some(n => n + .01 < (vertical ? line.h : line.w))) return undefined;
-    return { background: "rgb(" + color.join(",") + ")", color: color[1]! > 130 ? "#171b1b" : "white" };
+    if (!counts.size || coverage.some(n => n + .01 < (vertical ? source.h : source.w))) return undefined;
+    let paper = 0, peak = 0;
+    for (const [pixel,count] of counts) if (count > peak) { paper = pixel; peak = count; }
+    const rgb = [paper & 255, (paper >>> 8) & 255, (paper >>> 16) & 255];
+    for (const { pixels, length, depth } of bands) {
+      let run = 0;
+      for (let i=0; i<length; i++) {
+        let solid = true;
+        const first = pixels[vertical ? i*depth : i]!;
+        for (let j=0; j<depth; j++) {
+          const pixel = pixels[vertical ? i*depth+j : j*length+i]!;
+          if (pixel !== first || rgb.every((c,k) => Math.abs(((pixel >>> (8*k)) & 255) - c) <= 34)) {
+            solid = false;
+            break;
+          }
+        }
+        run = solid ? run+1 : 0;
+        if (run > Math.max(5,length*.15)) return undefined;
+      }
+    }
+    return { background: "rgb(" + rgb.join(",") + ")", color: rgb[1]! > 130 ? "#171b1b" : "white" };
   });
 }
 
@@ -125,33 +149,77 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
   const root = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const [paper, setPaper] = useState<ReturnType<typeof paperColors>>([]);
-  const lines = useMemo(() => block.lines.map(([l,t,r,b]) => {
-    const w = (r-l)*width, h = (b-t)*height;
-    return { x: l*width, y: t*height, w, h, length: block.turn % 2 ? h : w, size: block.turn % 2 ? w : h };
-  }), [block, width, height]);
+  const vertical = block.turn % 2 !== 0;
+  const lines = useMemo(() => block.lines.map(([l,t,r,b],i) => {
+    const ink = { x: l*width, y: t*height, w: (r-l)*width, h: (b-t)*height };
+    const advance = vertical ? ink.h : ink.w;
+    const size = vertical ? ink.w : ink.h;
+    const pad = Math.min(3, Math.max(2, size*.14));
+    const [left,top,right,bottom] = block.limits?.[i] ?? [0,0,1,1];
+    // The backing store is integral while fitted pages can have fractional
+    // dimensions. Reserve the extra pixel at a fractional hard boundary.
+    const extent = (a: number, b: number, low: number, high: number, scale: number) => {
+      const start = Math.abs(Math.round(scale)-scale)<.01 ? low*scale : Math.ceil(low*scale+.5);
+      const end = Math.abs(Math.round(scale)-scale)<.01 ? high*scale : Math.floor(high*scale-.5);
+      return [Math.max(Math.min(a*scale,start), Math.round(a*scale-pad)),
+        Math.min(Math.max(b*scale,end), Math.round(b*scale+pad))] as const;
+    };
+    const [x,endX] = extent(l,r,left,right,width);
+    const [y,endY] = extent(t,b,top,bottom,height);
+    const w = endX-x, h = endY-y;
+    // A short sign or conjunction can otherwise lose a whole ideograph to
+    // the wrap tolerance. Keep a full pixel of clearance at each end.
+    const length = advance < 2.5*size ? Math.max(advance, Math.min(advance+1, (vertical ? h : w)-2)) : advance;
+    const low = vertical ? left*width : top*height;
+    const high = vertical ? right*width : bottom*height;
+    return { x, y, w, h, length, size, ink, room: vertical ? w : h, low, high };
+  }), [block, width, height, vertical]);
   useLayoutEffect(() => {
     const page = root.current!.parentElement!;
-    const sample = () => setPaper(paperColors(page, lines, block.turn % 2 !== 0));
+    const sample = () => setPaper(paperColors(page, lines.map(line => line.ink), vertical));
     sample();
     const observer = new MutationObserver(sample);
     observer.observe(page, { attributes: true, attributeFilter: ["data-view"], subtree: true });
     return () => observer.disconnect();
-  }, [lines, block.turn]);
+  }, [lines, vertical]);
   const weight = block.heading ? 600 : 400;
   const fit = useMemo(() => {
     const ctx = document.createElement("canvas").getContext("2d")!;
-    return typeset(lines.map(l => l.length), Math.min(...lines.map(l => l.size)), text, (s, size) => {
+    const heights = lines.map(l => l.size).sort((a, b) => a - b);
+    const median = heights[Math.floor(heights.length / 2)] ?? 1;
+    return typeset(lines.map(l => l.length), median, text, (s, size) => {
       ctx.font = weight + " " + size + "px system-ui, sans-serif";
       return ctx.measureText(s).width;
     });
   }, [lines, text, weight]);
+  // A narrow seam can only join two painted lines in the same paragraph.
+  // Leave the ragged ends, missing tiles, and any intervening rules intact.
+  const seams = lines.map((line, i) => {
+    const next = lines[i+1];
+    const color = paper[i]?.background;
+    if (!next || !color || paper[i+1]?.background !== color ||
+        (streaming && (!fit.lines[i] || !fit.lines[i+1]))) return null;
+    const [a,b] = block.turn === 1 || block.turn === 2 ? [next,line] : [line,next];
+    const start = vertical ? a.x+a.w : a.y+a.h;
+    const end = vertical ? b.x : b.y;
+    if (end<=start || end-start>2 || a.high<end || b.low>start) return null;
+    const left = vertical ? start : Math.max(a.x,b.x);
+    const top = vertical ? Math.max(a.y,b.y) : start;
+    const w = (vertical ? end : Math.min(a.x+a.w,b.x+b.w))-left;
+    const h = (vertical ? Math.min(a.y+a.h,b.y+b.h) : end)-top;
+    return w>0 && h>0 && <div className="page-mask" key={i}
+      style={{ background: color, left, top, width: w, height: h }} />;
+  });
   const firstVisible = paper.findIndex((ink, i) => ink && (!streaming || fit.lines[i]));
   return <div ref={root} className="page-paragraph" data-overflow={fit.overflow} data-streaming={streaming}>
-    {lines.map(({ x, y, w, h, length, size }, i) => !paper[i] || (streaming && !fit.lines[i]) ? null : <button key={i} className="page-ink" title={text}
+    {seams}
+    {lines.map(({x,y,w,h}, i) => paper[i] && (!streaming || fit.lines[i]) &&
+      <div key={i} className="page-mask" style={{background:paper[i].background,left:x,top:y,width:w,height:h}} />)}
+    {lines.map(({ x, y, w, h, length, room }, i) => !paper[i] || (streaming && !fit.lines[i]) ? null : <button key={i} className="page-ink" title={text}
       onClick={() => dialog.current?.showModal()} tabIndex={i === firstVisible ? 0 : -1} aria-label={i === firstVisible ? text : "查看完整译文"}
-      style={{ ...paper[i], left: x, top: y, width: w, height: h }}>
-      <span style={{ width: length, height: size, left: (w-length)/2, top: (h-size)/2,
-        transform: "rotate(" + block.turn * 90 + "deg)", lineHeight: size + "px", fontSize: fit.size, fontWeight: weight,
+      style={{ color: paper[i].color, left: x, top: y, width: w, height: h, fontSize: fit.overflow ? Math.min(w,h,10) : undefined }}>
+      <span style={{ width: length, height: room, left: (w-length)/2, top: (h-room)/2,
+        transform: "rotate(" + block.turn * 90 + "deg)", lineHeight: room + "px", fontSize: Math.min(fit.size, Math.max(1, room-3)), fontWeight: weight,
         textAlign: block.heading ? "center" : "left" }}>{fit.lines[i]}</span>
     </button>)}
     <dialog className="page-dialog" ref={dialog} aria-label="完整译文">

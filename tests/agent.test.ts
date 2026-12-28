@@ -80,7 +80,6 @@ it("opens in the conversation view without exposing model configuration controls
     pills: [],
     removePill: () => {},
     onError: () => {},
-    onClose: () => {},
     onCitation: () => {},
     onBacklinks: () => {},
     focusMessageId: undefined,

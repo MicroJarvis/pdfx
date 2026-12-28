@@ -1,3 +1,4 @@
+import { ruledPages, regions } from "./mask-regions.js";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
@@ -44,6 +45,57 @@ it.runIf(chrome)("keeps tabs isolated, resizes the left dock and preserves trans
       expect(stdout.match(/data-result="([^"]+)"/)?.[1], "width " + width + " " + stdout.slice(0, 400)).toEqual("pass");
     }
   }), 60000);
+
+it.runIf(chrome)("uses one accessible sidebar switch and four dock views", () =>
+  withFixture(async (dir, page) => {
+    for (const width of [1360,640]) await withPointerPage(dir,page,async ({evaluate,resize,pointer,press}) => {
+      await resize(width,960);
+      const toggle="nav button[aria-expanded]";
+      const tab = i => ".agent-dock-tab:nth-child("+i+")";
+      const state = () => evaluate(`(() => {
+        const toolbar=document.querySelector("nav button[aria-expanded]");
+        const dock=document.querySelector(".agent-dock");
+        return { name:toolbar.textContent, open:[toolbar.ariaPressed,toolbar.ariaExpanded,!!dock],
+          toggles:document.querySelectorAll("nav button[aria-expanded]").length,
+          modes:document.querySelectorAll(".sidebar-modes button").length,
+          tabs:document.querySelectorAll('.agent-dock [role=tab]').length,
+          close:[...document.querySelectorAll(".agent-dock button")].filter(b=>b.textContent==="收起").length,
+          active:document.querySelector('.agent-dock [aria-selected=true]')?.textContent,
+          panel:document.querySelector('#reader-sidebar-panel')?.ariaLabel,
+          draft:document.querySelector(".annotation-editor textarea")?.value,
+          agent:!!document.querySelector("#agent-message-reply"),
+          stacked:dock?.getBoundingClientRect().top>=document.querySelector(".viewport").getBoundingClientRect().bottom };
+      })()`);
+      const opened={name:"侧栏",open:["true","true",true],toggles:1,modes:0,tabs:4,close:1,stacked:width<=900};
+      const closed={open:["false","false",false],tabs:0,close:0};
+      console.log("sidebar",width,JSON.stringify(await state()));
+      expect(await state()).toMatchObject(opened);
+      const labels=["AI 问答","目录","图表与公式","批注"];
+      for (const [i,label] of labels.entries()) {
+        await pointer(tab(i+1));
+        expect(await state()).toMatchObject({...opened,active:label,panel:label});
+      }
+      for (const [key,index] of [["ArrowRight",0],["ArrowLeft",3],["Home",0],["ArrowRight",1],["End",3]]) {
+        await press(key);
+        expect(await state()).toMatchObject({active:labels[index],panel:labels[index]});
+      }
+      await pointer('[aria-label="收起侧栏"]');
+      expect(await state()).toMatchObject(closed);
+      await pointer(toggle);
+      expect(await state()).toMatchObject({...opened,active:"批注"});
+      await pointer(toggle);
+      expect(await state()).toMatchObject(closed);
+      await evaluate('document.querySelector(".page-backlink").scrollIntoView({block:"center"})');
+      await pointer(".page-backlink");
+      expect(await state()).toMatchObject({...opened,active:"AI 问答",agent:true});
+      await pointer(".annotate-answer");
+      expect(await state()).toMatchObject({...opened,active:"批注",draft:"Reply"});
+      console.log("sidebar routes",width,JSON.stringify(await state()));
+      await evaluate('document.querySelector(".page-backlink").scrollIntoView({block:"center"})');
+      await pointer(".page-backlink");
+      expect(await state()).toMatchObject({...opened,active:"AI 问答",agent:true});
+    },"?sidebar");
+  }),30000);
 
 // A private pipe lets Chrome generate trusted pointerdown/up/click and capture
 // events in browser order without a network listener or a driver dependency.
@@ -94,8 +146,7 @@ async function withPointerPage(dir, page, run, query = "?pointer") {
     await mouse("mouseReleased", endX ?? x, 0);
     await settle();
   };
-  const arrow = async key => {
-    await evaluate('document.querySelector(".pane-resizer").focus()');
+  const press = async key => {
     for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key });
     await settle();
   };
@@ -110,7 +161,11 @@ async function withPointerPage(dir, page, run, query = "?pointer") {
       if (process.env.PDFX_TEST_SCREENSHOTS) await writeFile(join(process.env.PDFX_TEST_SCREENSHOTS, name + ".png"), Buffer.from(data, "base64"));
       return data;
     };
-    await run({ evaluate, resize, pointer, arrow, screenshot });
+    const arrow = async key => {
+      await evaluate('document.querySelector(".pane-resizer").focus()');
+      await press(key);
+    };
+    await run({ evaluate, resize, pointer, arrow, press, screenshot });
   } finally {
     child.kill();
     await exited;
@@ -407,37 +462,120 @@ it.runIf(chrome)("leaves a run spanning two background colors uncovered even wit
   }, "?pages")), 30000);
 
 // Rebuild native evidence each run. No checked-in PDF, bitmap or expected block list.
-it.runIf(chrome && process.platform === "darwin" && process.arch === "arm64")(
-  "preserves real PDFium chart pixels in both translation modes at all four rotations", () =>
-  withFixture(async (dir,page) => {
-    const source = join(dir,"mixed");
-    await promisify(execFile)("cargo", ["test","--offline","--locked","-p","pdfx-pdf-worker","--test","index",
-      "mixed_page_graphics","--","--nocapture"], { env:{...process.env,PDFX_MIXED_DIR:source} });
-    await withPointerPage(dir,page,async ({evaluate,resize,pointer,screenshot}) => {
-      const pause=()=>evaluate("new Promise(resolve => setTimeout(resolve, 250))");
-      for (let turn=0;turn<4;turn++) {
-        const metadata = await readFile(join(source,turn+".json"),"utf8");
-        const rgba = (await readFile(join(source,turn+".rgba"))).toString("base64");
-        await resize(turn%2 ? 1139 : 989, 1000);
-        await evaluate('fixture.loadMixed('+metadata+',"'+rgba+'")');
-        for (const mode of [2,3]) {
-          if (mode===3) await resize(1420, 1000);
-          await pointer(".translation-modes button:nth-child("+mode+")");
-          await pause();
-          await evaluate('(()=>{const main=document.querySelector("main");main.scrollTop=(main.scrollHeight-main.clientHeight)/2})()');
-          await pause();
-          expect(await evaluate('!!document.querySelector(\'[aria-label="PDF 原址译文"] canvas[data-view]\')')).toBe(true);
-          const name="mixed-"+(90*turn)+(mode===2 ? "-inplace" : "-dual");
-          const painted=await screenshot(name);
-          await evaluate('document.querySelectorAll(".page-paragraph").forEach(el => el.style.visibility="hidden")');
-          const original=await screenshot(name+"-original");
-          await evaluate('document.querySelectorAll(".page-paragraph").forEach(el => el.style.visibility="")');
-          const metrics=await evaluate('fixture.compare("'+original+'","'+painted+'")');
-          console.log(name, JSON.stringify(metrics));
-          expect.soft(metrics).toMatchObject({visible:true,angle:turn*90,chartMasks:0,changed:0,translated:[true,true,true]});
-          expect.soft(metrics.area).toBeGreaterThan(40000);
-          expect.soft(metrics.exterior).toBeGreaterThan(200);
+const nativeBrowser = it.runIf(chrome && process.platform === "darwin" && process.arch === "arm64");
+nativeBrowser("preserves real PDFium chart pixels in both translation modes at all four rotations",
+  () => checkPages("mixed", "mixed_page_graphics", "PDFX_MIXED_DIR"), 240000);
+nativeBrowser("protects a PDFium booktabs table and translates both outside columns",
+  () => checkPages("booktabs", "mixed::booktabs_graphics", "PDFX_BOOKTABS_DIR"), 30000);
+nativeBrowser("protects a tall PDFium booktabs table and translates both outside columns",
+  () => checkPages("tall", "tall_booktabs_graphics", "PDFX_TALL_DIR"), 30000);
+nativeBrowser("protects a sparse PDFium booktabs table with whitespace below the last row",
+  () => checkPages("sparse", "sparse_booktabs_graphics", "PDFX_SPARSE_DIR"), 30000);
+nativeBrowser("translates prose between PDFium header and footer separators",
+  () => checkPages("separators", "separators_graphics", "PDFX_SEPARATORS_DIR"), 30000);
+
+// Force layout before waiting for fonts, then allow a paint after each
+// stylesheet change. Record line geometry to separate reflow from clipping.
+async function paintState() {
+  const section = document.querySelector('[aria-label="PDF 原址译文"] section');
+  section.getBoundingClientRect();
+  await document.fonts.ready;
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const rect = el => {
+    const { left, top, right, bottom } = el.getBoundingClientRect();
+    return [left, top, right, bottom];
+  };
+  const inks = [...section.querySelectorAll(".page-ink")];
+  const lines = inks.map(ink => {
+    const span = ink.querySelector("span");
+    const style = getComputedStyle(span);
+    const range = document.createRange();
+    range.selectNodeContents(span);
+    return { box:rect(ink), textBox:rect(span), glyphRange:rect(range), size:style.fontSize,
+      spacing:style.lineHeight, wrap:style.whiteSpace, chars:span.textContent.length };
+  });
+  return { lines, overflow:[...new Set(inks.map(ink => getComputedStyle(ink).overflow))] };
+}
+
+function checkPages(fixture, test, variable) {
+  return withFixture(async (dir,page) => {
+    const exported = process.env.PDFX_RASTER_DIR;
+    const root = exported ?? dir;
+    if (!exported) await promisify(execFile)("cargo", ["test","--offline","--locked","-p","pdfx-pdf-worker","--test","index",
+      test,"--","--nocapture"], { env:{...process.env,[variable]:join(root,fixture)} });
+    const samples = ruledPages[fixture] ? { [fixture]:ruledPages[fixture] } : exported ? regions : { mixed:regions.mixed };
+    for (const [sample, areas] of Object.entries(samples)) {
+      const source=join(root,sample);
+      await withPointerPage(dir,page,async ({evaluate,resize,pointer,screenshot}) => {
+        const pause=()=>evaluate("new Promise(resolve => setTimeout(resolve, 160))");
+        for (let turn=0;turn<4;turn++) {
+          const metadata = JSON.parse(await readFile(join(source,turn+".json"),"utf8"));
+          const rgba = (await readFile(join(source,turn+".rgba"))).toString("base64");
+          const letterSize=sample!=="mixed";
+          await resize(letterSize ? (turn%2 ? 1261 : 1073) : (turn%2 ? 1139 : 989), letterSize ? 1320 : 1000);
+          await evaluate('fixture.loadMixed('+JSON.stringify({...metadata,regions:areas})+',"'+rgba+'")');
+          for (const mode of [2,3]) {
+            if (mode===3) await resize(letterSize ? 1650 : 1420, letterSize ? 1320 : 1000);
+            await pointer(".translation-modes button:nth-child("+mode+")");
+            await pause();
+            // Reader restores the viewport after a resize and updates tiles
+            // on a separate timer. Centre only after the active view painted.
+            await evaluate(`(async () => {
+              const main=document.querySelector("main.viewport");
+              const pane=document.querySelector('[aria-label="PDF 原址译文"]');
+              const ready=() => main.dataset.zoom === main.dataset.renderZoom &&
+                pane.querySelector("canvas[data-view]")?.dataset.view === main.dataset.view &&
+                pane.querySelector(".page-ink");
+              const deadline=performance.now()+3000;
+              while (!ready()) {
+                if (performance.now()>deadline) throw Error("Translation view did not paint");
+                await new Promise(requestAnimationFrame);
+              }
+              main.scrollTop=(main.scrollHeight-main.clientHeight)/2;
+            })()`);
+            await pause();
+            const name=sample+"-"+(90*turn)+(mode===2 ? "-inplace" : "-dual");
+            // Alternate text and text-free frames so Chrome repaints the
+            // rotated glyphs instead of reusing a previously clipped layer.
+            const frame = async (suffix, css) => {
+              await evaluate('document.getElementById("capture-style").textContent='+JSON.stringify(css));
+              const state = await evaluate("("+paintState.toString()+")()");
+              return { state, png:await screenshot(name+suffix) };
+            };
+            await evaluate('document.head.appendChild(document.createElement("style")).id="capture-style"');
+            const { state:normal, png:painted } = await frame("", "");
+            const { png:original } = await frame("-original", ".page-paragraph { visibility:hidden }");
+            const { state:free, png:unclipped } = await frame("-unclipped", ".page-ink { overflow:visible !important }");
+            const { png:masked } = await frame("-mask", ".page-ink span,.page-ink::after { visibility:hidden }");
+            const { state:back, png:restored } = await frame("-restored", "");
+            await evaluate('document.getElementById("capture-style").remove()');
+            const frames = [original, masked, painted, unclipped, restored];
+            const metrics = await evaluate('fixture.compare(...'+JSON.stringify(frames)+')');
+            expect.soft(normal.overflow,name).toEqual(["hidden"]);
+            expect.soft(free.overflow,name).toEqual(["visible"]);
+            expect.soft(free.lines,name).toEqual(normal.lines);
+            expect.soft(back,name).toEqual(normal);
+            metrics.rightmost = normal.lines.sort((a,b) => b.box[2]-a.box[2])[0];
+            console.log(name, JSON.stringify(metrics));
+            if (exported) await writeFile(join(root,name+".json"), JSON.stringify(metrics));
+            expect.soft(metrics,name).toMatchObject({visible:true,angle:turn*90,chartInk:0,chartMasks:0,changed:0,clipped:0,unstable:0,ruleDamage:0,residual:0,orphan:0});
+            if (areas.rules) expect.soft(metrics.ruleInk,name).toBeGreaterThan(60);
+            expect.soft(metrics.rendered,name).toBe(metrics.candidates);
+            expect.soft(metrics.lines,name).toBe(metrics.expected);
+            expect.soft(metrics.translatedInk,name).toBeGreaterThan(100);
+            expect.soft(metrics.source,name).toBeGreaterThan(500);
+            if (ruledPages[sample]) {
+              expect.soft(metrics.rendered,name).toBe(areas.text.length);
+              expect.soft(metrics.area,name).toBeGreaterThan(sample==="separators" ? 20000 : 40000);
+              expect.soft(metrics.textInk.every(n => n>100),name).toBe(true);
+            }
+            if (sample==="mixed") {
+              expect.soft(metrics.translated).toEqual([true,true,true]);
+              expect.soft(metrics.area).toBeGreaterThan(40000);
+            }
+          }
         }
-      }
-    });
-  }), 120000);
+      });
+    }
+  });
+}

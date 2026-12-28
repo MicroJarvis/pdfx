@@ -16,6 +16,13 @@ BT /F 14 Tf 115 308 Td (Validation loss by epoch) Tj ET
 BT /F 14 Tf 116 215 Td (Training data distribution) Tj ET
 BT /F 12 Tf 310 193 Td (83.5) Tj ET
 BT /F 12 Tf 67 118 Td (Figure 1. Scores across the three experiments.) Tj ET\n";
+    rotated_pdf(
+        content,
+        "/MediaBox [0 0 500 640] /CropBox [20 30 460 590] /UserUnit 1.25",
+    )
+}
+
+fn rotated_pdf(content: &str, geometry: &str) -> Vec<u8> {
     let image =
         "E4ECE1 548EAE 94C2C8 D6E1EF 79BB9E C7EBCA 8BB4C3 5285AB 9BD8B2 DCEDD2 81C3A0 B4CADE>";
     let mut objects = vec![
@@ -32,7 +39,7 @@ BT /F 12 Tf 67 118 Td (Figure 1. Scores across the three experiments.) Tj ET\n";
         ),
     ];
     for turn in [0, 90, 180, 270] {
-        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 640] /CropBox [20 30 460 590] /UserUnit 1.25 /Rotate {turn} /Resources << /Font << /F 3 0 R >> /XObject << /Plot 4 0 R >> >> /Contents 5 0 R >>"));
+        objects.push(format!("<< /Type /Page /Parent 2 0 R {geometry} /Rotate {turn} /Resources << /Font << /F 3 0 R >> /XObject << /Plot 4 0 R >> >> /Contents 5 0 R >>"));
     }
     let mut pdf = String::from("%PDF-1.7\n");
     let n = objects.len() + 1;
@@ -46,6 +53,34 @@ BT /F 12 Tf 67 118 Td (Figure 1. Scores across the three experiments.) Tj ET\n";
         "{table}trailer\n<< /Size {n} /Root 1 0 R >>\nstartxref\n{offset}\n%%EOF\n"
     ));
     pdf.into_bytes()
+}
+
+async fn render_page(h: &Supervisor, doc: &Document, i: u32) -> ([u32; 2], Vec<u8>) {
+    let args = Render {
+        page_index: i,
+        view_rev: 1,
+        zoom: 0.75,
+        dpr: 1.,
+        tile_origin: [0, 0],
+    };
+    let Output::Rendered(bitmap, rgba) = h
+        .execute(
+            key(1, i + 1),
+            Action::Render {
+                doc_handle: doc.doc_handle.clone(),
+                args,
+            },
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap()
+        .result
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(bitmap.full_size, [bitmap.width, bitmap.height]);
+    (bitmap.full_size, rgba)
 }
 
 #[tokio::test]
@@ -66,6 +101,7 @@ async fn mixed_page_graphics() {
     let before = sha256(&bytes);
     let doc = open(&h, 1, path.clone()).await.unwrap();
     let mut violations = vec![];
+    let mut cold_limits = Vec::new();
     for i in 0..4 {
         wait(&h, &doc, i + 1, i, true).await;
         let page = h.text_page(1, &doc.doc_handle, i).unwrap();
@@ -81,6 +117,12 @@ async fn mixed_page_graphics() {
         let blocks = h
             .translation_blocks(1, &doc.doc_handle, doc.doc_id.as_str(), i)
             .unwrap();
+        cold_limits.push(
+            blocks
+                .iter()
+                .flat_map(|b| b.limits.iter().copied())
+                .collect::<Vec<_>>(),
+        );
         let info = &doc.pages[i as usize];
         let mut chart = [40. / 440., 145. / 560., 400. / 440., 415. / 560.];
         for _ in 0..i {
@@ -101,30 +143,7 @@ async fn mixed_page_graphics() {
             assert!(sources.iter().any(|s| s.starts_with(prefix)));
         }
         violations.push(mask_count);
-        let args = Render {
-            page_index: i,
-            view_rev: 1,
-            zoom: 0.75,
-            dpr: 1.,
-            tile_origin: [0, 0],
-        };
-        let Output::Rendered(bitmap, rgba) = h
-            .execute(
-                key(1, i + 1),
-                Action::Render {
-                    doc_handle: doc.doc_handle.clone(),
-                    args,
-                },
-                Duration::from_secs(10),
-            )
-            .await
-            .unwrap()
-            .result
-            .unwrap()
-        else {
-            panic!()
-        };
-        assert_eq!(bitmap.full_size, [bitmap.width, bitmap.height]);
+        let (_, rgba) = render_page(&h, &doc, i).await;
         let count = |rgb: [u8; 3]| {
             rgba.as_chunks::<4>()
                 .0
@@ -142,7 +161,7 @@ async fn mixed_page_graphics() {
             let data: Vec<_> = blocks
                 .iter()
                 .map(|b| {
-                    json!({"source":b.source, "bbox":b.bbox, "lines":b.lines,
+                    json!({"source":b.source, "bbox":b.bbox, "lines":b.lines,"limits":b.limits,
                     "turn":b.turn, "heading":b.heading})
                 })
                 .collect();
@@ -161,15 +180,289 @@ async fn mixed_page_graphics() {
             .translation_blocks(2, &warm.doc_handle, warm.doc_id.as_str(), i)
             .unwrap();
         assert_eq!(blocks.len(), 3);
+        assert_eq!(
+            blocks
+                .iter()
+                .flat_map(|b| b.limits.iter().copied())
+                .collect::<Vec<_>>(),
+            cold_limits[i as usize]
+        );
         assert!(blocks.iter().all(|b| {
             ["Measuring model", "We compare", "Figure 1."]
                 .iter()
                 .any(|prefix| b.source.starts_with(prefix))
         }));
     }
+    // Older paper-4 entries may have incomplete table bounds.
+    let db = rusqlite::Connection::open(dir.join("cache.sqlite")).unwrap();
+    for (epoch, old) in [(3, "/"), (4, "/mask-1/"), (5, "/mask-2/"), (6, "/mask-3/")] {
+        for table in ["text_page", "academic_index"] {
+            db.execute(
+                &format!("UPDATE {table} SET cache_key=replace(cache_key,'/mask-4/',?1)"),
+                [old],
+            )
+            .unwrap();
+        }
+        let reopened = open(&h, epoch, path.clone()).await.unwrap();
+        assert!(!wait(&h, &reopened, 1, 0, true).await.cached);
+    }
+    let rebuilt = open(&h, 7, path.clone()).await.unwrap();
+    assert!(wait(&h, &rebuilt, 1, 0, true).await.cached);
     let after = sha256(&fs::read(path).unwrap());
     println!("mixed.pdf before={before} after={after}");
     assert_eq!(before, after);
     assert_eq!(violations, [0; 4]);
     h.reset();
+}
+
+// Inputs are isolated pages named <paper>-<page>-<turn>.pdf. Repeating a
+// page in one document would flag its footnotes as running headers.
+// No translation service, JS-side layout or filtering of native candidates.
+#[tokio::test]
+#[ignore = "requires PDFX_ROTATED_PAGES and PDFX_RASTER_DIR"]
+async fn export_rotated_papers() {
+    let input = PathBuf::from(std::env::var_os("PDFX_ROTATED_PAGES").unwrap());
+    let output = PathBuf::from(std::env::var_os("PDFX_RASTER_DIR").unwrap());
+    for file in fs::read_dir(input).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "pdf") {
+            continue;
+        }
+        let (sample, turn) = path
+            .file_stem()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .rsplit_once('-')
+            .unwrap();
+        let out = output.join(sample);
+        fs::create_dir_all(&out).unwrap();
+        let (h, _) = host();
+        let doc = open(&h, 1, path.clone()).await.unwrap();
+        assert_eq!(doc.page_count, 1);
+        let i = 0;
+        assert_eq!(doc.pages[0].pdf_rotate, turn.parse::<u16>().unwrap() * 90);
+        {
+            wait(&h, &doc, i + 1, i, true).await;
+            let page = h.text_page(1, &doc.doc_handle, i).unwrap();
+            page.validate(i).unwrap();
+            let blocks = h
+                .translation_blocks(1, &doc.doc_handle, doc.doc_id.as_str(), i)
+                .unwrap();
+            let data: Vec<_> = blocks.iter().map(|b| json!({"source":b.source,"bbox":b.bbox,"lines":b.lines,"limits":b.limits,"turn":b.turn,"heading":b.heading})).collect();
+            let (raster, rgba) = render_page(&h, &doc, i).await;
+            fs::write(
+                out.join(format!("{turn}.json")),
+                json!({"page":doc.pages[i as usize],"blocks":data,"raster":raster}).to_string(),
+            )
+            .unwrap();
+            fs::write(
+                out.join(format!("{turn}.raw.json")),
+                serde_json::to_vec(&*page).unwrap(),
+            )
+            .unwrap();
+            fs::write(out.join(format!("{turn}.rgba")), rgba).unwrap();
+        }
+        let warm = open(&h, 2, path.clone()).await.unwrap();
+        {
+            assert!(wait(&h, &warm, i + 1, i, true).await.cached);
+            let page = h.text_page(2, &warm.doc_handle, i).unwrap();
+            assert_eq!(
+                serde_json::to_vec(&*page).unwrap(),
+                fs::read(out.join(format!("{turn}.raw.json"))).unwrap()
+            );
+        }
+        h.reset();
+    }
+}
+
+// A full-width booktabs table between two columns of prose. PDFium must
+// expose all ten cell labels even though none may enter a translation plan.
+#[tokio::test]
+async fn booktabs_graphics() {
+    booktabs("booktabs", 542, 399, 350, [580, 552, 512, 468, 424]).await;
+}
+
+#[tokio::test]
+async fn tall_booktabs_graphics() {
+    booktabs("tall", 540, 320, 270, [580, 552, 505, 435, 365]).await;
+}
+
+#[tokio::test]
+async fn sparse_booktabs_graphics() {
+    sparse_table("sparse", 70).await;
+}
+
+#[tokio::test]
+async fn sparse_span_71() {
+    sparse_table("span71", 71).await;
+}
+
+#[tokio::test]
+async fn sparse_span_72() {
+    sparse_table("span72", 72).await;
+}
+
+#[tokio::test]
+async fn sparse_span_73() {
+    sparse_table("span73", 73).await;
+}
+
+// Move only the last row across the former one-third coverage cutoff.
+async fn sparse_table(name: &str, span: u32) {
+    let mut content = String::from(
+        "BT /F 11 Tf 80 660 Td (We evaluate language models.) Tj ET
+BT /F 11 Tf 325 270 Td (Both models improve accuracy.) Tj ET
+",
+    );
+    append_table(&mut content, 540, 320, [580, 550, 500, 465, 500 - span]);
+    check_ruled_page(name, &content, &LABELS, &["We evaluate", "Both models"]).await;
+}
+
+async fn booktabs(name: &str, mid: u32, bottom: u32, below: u32, rows: [u32; 5]) {
+    let mut content = format!(
+        "BT /F 11 Tf 80 660 Td (We evaluate language models.) Tj ET
+BT /F 11 Tf 325 660 Td (The scores are shown below.) Tj ET
+BT /F 11 Tf 80 {below} Td (We repeat each experiment.) Tj ET
+BT /F 11 Tf 325 {below} Td (Both models improve accuracy.) Tj ET
+",
+    );
+    append_table(&mut content, mid, bottom, rows);
+    check_ruled_page(
+        name,
+        &content,
+        &LABELS,
+        &["We evaluate", "The scores", "We repeat", "Both models"],
+    )
+    .await;
+}
+
+const LABELS: [[&str; 2]; 5] = [
+    ["Model family", "Evaluation tasks"],
+    ["Language model", "Task group"],
+    ["Base LM", "Word prediction"],
+    ["Large LM", "Text completion"],
+    ["Fine tuning", "Question answering"],
+];
+
+fn append_table(content: &mut String, mid: u32, bottom: u32, rows: [u32; 5]) {
+    content.push_str(&format!(
+        "1 w 80 600 m 532 600 l S
+0.5 w 280 570 m 532 570 l S
+0.7 w 80 {mid} m 532 {mid} l S
+1 w 80 {bottom} m 532 {bottom} l S
+",
+    ));
+    for (row, y) in LABELS.iter().zip(rows) {
+        for (label, x) in row.iter().zip([92, 325]) {
+            content.push_str(&format!("BT /F 12 Tf {x} {y} Td ({label}) Tj ET\n"));
+        }
+    }
+}
+
+// Page furniture with an extra short header rule, a compact double header
+// and aligned prose in two columns must not become a page-sized table.
+#[tokio::test]
+async fn separators_graphics() {
+    let content = "1 w 80 750 m 532 750 l S
+0.5 w 280 728 m 532 728 l S
+0.7 w 80 705 m 532 705 l S
+1 w 80 42 m 532 42 l S
+BT /F 11 Tf 80 650 Td (We evaluate language models.) Tj ET
+BT /F 11 Tf 325 650 Td (The scores are shown below.) Tj ET
+BT /F 11 Tf 80 420 Td (We repeat each experiment.) Tj ET
+BT /F 11 Tf 325 420 Td (Both models improve accuracy.) Tj ET
+BT /F 11 Tf 80 130 Td (The final comparison is consistent.) Tj ET
+BT /F 11 Tf 325 130 Td (All settings use the same corpus.) Tj ET\n";
+    check_ruled_page(
+        "separators",
+        content,
+        &[],
+        &[
+            "We evaluate",
+            "The scores",
+            "We repeat",
+            "Both models",
+            "The final",
+            "All settings",
+        ],
+    )
+    .await;
+}
+
+async fn check_ruled_page(name: &str, content: &str, labels: &[[&str; 2]], prose: &[&str]) {
+    let (h, dir) = host();
+    let out = std::env::var_os(format!("PDFX_{}_DIR", name.to_uppercase()))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dir.with_extension(name));
+    fs::create_dir_all(&out).unwrap();
+    let path = out.join(format!("{name}.pdf"));
+    let bytes = rotated_pdf(content, "/MediaBox [0 0 612 792]");
+    if path.exists() {
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    } else {
+        fs::write(&path, &bytes).unwrap();
+    }
+    let doc = open(&h, 1, path.clone()).await.unwrap();
+    let mut violations = vec![];
+    for i in 0..4 {
+        wait(&h, &doc, i + 1, i, true).await;
+        let page = h.text_page(1, &doc.doc_handle, i).unwrap();
+        page.validate(i).unwrap();
+        for label in labels.iter().flatten() {
+            assert!(
+                page.text.contains(label),
+                "missing {label} in {}",
+                page.text
+            );
+        }
+        let blocks = h
+            .translation_blocks(1, &doc.doc_handle, doc.doc_id.as_str(), i)
+            .unwrap();
+        let sources: Vec<_> = blocks.iter().map(|b| b.source.as_str()).collect();
+        for &prefix in prose {
+            assert!(sources.iter().any(|s| s.starts_with(prefix)), "{sources:?}");
+        }
+        println!(
+            "{name} turn={i} labels={} sources={sources:?}",
+            labels.len() * 2
+        );
+        violations.push(
+            labels
+                .iter()
+                .flatten()
+                .filter(|label| sources.iter().any(|s| s.contains(**label)))
+                .count(),
+        );
+        let (raster, rgba) = render_page(&h, &doc, i).await;
+        let data: Vec<_> = blocks.iter().map(|b| json!({"source":b.source,"bbox":b.bbox,"lines":b.lines,"limits":b.limits,"turn":b.turn,"heading":b.heading})).collect();
+        fs::write(
+            out.join(format!("{i}.json")),
+            json!({"page":doc.pages[i as usize],"blocks":data,"raster":raster}).to_string(),
+        )
+        .unwrap();
+        fs::write(out.join(format!("{i}.rgba")), rgba).unwrap();
+    }
+    let warm = open(&h, 2, path.clone()).await.unwrap();
+    for i in 0..4 {
+        assert!(wait(&h, &warm, i + 1, i, true).await.cached);
+        let page = h.text_page(2, &warm.doc_handle, i).unwrap();
+        assert_eq!(
+            page.lines
+                .iter()
+                .filter(|line| line.overlaps_graphic)
+                .count(),
+            labels.len() * 2
+        );
+        for label in labels.iter().flatten() {
+            assert!(page.text.contains(label));
+        }
+        let blocks = h
+            .translation_blocks(2, &warm.doc_handle, warm.doc_id.as_str(), i)
+            .unwrap();
+        assert_eq!(blocks.len(), prose.len());
+    }
+    h.reset();
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    assert_eq!(violations, [0; 4]);
 }

@@ -10,6 +10,7 @@ pub struct Paragraph {
     pub bbox: Box4,
     // Paint only individual ink runs, never the paragraph's bounding hull.
     pub lines: Vec<Box4>,
+    pub limits: Vec<Box4>,
     pub turn: u8,
     pub heading: bool,
 }
@@ -61,10 +62,14 @@ fn prose(s: &str, heading: bool) -> bool {
         return false;
     }
     // Keep numeric cells, plot ticks and display equations in the original.
-    words >= 2 && letters >= 8
+    words >= 2 && letters >= 5
         || words == 1
             && (heading
                 || s.ends_with(['.', '!', '?'])
+                || s.starts_with("I.")
+                || s.split_whitespace().next().is_some_and(|n| {
+                    n.contains('.') && n.starts_with(|c: char| c.is_ascii_digit())
+                })
                 || matches!(
                     s.trim_start_matches(|c: char| c.is_ascii_digit()
                         || c == '.'
@@ -86,6 +91,14 @@ impl PageText {
     /// Map logical byte intervals back to those lines, keeping holes (including
     /// rejected equations) as hard paragraph boundaries.
     pub fn translation_blocks(&self, size: [f64; 2]) -> Vec<Paragraph> {
+        self.translation_blocks_with_graphics(size, &[])
+    }
+
+    pub fn translation_blocks_with_graphics(
+        &self,
+        size: [f64; 2],
+        graphics: &[Box4],
+    ) -> Vec<Paragraph> {
         if self.glyphs.is_empty() || self.lines.len() > 2048 {
             return vec![];
         }
@@ -132,21 +145,32 @@ impl PageText {
                     return None;
                 }
                 let glyphs = &self.glyphs[line.glyphs.start as usize..line.glyphs.end as usize];
-                let first = &glyphs[0];
+                let first = super::layout::main_glyph(glyphs);
                 let turn = first.turn;
                 let scale = size[turn as usize % 2];
                 let em = first.em;
                 let heading = em > 1.15 * body;
                 let s = &self.text[bytes.clone()];
-                if !prose(s, heading) {
+                // A broken URL in a justified footnote can strand a conjunction.
+                let continuation = matches!(s, "and" | "or")
+                    && self.text[..bytes.start]
+                        .trim_end()
+                        .lines()
+                        .next_back()
+                        .is_some_and(|line| line.contains("://"));
+                if !prose(s, heading) && !continuation {
                     return None;
                 }
-                let mut ink = first.bbox;
+                let mut ink = glyphs[0].bbox;
                 let mut end = local(ink, turn)[2];
                 for g in glyphs.iter().filter(|g| !g.ch.is_whitespace()) {
                     let b = local(g.bbox, turn);
                     // A synthetic space can otherwise bridge cells or a gutter.
-                    if (b[0] - end) * scale > em || g.turn != turn {
+                    // Match layout.rs' connected-run threshold. A justified
+                    // line can legitimately contain a gap larger than one em.
+                    if (b[0] - end) * scale > super::layout::WORD_GAP * em.max(g.em)
+                        || g.turn != turn
+                    {
                         return None;
                     }
                     end = end.max(b[2]);
@@ -186,6 +210,8 @@ impl PageText {
             let mut bbox = first.ink;
             let mut lines = vec![bbox];
             i += 1;
+            let scale = size[1 - first.turn as usize % 2];
+            let overlap_tolerance = 0.18 * first.em / scale;
             while let Some(Some(next)) = runs.get(i) {
                 let dy = (next.baseline - prev.baseline) / first.em;
                 let indent = (next.left - prev.left) / first.em;
@@ -198,7 +224,8 @@ impl PageText {
                     || (ended && (indent > 0.4 || prev.width < next.width * 0.78))
                     || next.bytes.end - first.bytes.start > 4096
                     || lines.len() >= 24
-                    || local(prev.ink, first.turn)[3] > local(next.ink, first.turn)[1]
+                    || local(prev.ink, first.turn)[3]
+                        > local(next.ink, first.turn)[1] + overlap_tolerance
                 {
                     break;
                 }
@@ -238,6 +265,7 @@ impl PageText {
                 source,
                 context,
                 bbox,
+                limits: vec![],
                 lines,
                 turn: first.turn,
                 heading: first.heading,
@@ -249,11 +277,108 @@ impl PageText {
             let [l, t, r, b] = block.bbox;
             if !safe.iter().any(|other: &Paragraph| {
                 let [x, y, u, v] = other.bbox;
-                l < u && x < r && t < v && y < b
+                l < u
+                    && x < r
+                    && t < v
+                    && y < b
+                    && block.lines.iter().any(|&a| {
+                        other.lines.iter().any(|&b| {
+                            let [l, t, r, d] = local(a, block.turn);
+                            let [x, y, u, v] = local(b, block.turn);
+                            l < u
+                                && x < r
+                                && d.min(v) - t.max(y)
+                                    > if block.turn == other.turn {
+                                        0.18 * (d - t).min(v - y)
+                                    } else {
+                                        0.
+                                    }
+                        })
+                    })
             }) {
                 safe.push(block);
             }
         }
+        // Keep the original glyph and paragraph boxes unchanged. Allow the
+        // painter to expand into whitespace, never into a graphic, another
+        // column or a line that stays in the original language.
+        let painted: Vec<_> = safe.iter().flat_map(|b| b.lines.iter().copied()).collect();
+        // Large image and form edges can be resampled across an extra pixel.
+        // Thin rules already carry their stroke allowance from extraction.
+        let mut guards: Vec<_> = graphics
+            .iter()
+            .map(|&[l, t, r, b]| {
+                if (r - l) * size[0] > 10. && (b - t) * size[1] > 10. {
+                    [
+                        l - 0.5 / size[0],
+                        t - 0.5 / size[1],
+                        r + 0.5 / size[0],
+                        b + 0.5 / size[1],
+                    ]
+                } else {
+                    [l, t, r, b]
+                }
+            })
+            .collect();
+        for line in &self.lines {
+            let glyphs = &self.glyphs[line.glyphs.start as usize..line.glyphs.end as usize];
+            if let Some(ink) = glyphs
+                .iter()
+                .filter(|g| !g.ch.is_whitespace())
+                .map(|g| g.bbox)
+                .reduce(union)
+                && !painted.contains(&ink)
+            {
+                guards.push(ink);
+            }
+        }
+        for block in &mut safe {
+            block.limits = block
+                .lines
+                .iter()
+                .map(|&ink| {
+                    let mut limit = [0., 0., 1., 1.];
+                    for &rect in &guards {
+                        constrain(&mut limit, ink, rect);
+                    }
+                    // A neighbouring column may still be streaming or have
+                    // failed. Stop at the gutter midpoint regardless of state.
+                    for &other in &painted {
+                        let axis = block.turn as usize % 2;
+                        let cross = 1 - axis;
+                        if other[cross] < ink[cross + 2] && other[cross + 2] > ink[cross] {
+                            if other[axis + 2] <= ink[axis] {
+                                limit[axis] = limit[axis].max((other[axis + 2] + ink[axis]) / 2.);
+                            } else if other[axis] >= ink[axis + 2] {
+                                limit[axis + 2] =
+                                    limit[axis + 2].min((other[axis] + ink[axis + 2]) / 2.);
+                            }
+                        }
+                    }
+                    limit
+                })
+                .collect();
+        }
         safe
+    }
+}
+
+// Clip along the widest separating axis. A diagonal neighbour must not
+// truncate the entire long edge of a line.
+fn constrain(limit: &mut Box4, [l, t, r, b]: Box4, [x, y, u, v]: Box4) {
+    if (l - u).max(x - r) > (t - v).max(y - b) {
+        if u <= l {
+            limit[0] = limit[0].max(u);
+        }
+        if x >= r {
+            limit[2] = limit[2].min(x);
+        }
+    } else {
+        if v <= t {
+            limit[1] = limit[1].max(v);
+        }
+        if y >= b {
+            limit[3] = limit[3].min(y);
+        }
     }
 }

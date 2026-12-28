@@ -5,6 +5,7 @@ pub struct Layout {
     pub(super) page_index: u32,
     pub(super) lines: Vec<Segment>,
     em: f64,
+    pub graphics: Vec<[f64; 4]>,
 }
 
 pub(super) struct Segment {
@@ -23,6 +24,14 @@ pub(super) struct Segment {
 }
 
 impl Segment {
+    fn bounds(&self) -> [f64; 4] {
+        self.glyphs
+            .iter()
+            .map(|g| g.bbox)
+            .reduce(super::blocks::union)
+            .unwrap()
+    }
+
     pub(super) fn edge(&self, page: u32) -> Option<(Edge, [f64; 2])> {
         if self.margin == 0 || self.artifact {
             return None;
@@ -70,7 +79,7 @@ fn frame(g: &Glyph, [w, h]: [f64; 2]) -> [f64; 4] {
 
 fn segment(glyphs: &[Glyph], size: [f64; 2], em: f64, row: usize) -> Segment {
     let [left, _, width, height] = frame(&glyphs[0], size);
-    let y = glyphs[0].baseline;
+    let y = main_glyph(glyphs).baseline;
     let mut right = left;
     let mut text = String::new();
     let mut source = Vec::new();
@@ -129,6 +138,108 @@ fn segment(glyphs: &[Glyph], size: [f64; 2], em: f64, row: usize) -> Segment {
         artifact: false,
         overlaps_graphic: false,
     }
+}
+
+// A leading footnote sign must not determine the baseline or line height.
+pub(super) fn main_glyph(glyphs: &[Glyph]) -> &Glyph {
+    let mut sorted: Vec<_> = glyphs.iter().collect();
+    let mid = sorted.len() / 2;
+    sorted
+        .select_nth_unstable_by(mid, |a, b| a.em.total_cmp(&b.em))
+        .1
+}
+
+pub(super) const WORD_GAP: f64 = 1.5;
+
+fn attach_scripts(rows: &mut [Vec<Glyph>], size: [f64; 2]) {
+    // Decide against the original rows. Never chain through another script
+    // or rewrite the PDFium coordinates used by selection and provenance.
+    let mut moves = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let mut start = 0;
+        while start < row.len() {
+            let first = &row[start];
+            let mut end = start + 1;
+            while end < row.len()
+                && frame(&row[end], size)[0] - frame(&row[end - 1], size)[1] < first.em * 0.65
+            {
+                end += 1;
+            }
+            let run = &row[start..end];
+            let from = start;
+            start = end;
+            if run.len() > 6
+                || !run
+                    .iter()
+                    .all(|g| g.ch.is_alphanumeric() || "∗†*§°‡⁺⁻,;:()[]".contains(g.ch))
+            {
+                continue;
+            }
+            let l = frame(first, size)[0];
+            let r = frame(run.last().unwrap(), size)[1];
+            let mut best = None;
+            let mut score = f64::INFINITY;
+            let lower = rows.partition_point(|other| {
+                (other[0].turn, other[0].baseline) < (first.turn, first.baseline - 1.5 * first.em)
+            });
+            for (j, base) in rows.iter().enumerate().skip(lower) {
+                if base[0].turn != first.turn || base[0].baseline > first.baseline + 1.5 * first.em
+                {
+                    break;
+                }
+                if i == j || base.len() < 2 {
+                    continue;
+                }
+                let at = base.partition_point(|g| frame(g, size)[0] < l);
+                for g in &base[at.saturating_sub(2)..(at + 2).min(base.len())] {
+                    let dy = (g.baseline - first.baseline).abs() / g.em;
+                    let [x, u, ..] = frame(g, size);
+                    let gap = (x - r).max(l - u).max(0.) / g.em;
+                    if !g.ch.is_whitespace()
+                        && gap <= 0.65
+                        && (0.12..=0.56).contains(&dy)
+                        && run.iter().all(|m| m.em <= 0.87 * g.em)
+                        && gap + dy < score
+                    {
+                        score = gap + dy;
+                        best = Some(j);
+                    }
+                }
+            }
+            if let Some(j) = best {
+                moves.push((i, from, end, j));
+            }
+        }
+    }
+    for (i, start, end, j) in moves.into_iter().rev() {
+        let moved: Vec<_> = rows[i].drain(start..end).collect();
+        rows[j].extend(moved);
+    }
+}
+
+// A persistent vertical strip of whitespace distinguishes a narrow column
+// gutter from occasional large word advances in justified text.
+fn gutter_bins(
+    rows: &[Vec<Glyph>],
+    size: [f64; 2],
+    em: f64,
+) -> std::collections::HashMap<(u8, i32), usize> {
+    let mut counts = std::collections::HashMap::new();
+    for row in rows {
+        for pair in row.windows(2) {
+            let a = frame(&pair[0], size)[1];
+            let b = frame(&pair[1], size)[0];
+            if b - a >= em
+                && a - frame(&row[0], size)[0] > 6. * em
+                && frame(row.last().unwrap(), size)[1] - b > 6. * em
+            {
+                *counts
+                    .entry((pair[0].turn, ((a + b) / em).round() as i32))
+                    .or_default() += 1;
+            }
+        }
+    }
+    counts
 }
 
 // A review number may be closer to the body than a column gutter.
@@ -256,15 +367,25 @@ impl Layout {
             *sizes.select_nth_unstable_by(mid, f64::total_cmp).1
         };
         glyphs.sort_by(|a, b| a.turn.cmp(&b.turn).then(a.baseline.total_cmp(&b.baseline)));
-        let mut lines = Vec::new();
+        let mut rows: Vec<Vec<Glyph>> = Vec::new();
         let mut rest = &mut glyphs[..];
-        let mut row_id = 0;
         while let Some(first) = rest.first() {
             let n = rest.partition_point(|g| {
-                g.turn == first.turn && g.baseline - first.baseline <= 0.35 * em
+                g.turn == first.turn && g.baseline - first.baseline <= 0.20 * first.em
             });
             let (row, next) = rest.split_at_mut(n);
             rest = next;
+            row.sort_by(|a, b| {
+                frame(a, size)[0]
+                    .total_cmp(&frame(b, size)[0])
+                    .then(a.raw.cmp(&b.raw))
+            });
+            rows.push(row.to_vec());
+        }
+        let gutters = gutter_bins(&rows, size, em);
+        attach_scripts(&mut rows, size);
+        let mut lines = Vec::new();
+        for (row_id, row) in rows.iter_mut().filter(|r| !r.is_empty()).enumerate() {
             row.sort_by(|a, b| {
                 frame(a, size)[0]
                     .total_cmp(&frame(b, size)[0])
@@ -274,8 +395,16 @@ impl Layout {
             let mut start = 0;
             let mut right = f64::NEG_INFINITY;
             for i in 0..=row.len() {
-                let gap = i == row.len() || frame(&row[i], size)[0] - right > 1.5 * em;
-                if gap {
+                if i == row.len() || {
+                    let left = frame(&row[i], size)[0];
+                    let gap = left - right;
+                    let bin = ((left + right) / em).round() as i32;
+                    let local_em = row[i].em.max(row[i.saturating_sub(1)].em);
+                    gap > WORD_GAP * local_em
+                        || gap >= local_em
+                            && local_em <= 1.15 * em
+                            && gutters.get(&(row[i].turn, bin)).is_some_and(|n| *n >= 3)
+                } {
                     while start < i && row[start].ch.is_whitespace() {
                         start += 1;
                     }
@@ -288,11 +417,10 @@ impl Layout {
                     }
                     start = i;
                 }
-                if i < row.len() {
+                if i < row.len() && !row[i].ch.is_whitespace() {
                     right = right.max(frame(&row[i], size)[1]);
                 }
             }
-            row_id += 1;
             if lines.len() == before + 1 {
                 lines[before].solo = true;
             }
@@ -303,23 +431,138 @@ impl Layout {
             page_index,
             lines,
             em,
+            graphics: vec![],
         }
     }
 
+    // Empty space below the last row says nothing about column structure.
+    // Look for repeated columns of short cells under the subdivided header.
+    fn has_cell_rows(&self, axis: usize, rule: [f64; 4], start: f64, end: f64) -> bool {
+        let cross = 1 - axis;
+        let width = rule[axis + 2] - rule[axis];
+        let mut previous = None;
+        let mut repeated = false;
+        for row in self.lines.chunk_by(|a, b| a.row == b.row) {
+            let mut first = None;
+            let mut last = None;
+            for line in row {
+                if line.artifact || usize::from(line.glyphs[0].turn) % 2 != axis {
+                    continue;
+                }
+                let r = line.bounds();
+                if r[cross] <= start
+                    || r[cross + 2] >= end
+                    || r[axis + 2] <= rule[axis]
+                    || r[axis] >= rule[axis + 2]
+                {
+                    continue;
+                }
+                // Check the whole interval, including any prose after an
+                // apparent cluster of cells. Do not cover long body lines.
+                if r[axis] < rule[axis]
+                    || r[axis + 2] > rule[axis + 2]
+                    || r[axis + 2] - r[axis] >= width / 3.
+                {
+                    return false;
+                }
+                if first.is_none() {
+                    first = Some(line);
+                } else {
+                    last = Some(line);
+                }
+            }
+            // Overlapping extents allow left, right and centre alignment.
+            let overlaps = |a: &Segment, b: &Segment| {
+                a.glyphs[0].turn == b.glyphs[0].turn && a.left < b.right && b.left < a.right
+            };
+            if let (Some(left), Some(right)) = (first, last) {
+                if let Some((a, b)) = previous {
+                    repeated |= overlaps(a, left) && overlaps(b, right);
+                }
+                previous = Some((left, right));
+            }
+        }
+        repeated
+    }
+
     /// Compare each actual line (including inter-word spaces) to visual page
-    /// objects once. Cache just one bit of evidence per line, not the objects.
+    /// objects. Retain the bounds as hard limits for antialiasing margins.
     pub fn with_graphics(mut self, graphics: &[[f64; 4]]) -> Self {
         if graphics.is_empty() || self.lines.len() > 2048 {
             return self;
         }
-        for line in &mut self.lines {
-            let [l, t, r, b] = line
-                .glyphs
+        self.graphics = graphics.to_vec();
+        // A ruled table can consist solely of three thin paths. Protect
+        // the cells between aligned rules, even when they contain prose.
+        for axis in 0..2 {
+            let cross = 1 - axis;
+            let mut rules: Vec<_> = graphics
                 .iter()
-                .map(|g| g.bbox)
-                .reduce(super::blocks::union)
-                .unwrap();
-            line.overlaps_graphic = graphics
+                .copied()
+                .filter(|r| r[axis + 2] - r[axis] > 0.1 && r[cross + 2] - r[cross] < 0.008)
+                .collect();
+            // Group by both endpoints before looking at row spacing. A
+            // cmidrule or a rule in the other column belongs to a different
+            // group, regardless of where it falls in the page's paint order.
+            const ALIGN: f64 = 0.005;
+            rules.sort_by(|a, b| a[axis].total_cmp(&b[axis]));
+            let mut groups: Vec<Vec<[f64; 4]>> = Vec::new();
+            for &rule in &rules {
+                let aligned = groups
+                    .iter_mut()
+                    .rev()
+                    .take_while(|g| rule[axis] - g[0][axis] < ALIGN)
+                    .find(|g| (rule[axis + 2] - g[0][axis + 2]).abs() < ALIGN);
+                if let Some(group) = aligned {
+                    group.push(rule);
+                } else {
+                    groups.push(vec![rule]);
+                }
+            }
+            for mut group in groups {
+                group.sort_by(|a, b| a[cross].total_cmp(&b[cross]));
+                // A stroked edge may also have a separate fill.
+                group.dedup_by(|b, a| b[cross] <= a[cross + 2]);
+                for trio in group.windows(3) {
+                    let (a, mid, b) = (trio[0], trio[1], trio[2]);
+                    let subrule = |start: f64, end: f64| {
+                        rules.iter().any(|r| {
+                            r[cross] > start
+                                && r[cross + 2] < end
+                                && r[axis] >= a[axis] - ALIGN
+                                && r[axis + 2] <= a[axis + 2] + ALIGN
+                                && r[axis + 2] - r[axis] < a[axis + 2] - a[axis] - 2. * ALIGN
+                        })
+                    };
+                    let before = mid[cross] - a[cross];
+                    let after = b[cross] - mid[cross];
+                    // Beyond the usual quarter-page gap, require a compact
+                    // subdivided header at either end and actual cell rows.
+                    // Never pair a running head with a footer across the page.
+                    let protect = if b[cross] - a[cross] < 0.25 {
+                        true
+                    } else if before.max(after) < 0.25 {
+                        subrule(a[cross + 2], b[cross])
+                    } else if before.min(after) >= 0.15 || (a[cross] <= 0.1 && b[cross + 2] >= 0.9)
+                    {
+                        false
+                    } else if before < after {
+                        subrule(a[cross + 2], mid[cross])
+                            && self.has_cell_rows(axis, a, mid[cross + 2], b[cross])
+                    } else {
+                        subrule(mid[cross + 2], b[cross])
+                            && self.has_cell_rows(axis, a, a[cross + 2], mid[cross])
+                    };
+                    if protect {
+                        self.graphics.push(super::blocks::union(a, b));
+                    }
+                }
+            }
+        }
+        for line in &mut self.lines {
+            let [l, t, r, b] = line.bounds();
+            line.overlaps_graphic = self
+                .graphics
                 .iter()
                 .any(|&[x, y, u, v]| l < u && r > x && t < v && b > y);
         }
@@ -427,7 +670,7 @@ fn columns<'a>(lines: &mut [&'a Segment], em: f64, out: &mut Vec<&'a Segment>) {
     let mut right = f64::NEG_INFINITY;
     let mut start = 0;
     for i in 0..=lines.len() {
-        if i == lines.len() || lines[i].left - right > 1.5 * em {
+        if i == lines.len() || lines[i].left - right > em {
             let col = &mut lines[start..i];
             col.sort_by(|a, b| a.order(b));
             out.extend_from_slice(col);

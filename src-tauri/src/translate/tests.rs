@@ -560,6 +560,7 @@ fn paragraph(text: &str, top: f64) -> pdfx_pdf_worker::Paragraph {
         context: String::new(),
         bbox,
         lines: vec![bbox],
+        limits: vec![bbox],
         turn: 0,
         heading: false,
     }
