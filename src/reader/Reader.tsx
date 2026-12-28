@@ -464,8 +464,15 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   useLayoutEffect(() => {
     const el = ref.current!;
     if (!box.width || !box.height) return;
-    if (!el.clientWidth || !el.clientHeight) {
+    const height = el.clientHeight;
+    if (!el.clientWidth || !height) {
       suspended.current = true;
+      return;
+    }
+    // Zoom can toggle the horizontal scrollbar before ResizeObserver runs.
+    // Rebuild with the live height before a clamped readback replaces the anchor.
+    if (height !== box.height) {
+      setBox({ ...box, height });
       return;
     }
     suspended.current = false;

@@ -75,7 +75,16 @@
     const [x,y] = center();
     return [(x-r.left)/r.width, (y-r.top)/r.height];
   }
-  async function preserve(n, label, change) {
+  // rotations.pdf alternates portrait and landscape crops. Use its geometry
+  // independently of the landed scrollTop, including the short ends at 100%.
+  function rotationRow(n, z, height) {
+    const first = 320*z, last = 240*z;
+    const padding = h => h < height ? height/2 - 20 : 20;
+    const top = padding(first) + (n-1)*20 + [0,320,560,880][n-1]*z;
+    const max = Math.ceil(padding(first) + 1120*z + 60 + padding(last)) - height;
+    return {top, size:n%2 ? first : last, max};
+  }
+  async function preserve(n, label, change, anchorY) {
     const geometry = () => ({height:el.clientHeight, top:el.scrollTop, max:el.scrollHeight-el.clientHeight,
       pageTop:area(page(n)).top-area(el).top, pageHeight:area(page(n)).height});
     const start = geometry();
@@ -87,15 +96,17 @@
     await landed(n, old);
     const after = location(n);
     const r = area(page(n));
-    const projected = el.scrollTop + (before[1]-after[1])*r.height;
-    const expected = Math.max(0,Math.min(el.scrollHeight-el.clientHeight,projected));
+    const row = rotationRow(n, zoom(), el.clientHeight);
+    const projected = row.top + (anchorY ?? before[1])*row.size - el.clientHeight/2;
+    const expected = Math.max(0, Math.min(row.max, projected));
     const error = Math.abs(expected-el.scrollTop);
     const end = geometry();
     await log(label + " p" + n + " " + Math.round(from*100) + "% -> " + Math.round(zoom()*100) +
       "% center " + before.map(v => v.toFixed(4)) + " -> " + after.map(v => v.toFixed(4)) +
       " error " + error.toFixed(2) + " CSS px, visible RGBA " + sample(n));
-    await log("projection " + JSON.stringify({label, start, end, before, after, projected, expected, error}));
-    check(error < 1.25 && Math.abs(before[0]-after[0])*r.width < 1.25, "reading point moved");
+    await log("projection " + JSON.stringify({label, start, end, before, after, anchorY, projected, expected, error}));
+    check(error < 1.25 && Math.abs(end.pageTop - (row.top - expected)) < 1.25 &&
+      Math.abs(before[0]-after[0])*r.width < 1.25, "reading point moved");
   }
   function continuous(n) {
     return preserve(n,"continuous",async () => {
@@ -128,8 +139,12 @@
     await preserve(4, "enlarge", () => pinch(8));
     await bottom(4);
     await preserve(4, "bottom fit", fit);
-    await preserve(4, "last actual", actual);
-    await preserve(4, "last fit", fit);
+    // The 800% center clips at the fitted bottom. Preserve that logical
+    // center through 100%, where integer scrollTop loses part of a pixel.
+    const last = rotationRow(4, fitted, el.clientHeight);
+    const fittedY = (last.max + el.clientHeight/2 - last.top) / last.size;
+    await preserve(4, "last actual", actual, fittedY);
+    await preserve(4, "last fit", fit, fittedY);
     await continuous(4);
     await preserve(4,"reset fit",fit);
     await turn(3, "上一页");

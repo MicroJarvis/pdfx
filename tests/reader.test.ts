@@ -187,6 +187,25 @@ it.each([[1120, 638], [1103, 620]])("keeps sub-track precision across 10k zoom c
   }
 });
 
+it("keeps the fitted bottom through a rounded 100% step but accepts a later scroll", () => {
+  const pages = Array.from({ length: 4 }, (_, i) => ({ ...unitPage, pageIndex: pageIndex(i, 4),
+    width: i % 2 ? 240 : 180, height: i % 2 ? 180 : 240 }));
+  const box = { width: 1120, height: 638, top: 3242, left: 0 };
+  const fitted = layout(pages, 1080 / 320, box.width, box.height);
+  const actual = layout(pages, 1, box.width, box.height);
+  // The fourth page starts at 3050, with 511 of its 810 px above center.
+  const point = { index: 3, x: 0, y: 511 / 810 };
+  expect(readingPoint(fitted, box)).toEqual(point);
+  const ideal = project(actual, box, point).top;
+  expect(ideal).toBeCloseTo(1071.4074074074);
+  const rounded = { ...box, top: Math.round(ideal) };
+  const preserved = projectedPoint(actual, rounded, point);
+  expect(project(fitted, box, preserved).top).toBe(3242);
+  expect(project(fitted, box, readingPoint(actual, rounded)).top).toBe(3240.625);
+  const moved = { ...rounded, top: rounded.top - 2 };
+  expect(projectedPoint(actual, moved, point)).toEqual(readingPoint(actual, moved));
+});
+
 it("projects the pre-shrink center onto a short last page", () => {
   const pages = Array.from({ length: 4 }, (_, i) => ({ ...unitPage, pageIndex: pageIndex(i, 4),
     width: i % 2 ? 240 : 180, height: i % 2 ? 180 : 240 }));

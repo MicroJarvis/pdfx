@@ -446,3 +446,39 @@ it.runIf(chrome)("renders a PDF while state loading hangs and annotation data is
     expect(await evaluate("document.querySelector('nav span').textContent")).toBe("1 / 3");
     expect(await evaluate("document.querySelectorAll('.entity-portal, .annotations article').length")).toBe(0);
   })), 30000);
+
+it.runIf(chrome)("keeps the bottom anchor when fit removes a horizontal scrollbar before resize delivery", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ click, clickText, waitFor, evaluate, settle }) => {
+    await waitFor('[title="Alpha"]');
+    await click('[title="Alpha"]');
+    await waitFor(".viewport canvas");
+    // Match classic scrollbar geometry even on an overlay-only host. CSS
+    // changes the scrollport in the same commit as zoom, before the next RO.
+    await evaluate(`(() => {
+      const style = document.createElement("style");
+      style.textContent = '.page-single > .viewport { height: 638px; scrollbar-width: none }' +
+        '.page-single > .viewport[data-zoom="8"] { height: 621px }';
+      document.head.append(style);
+    })()`);
+    await settle();
+    const height = () => evaluate("document.querySelector('.viewport').clientHeight");
+    expect(await height()).toBe(638);
+    await evaluate(`(() => {
+      const v = document.querySelector(".viewport");
+      v.dispatchEvent(new Event("gesturestart", { bubbles: true }));
+      v.dispatchEvent(Object.assign(new Event("gesturechange", { bubbles: true }), { scale: 12 }));
+    })()`);
+    await waitFor('.viewport[data-render-zoom="8"]');
+    expect(await height()).toBe(621);
+    await evaluate("document.querySelector('.viewport').scrollTop = 1e6");
+    await waitFor('section[aria-label="第 5 页"] canvas');
+    await clickText("适应页宽", "nav");
+    await waitFor('.viewport:not([data-render-zoom="8"])');
+    await settle();
+    expect(await height()).toBe(638);
+    expect(await evaluate("document.querySelector('nav span').textContent")).toBe("5 / 5");
+    expect(await evaluate(`(() => {
+      const v = document.querySelector(".viewport");
+      return Math.abs(v.scrollHeight - v.clientHeight - v.scrollTop);
+    })()`)).toBeLessThan(1.25);
+  })), 30000);
