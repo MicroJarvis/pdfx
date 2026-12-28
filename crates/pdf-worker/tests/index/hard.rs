@@ -532,3 +532,135 @@ async fn dense_batches() {
         );
     }
 }
+
+#[tokio::test]
+async fn gutter_heading() {
+    const TITLE: &str = "2025 Research on Model Accuracy";
+    const STUDY: &str = "42 subjects completed the study.";
+    let (h, dir) = host();
+    let export = std::env::var_os("PDFX_GUTTER_DIR").map(PathBuf::from);
+    let root = export
+        .clone()
+        .unwrap_or_else(|| dir.with_extension("gutter"));
+    // Keep the Times-Roman outlines at 100%. Only the 30 inter-character gaps change.
+    for (variant, spacing, expected_gap) in [("tight", 0., 3.773), ("wide", -0.44206667, 17.035)] {
+        let mut page = String::new();
+        for i in 1..=25 {
+            let y = 740 - (i - 1) * 14;
+            for (n, x, b) in [(i, 50, 78), (i + 25, 293, 322)] {
+                let (size, tc, text) = if n == 1 {
+                    (15, spacing, TITLE)
+                } else if i == 13 {
+                    (11, 0., STUDY)
+                } else {
+                    (11, 0., "We measured model performance.")
+                };
+                page.push_str(&format!("BT /F 8 Tf {x} {y} Td ({n:03}) Tj ET q BT /F {size} Tf {tc} Tc {b} {y} Td ({text}) Tj ET Q\n"));
+            }
+        }
+        let sample = Sample::write(
+            &root,
+            &format!("{variant}.pdf"),
+            &super::hard_pdf::pdf_with_font(&[(0, &page)], "Times-Roman"),
+        );
+        for pass in 0..2 {
+            let epoch = if variant == "tight" {
+                1 + pass
+            } else {
+                3 + pass
+            };
+            let doc = open(&h, epoch, sample.path.clone()).await.unwrap();
+            let status = wait(&h, &doc, 1, 0, true).await;
+            assert_eq!(status.cached, pass == 1);
+            let p = h.text_page(epoch, &doc.doc_handle, 0).unwrap();
+            let blocks = h
+                .translation_blocks(epoch, &doc.doc_handle, doc.doc_id.as_str(), 0)
+                .unwrap();
+            let glyphs = &p.glyphs;
+            let title_end = glyphs
+                .iter()
+                .filter(|g| g.em == 15.)
+                .map(|g| g.bbox[2] * 612.)
+                .fold(0., f64::max);
+            let number_start = glyphs
+                .iter()
+                .filter(|g| g.em == 8. && g.bbox[0] > 0.4 && g.bbox[1] < 0.07)
+                .map(|g| g.bbox[0] * 612.)
+                .fold(612., f64::min);
+            let mut labels: Vec<_> = p
+                .lines
+                .iter()
+                .filter(|l| l.role == Role::MarginArtifact)
+                .map(|l| {
+                    glyphs[l.glyphs.start as usize..l.glyphs.end as usize]
+                        .iter()
+                        .map(|g| g.ch)
+                        .collect::<String>()
+                })
+                .collect();
+            let (excerpt, _) = p.translation_excerpt([0., 0., 1., 1.], None);
+            let sources = blocks
+                .iter()
+                .map(|b| b.source.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            println!(
+                "{variant} warm={} end={title_end:.6} start={number_start:.6} gap={:.6} marks={} glyphs={} body={:?} excerpt={:?} first={:?} study={} blocks={}",
+                status.cached,
+                number_start - title_end,
+                labels.len(),
+                labels.iter().map(|s| s.len()).sum::<usize>(),
+                p.text.lines().next(),
+                excerpt.lines().next(),
+                blocks[0].source,
+                sources.matches(STUDY).count(),
+                blocks.len()
+            );
+            assert!((number_start - title_end - expected_gap).abs() < 0.001);
+            labels.sort();
+            assert_eq!(
+                labels,
+                (1..=50).map(|n| format!("{n:03}")).collect::<Vec<_>>()
+            );
+            // Inspect the original physical glyphs independently of the assigned roles.
+            let numbers = glyphs.iter().filter(|g| g.em == 8.);
+            assert_eq!(numbers.clone().count(), 150);
+            for g in numbers {
+                let [l, t, r, b] = g.bbox;
+                assert!(p.offsets(g.raw).next().is_none());
+                assert!(
+                    !blocks
+                        .iter()
+                        .flat_map(|block| &block.lines)
+                        .any(|&[x, y, u, v]| l < u && r > x && t < v && b > y)
+                );
+            }
+            assert_eq!(blocks[0].source, TITLE);
+            for s in [&p.text, &excerpt, &sources] {
+                assert_eq!(s.lines().next(), Some(TITLE));
+                assert_eq!(s.matches(STUDY).count(), 2);
+                assert!(
+                    !s.split(|c: char| !c.is_ascii_digit())
+                        .any(|n| labels.iter().any(|label| label == n))
+                );
+            }
+            if export.is_some() {
+                let (raster, rgba) = super::mixed::render_page(&h, &doc, 0).await;
+                let data:Vec<_>=blocks.iter().map(|b|serde_json::json!({"source":b.source,"bbox":b.bbox,"lines":b.lines,"limits":b.limits,"turn":b.turn,"heading":b.heading})).collect();
+                fs::write(
+                    root.join(format!("{variant}{pass}.json")),
+                    serde_json::json!({"page":doc.pages[0],"blocks":data,"raster":raster})
+                        .to_string(),
+                )
+                .unwrap();
+                fs::write(root.join(format!("{variant}{pass}.rgba")), rgba).unwrap();
+                // The library owns title selection and is not a worker dependency.
+                fs::write(
+                    root.join(format!("{variant}{pass}.bin")),
+                    pdfx_paper::encode(&*p).unwrap(),
+                )
+                .unwrap();
+            }
+        }
+    }
+}

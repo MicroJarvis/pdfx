@@ -53,6 +53,10 @@ impl Drop for Sample {
 }
 
 pub fn pdf(pages: &[(u16, &str)]) -> Vec<u8> {
+    pdf_with_font(pages, "Helvetica")
+}
+
+pub fn pdf_with_font(pages: &[(u16, &str)], font: &str) -> Vec<u8> {
     let stream = |s: &str| format!("<< /Length {} >>\nstream\n{s}\nendstream", s.len());
     let kids = (0..pages.len())
         .map(|i| format!("{} 0 R ", 9 + i * 2))
@@ -60,7 +64,7 @@ pub fn pdf(pages: &[(u16, &str)]) -> Vec<u8> {
     let mut objects=vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         format!("<< /Type /Pages /Kids [{kids}] /Count {} >>",pages.len()),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /{font} >>"),
         "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /ASCIIHexDecode /Length 9 >>\nstream\nEE2288CC>\nendstream".into(),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>".into(),
         stream("/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange 7 beginbfchar <41> <E001> <42> <E002> <43> <FFFD> <44> <4E2D> <45> <6587> <46> <2211> <47> <03B1> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end"),

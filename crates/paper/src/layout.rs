@@ -307,6 +307,57 @@ fn label(
     })
 }
 
+// A large heading can absorb the first gutter number into its trailing
+// edge. Extend only an already confirmed track by one matching baseline.
+fn gutter_predecessor(
+    lines: &[Segment],
+    first: Label,
+    pitch: f64,
+    size: [f64; 2],
+    em: f64,
+) -> Option<usize> {
+    let base = &lines[first.line];
+    let model = &base.glyphs[0];
+    let width = frame(model, size)[2];
+    if !(0.38..=0.62).contains(&(first.x / width)) {
+        return None;
+    }
+    let row = base.row.checked_sub(1)?;
+    let start = lines[..first.line].partition_point(|s| s.row < row);
+    (start..first.line)
+        .take_while(|&i| lines[i].row == row)
+        .find(|&i| {
+            let s = &lines[i];
+            let body = &lines[i + 1];
+            if body.row != row
+                || (base.y - s.y - pitch).abs() >= pitch * 0.2
+                || s.glyphs.len() <= first.digits
+            {
+                return false;
+            }
+            let (heading, digits) = s.glyphs.split_at(s.glyphs.len() - first.digits);
+            let prev = heading.last().unwrap();
+            let x = frame(&digits[0], size)[0];
+            let gap = body.left - s.right;
+            prev.em > em
+                && prev.em > model.em
+                && frame(prev, size)[1] < x
+                && body.glyphs[0].em > model.em
+                && (0.5 * em..=5. * em).contains(&gap)
+                && (x - first.x).abs() < 0.25 * em
+                && digits.iter().all(|g| {
+                    g.turn == model.turn
+                        && (g.em - model.em).abs() < 0.1 * model.em
+                        && g.ch.is_ascii_digit()
+                })
+                && digits
+                    .iter()
+                    .fold(0, |v, g| v * 10 + (g.ch as u32 - '0' as u32))
+                    + 1
+                    == first.value
+        })
+}
+
 fn mark_numbers(lines: &mut Vec<Segment>, size: [f64; 2], em: f64, right: bool) {
     let mut cuts = vec![0; lines.len()];
     let candidates: Vec<_> = lines
@@ -348,6 +399,7 @@ fn mark_numbers(lines: &mut Vec<Segment>, size: [f64; 2], em: f64, right: bool) 
             }
         }
     }
+    let mut tails = std::collections::BTreeMap::new();
     if !right {
         // Separate aligned tracks before looking for consecutive numbers.
         // Two-column review copies often restart numbering at the gutter.
@@ -387,6 +439,11 @@ fn mark_numbers(lines: &mut Vec<Segment>, size: [f64; 2], em: f64, right: bool) 
                             && (lines[b.line].y - lines[a.line].y - pitch).abs() < pitch * 0.2
                     })
                 {
+                    if cuts[run[0].line] == 0
+                        && let Some(i) = gutter_predecessor(lines, run[0], pitch, size, em)
+                    {
+                        tails.insert(i, run[0].digits);
+                    }
                     for c in run {
                         cuts[c.line] = c.digits;
                     }
@@ -394,7 +451,15 @@ fn mark_numbers(lines: &mut Vec<Segment>, size: [f64; 2], em: f64, right: bool) 
             }
         }
     }
-    for (line, digits) in cuts.into_iter().enumerate() {
+    // Never let ambiguous cuts overlap or consume the entire heading.
+    tails.retain(|&i, n| cuts[i] + *n < lines[i].glyphs.len());
+    // Split the prefix first: a single heading can touch both tracks.
+    for (line, digits, right) in cuts
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| (i, n, right))
+        .chain(tails.into_iter().map(|(i, n)| (i, n, true)))
+    {
         if digits == 0 {
             continue;
         }

@@ -370,7 +370,7 @@ fn migration_discards_old_derived_text_and_keeps_user_metadata() {
         .unwrap();
     library.set_title("book", "Custom title").unwrap();
     let db = Connection::open(f.0.join("library.sqlite")).unwrap();
-    for version in [2, 3] {
+    for version in [2, 3, 4] {
         library
             .set_index_text("book", "013 old-decode-marker")
             .unwrap();

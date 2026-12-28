@@ -12,8 +12,8 @@ mod layout;
 pub use layout::Layout;
 
 /// Keep the worker writer and library search reader in sync. Earlier rows
-/// can contain review labels before numbers and unprotected open tables.
-pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-6/mask-6";
+/// can include the first gutter label in a large heading.
+pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-6/mask-7";
 
 pub const MAX_CHARS: usize = 64_000;
 pub const MAX_BYTES: usize = 16 << 20;

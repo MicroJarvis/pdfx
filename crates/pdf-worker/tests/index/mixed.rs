@@ -65,7 +65,7 @@ pub(super) async fn render_page(h: &Supervisor, doc: &Document, i: u32) -> ([u32
     };
     let Output::Rendered(bitmap, rgba) = h
         .execute(
-            key(1, i + 1),
+            key(h.epoch(), i + 1),
             Action::Render {
                 doc_handle: doc.doc_handle.clone(),
                 args,
@@ -194,7 +194,7 @@ async fn mixed_page_graphics() {
                 .any(|prefix| b.source.starts_with(prefix))
         }));
     }
-    // Earlier generations may have incomplete table bounds.
+    // Earlier generations may have incomplete table bounds or leaked review labels.
     let db = rusqlite::Connection::open(dir.join("cache.sqlite")).unwrap();
     for (epoch, old) in [
         (3, "/paper-4/mask-4/"),
@@ -202,9 +202,10 @@ async fn mixed_page_graphics() {
         (5, "/paper-4/mask-2/"),
         (6, "/paper-4/mask-3/"),
         (7, "/paper-5/mask-5/"),
+        (8, "/paper-6/mask-6/"),
     ] {
         for table in ["text_page", "academic_index", "index_summary"] {
-            let current = "/paper-6/mask-6/";
+            let current = "/paper-6/mask-7/";
             let moved = db
                 .execute(
                     &format!("UPDATE {table} SET cache_key=replace(cache_key,?1,?2) WHERE instr(cache_key,?1)>0"),
@@ -218,7 +219,7 @@ async fn mixed_page_graphics() {
         assert!(!status.cached && status.batches > 0);
         println!("rebuilt from {old} pages={}", status.pages);
     }
-    let rebuilt = open(&h, 8, path.clone()).await.unwrap();
+    let rebuilt = open(&h, 9, path.clone()).await.unwrap();
     let hit = wait(&h, &rebuilt, 1, 0, true).await;
     assert!(hit.cached && hit.batches == 0);
     println!(
