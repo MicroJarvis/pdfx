@@ -8,7 +8,7 @@ import { geometryVersion } from "../ipc/region";
 import { resolveAnchor, type GroundedCitation } from "../ipc/grounding";
 import { AgentSidebar } from "./AgentSidebar";
 import { TranslateBubble } from "./TranslateBubble";
-import { AGENT_PANE_RESIZER_WIDTH, clampAgentPaneWidth, loadAgentPaneWidth, maxAgentPaneWidth, MIN_AGENT_PANE_WIDTH, MIN_PDF_PANE_WIDTH, resetAgentPaneWidth, saveAgentPaneWidth } from "./agentPane";
+import { AGENT_PANE_RESIZER_WIDTH, clampAgentPaneWidth, loadAgentPaneWidth, maxAgentPaneWidth, MIN_AGENT_PANE_WIDTH, resetAgentPaneWidth, saveAgentPaneWidth } from "./agentPane";
 import { layout, pageAt, pointsToCss, project, readingPoint, visible, type Bounds, type Layout } from "./layout";
 import { DocumentTabs, openTab, type ReadingState, type PaperTab } from "./DocumentTabs";
 import { PaperLibraryList } from "./PaperLibraryList";
@@ -278,9 +278,13 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const [backlinks, setBacklinks] = useState<Record<number, string[]>>({});
   const [focusMessageId, setFocusMessageId] = useState<string>();
   const workspaceRef = useRef<HTMLDivElement>(null);
-  const [agentWidth, setAgentWidth] = useState(() => clampAgentPaneWidth(loadAgentPaneWidth(), window.innerWidth));
-  const [workspaceWidth, setWorkspaceWidth] = useState(0);
-  const agentWidthRef = useRef(agentWidth);
+  const [preferredWidth, setPreferredWidth] = useState(() => loadAgentPaneWidth());
+  const [workspaceWidth, setWorkspaceWidth] = useState(window.innerWidth);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const comparing = panelOpen && workspaceWidth > 900;
+  const agentMax = maxAgentPaneWidth(workspaceWidth, comparing);
+  const agentWidth = clampAgentPaneWidth(preferredWidth, workspaceWidth, comparing);
+  const draggedWidth = useRef<number | undefined>(undefined);
   const [resizingAgent, setResizingAgent] = useState(false);
   const dragOffset = useRef(0);
   const previousUserSelect = useRef<string | undefined>(undefined);
@@ -296,7 +300,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   // Comparison changes the viewing window only. Keep the page scale tied
   // to the unsplit reader width and project the existing reading point.
   const unsplitWidth = agentOpen && workspaceWidth > 900
-    ? workspaceWidth - agentWidth - AGENT_PANE_RESIZER_WIDTH : fitWidth;
+    ? workspaceWidth - clampAgentPaneWidth(preferredWidth, workspaceWidth) - AGENT_PANE_RESIZER_WIDTH : fitWidth;
   const zoom = manual ?? clamp((unsplitWidth - 40) / (widest * pointsToCss));
   const pages = useMemo(() => layout(doc.pages, zoom, box.width, box.height), [doc, zoom, box.width, box.height]);
   const saved = useRef<{ pages: typeof pages; box: Bounds; point: ReturnType<typeof readingPoint> } | null>(null);
@@ -449,12 +453,10 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     }
   };
   const resizeAgent = (requested: number, persist = true) => {
-    const availableWorkspaceWidth = workspaceRef.current?.clientWidth ?? MIN_AGENT_PANE_WIDTH + MIN_PDF_PANE_WIDTH;
-    setWorkspaceWidth(availableWorkspaceWidth);
-    const next = clampAgentPaneWidth(requested, availableWorkspaceWidth);
-    agentWidthRef.current = next;
-    setAgentWidth(next);
+    const next = clampAgentPaneWidth(requested, workspaceWidth, comparing);
+    setPreferredWidth(next);
     if (persist) saveAgentPaneWidth(next);
+    else draggedWidth.current = next;
   };
   const beginAgentResize = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -476,17 +478,14 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     document.body.style.userSelect = previousUserSelect.current ?? "";
     previousUserSelect.current = undefined;
     setResizingAgent(false);
-    saveAgentPaneWidth(agentWidthRef.current);
+    if (draggedWidth.current !== undefined) saveAgentPaneWidth(draggedWidth.current);
+    draggedWidth.current = undefined;
   };
   const adjustAgentResize = (delta: number) => resizeAgent(agentWidth + delta);
   useLayoutEffect(() => {
     if (!agentOpen || !workspaceRef.current) return;
     const workspace = workspaceRef.current;
-    const fit = () => {
-      setWorkspaceWidth(workspace.clientWidth);
-      agentWidthRef.current = clampAgentPaneWidth(loadAgentPaneWidth(), workspace.clientWidth);
-      setAgentWidth(agentWidthRef.current);
-    };
+    const fit = () => setWorkspaceWidth(workspace.clientWidth);
     const observer = new ResizeObserver(fit);
     observer.observe(workspace);
     fit();
@@ -605,10 +604,10 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
             onBacklinks={updateBacklinks} focusMessageId={focusMessageId} />}
         </div>
         <div className="pane-resizer" role="separator" aria-label="调整 PDF 与 Agent 分栏宽度"
-          aria-orientation="vertical" aria-valuemin={Math.min(MIN_AGENT_PANE_WIDTH, maxAgentPaneWidth(workspaceWidth || workspaceRef.current?.clientWidth || 0))}
-          aria-valuemax={maxAgentPaneWidth(workspaceWidth || workspaceRef.current?.clientWidth || 0)} aria-valuenow={Math.round(agentWidth)} tabIndex={0}
+          aria-orientation="vertical" aria-valuemin={Math.min(MIN_AGENT_PANE_WIDTH, agentMax)}
+          aria-valuemax={agentMax} aria-valuenow={agentWidth} tabIndex={0}
           onPointerDown={beginAgentResize} onPointerMove={moveAgentResize} onPointerUp={endAgentResize} onPointerCancel={endAgentResize} onLostPointerCapture={endAgentResize}
-          onDoubleClick={() => resizeAgent(resetAgentPaneWidth(workspaceRef.current?.clientWidth ?? 0))}
+          onDoubleClick={() => resizeAgent(resetAgentPaneWidth(workspaceWidth, comparing))}
           onKeyDown={event => {
             if (event.key === "ArrowLeft") { event.preventDefault(); adjustAgentResize(-16); }
             if (event.key === "ArrowRight") { event.preventDefault(); adjustAgentResize(16); }
@@ -647,7 +646,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
         </div>
         {!opening && translation && <TranslateBubble key={translation.pills[0]!.id + translation.preview}
           doc={doc} pages={pages} box={box} pills={translation.pills} openPreview={translation.preview}
-          close={dismissTranslation} />}
+          close={dismissTranslation} onPanelChange={setPanelOpen} />}
       </div>
     </div>
     <footer><span>只读 · {dpr}×</span><span data-index={index}>{index}</span><code title={doc.docId}>SHA-256　{shortDigest(doc.docId)}…</code></footer>

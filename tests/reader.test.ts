@@ -197,6 +197,16 @@ it("clamps the Agent pane while preserving the minimum readable PDF width", () =
   expect(clampAgentPaneWidth(371, 700) + MIN_PDF_PANE_WIDTH + 9).toBe(700);
 });
 
+it("reserves translation space before clamping the dock and keyboard steps", () => {
+  expect(maxAgentPaneWidth(1024, true)).toBe(495);
+  expect(maxAgentPaneWidth(2000, true)).toBe(1300);
+  expect(resetAgentPaneWidth(901, true)).toBe(372);
+  const width = clampAgentPaneWidth(650, 1024, true);
+  expect(clampAgentPaneWidth(width - 16, 1024, true)).toBe(479);
+  expect(clampAgentPaneWidth(width + 16, 1024, true)).toBe(width);
+  expect(clampAgentPaneWidth(650, 1024)).toBe(650);
+});
+
 it("recovers an invalid persisted Agent width without poisoning layout storage", () => {
   const values = new Map<string, string>();
   const storage = {

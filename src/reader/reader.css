@@ -359,10 +359,6 @@ aside {
 .agent-compose > div { display: flex; align-items: center; justify-content: space-between; margin-top: 7px; color: #81928c; font-size: 11px; }
 .agent-compose button { background: #155949; color: white; padding: 6px 12px; }
 .agent-compose button:hover { background: #0d4136; color: white; }
-/* Reserve space for the adjacent translation without changing the saved dock width. */
-@media (min-width: 901px) {
-  .viewer-workspace:has(.translate-panel) .agent-dock { max-width: calc(100% - 320px - 200px - 9px); }
-}
 @media (max-width: 900px) {
   .paper-library th, .paper-library td { padding: 10px 8px; }
   .viewer-workspace { flex-direction: column-reverse; }

@@ -18,6 +18,7 @@ const page = { pageIndex: 0, geometryVersion, cropBox, mediaBox: cropBox, userUn
 const route = { origin: "http://127.0.0.1:3425", slot: "translation", modelId: "Mock", protocol: "open-ai-responses" };
 const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), c => c.charCodeAt(0));
 const sends = [], cancels = [], checks = [];
+let finishStream;
 let vision = false, pendingCrop;
 
 function packet(key, data, bytes = []) {
@@ -83,7 +84,13 @@ window.__TAURI_INTERNALS__ = {
         sends.push(input);
         onEvent.onmessage({ v: 1, ...input.key, seq: 0, type: "accepted", data: route });
         onEvent.onmessage({ v: 1, ...input.key, seq: 1, type: "delta", data: { text: "证明如下。" } });
-        return new Promise(() => {});
+        return new Promise(resolve => {
+          finishStream = () => {
+            onEvent.onmessage({ v: 1, ...input.key, seq: 2, type: "delta", data: { text: "完成。" } });
+            onEvent.onmessage({ v: 1, ...input.key, seq: 3, type: "terminal", data: { state: "completed", text: "证明如下。完成。" } });
+            resolve();
+          };
+        });
       case "cancel_translation": cancels.push(key); return true;
       default: throw new Error(cmd);
     }
@@ -274,6 +281,53 @@ async function tabs() {
     find("tbody").textContent.includes("Renamed"), "remove record and stale tab");
 }
 
+// The separate pointer fixture drives the actual close buttons and splitter
+// via Chromium input. Only document loading and translation IPC are mocked.
+async function pointerFixture() {
+  await act(async () => createRoot(find("#root")).render(<Reader />));
+  await click(".open");
+  const closeEvents = [];
+  for (const type of ["pointerdown", "pointerup", "click"]) {
+    document.addEventListener(type, event => {
+      if (event.isTrusted && event.target.closest(".close-tab")) closeEvents.push(type + ":" + event.target.tagName);
+    }, true);
+  }
+  window.fixture = {
+    closeEvents,
+    async openPair() {
+      pick = otherId;
+      await click(".open");
+      await click("Alpha");
+    },
+    async translate(panel) {
+      closeEvents.length = 0;
+      await click("浏览");
+      await select(false);
+      await click("确认翻译");
+      if (panel) await click("对照翻译");
+    },
+    async finish() { await act(async () => finishStream()); },
+    async toggle() { await click(find(".translate-panel") ? "返回气泡" : "对照翻译"); },
+    status() {
+      const key = sends.at(-1).key;
+      return {
+        active: find('[role="tab"][aria-selected="true"]').textContent,
+        beta: Boolean(button("Beta")),
+        view: find(".translate-panel") ? "panel" : find(".translate-bubble") ? "bubble" : "closed",
+        completed: Boolean(button("复制译文") && find(".translate-box")?.textContent.includes("证明如下。完成。")),
+        stream: key.streamId,
+        count: cancels.length,
+        cancels: cancels.filter(k => JSON.stringify(k) === JSON.stringify(key)).length,
+      };
+    },
+    widths() {
+      const slider = find(".pane-resizer");
+      return [rect(".agent-dock").width, Number(slider.ariaValueNow), Number(slider.ariaValueMax),
+        rect(".pdf-pane").width, JSON.parse(localStorage.getItem("pdfx.agent-pane.width.v1"))?.width];
+    },
+  };
+}
+
 async function run() {
   saveAgentMessages(docId, [{ id: "reply", role: "assistant", text: "Reply", createdAt: 1 }]);
   await act(async () => createRoot(find("#root")).render(<Reader />));
@@ -356,4 +410,4 @@ async function run() {
   await tabs();
   document.body.dataset.result = "pass";
 }
-run().catch(error => { document.body.dataset.result = String(error); });
+(location.search === "?pointer" ? pointerFixture() : run()).catch(error => { document.body.dataset.result = String(error); });

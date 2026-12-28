@@ -56,8 +56,9 @@ export function DocumentTabs({ tabs, papers, active, disabled, activate, close }
         return <div className="paper-tab" key={tab.docId} ref={current ? selected : null}>
           <button role="tab" aria-selected={current} title={title} data-file-name={tab.name} disabled={disabled}
             onClick={() => activate(tab.docId)}><span>{title}</span></button>
-          <button className="close-tab" aria-label={`关闭 ${title}`} disabled={disabled}
-            onClick={() => close(tab.docId)}>×</button>
+          <button className="close-tab" data-background-close={current ? undefined : ""}
+            aria-label={`关闭 ${title}`} disabled={disabled}
+            onClick={() => close(tab.docId)}><span aria-hidden="true">×</span></button>
         </div>;
       })}
     </div>
