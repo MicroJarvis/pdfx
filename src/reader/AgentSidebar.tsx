@@ -1,8 +1,10 @@
 import { cloneElement, createElement, isValidElement, useEffect, useMemo, useRef, useState } from "react";
 import type { AnchorHTMLAttributes, ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
+import rehypeKatex from "rehype-katex";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 import {
   cancelAgent,
   contextPillInputs,
@@ -121,6 +123,96 @@ export function ActivityLog({ items }: { items: AgentProcessItem[] }) {
   </details>;
 }
 
+export function AgentSettingsPanel({ children }: { children: ReactNode }) {
+  return <div className="agent-settings-panel">{children}</div>;
+}
+
+/**
+ * remark-math intentionally only recognizes dollar delimiters. Agent output
+ * also commonly uses the TeX delimiters \(...\) and \[...\]. Convert those
+ * delimiters before Markdown parsing while leaving code and grounding syntax
+ * intact.
+ */
+export function normalizeLatexDelimiters(source: string): string {
+  let output = "";
+  let index = 0;
+  let fence: string | undefined;
+  let inlineCodeFence: string | undefined;
+  while (index < source.length) {
+    if (fence) {
+      const lineEnd = source.indexOf("\n", index);
+      const end = lineEnd < 0 ? source.length : lineEnd;
+      const line = source.slice(index, end);
+      if (line.trimStart().startsWith(fence)) fence = undefined;
+      output += source.slice(index, end);
+      if (lineEnd < 0) break;
+      output += "\n";
+      index = end + 1;
+      continue;
+    }
+    if (inlineCodeFence) {
+      if (source.startsWith(inlineCodeFence, index)) {
+        output += inlineCodeFence;
+        index += inlineCodeFence.length;
+        inlineCodeFence = undefined;
+      } else {
+        output += source[index];
+        index += 1;
+      }
+      continue;
+    }
+    if (source.startsWith("[[", index)) {
+      const end = source.indexOf("]]", index + 2);
+      if (end >= 0) {
+        output += source.slice(index, end + 2);
+        index = end + 2;
+        continue;
+      }
+    }
+    if (source[index] === "`" || source[index] === "~") {
+      let run = 1;
+      while (source[index + run] === source[index]) run += 1;
+      const marker = source.slice(index, index + run);
+      const lineStart = index === 0 || source[index - 1] === "\n";
+      if (source[index] === "`" || (lineStart && run >= 3)) {
+        if (lineStart && run >= 3) fence = marker;
+        else inlineCodeFence = marker;
+        output += marker;
+        index += run;
+        continue;
+      }
+    }
+    const delimiter = source.startsWith("\\[", index) ? "\\["
+      : source.startsWith("\\(", index) ? "\\(" : undefined;
+    if (delimiter) {
+      const close = delimiter === "\\[" ? "\\]" : "\\)";
+      const end = source.indexOf(close, index + delimiter.length);
+      if (end >= 0) {
+        const block = delimiter === "\\[";
+        if (block && output.length > 0 && !output.endsWith("\n\n")) {
+          output += output.endsWith("\n") ? "\n" : "\n\n";
+        }
+        const body = source.slice(index + delimiter.length, end);
+        if (block) {
+          output += body.startsWith("\n") || body.endsWith("\n") ? `$$${body}$$` : `$$\n${body}\n$$`;
+        } else {
+          output += `$${body}$`;
+        }
+        index = end + close.length;
+        if (block && index < source.length && source[index] !== "\n") output += "\n\n";
+        continue;
+      }
+      output += "\\\\";
+      output += delimiter[1];
+      index += delimiter.length;
+      continue;
+    }
+    output += source[index];
+    index += 1;
+  }
+  return output;
+}
+
 export function MessageText({ message, onCitation }: { message: AgentStoredMessage; onCitation: AgentSidebarProps["onCitation"] }) {
   if (message.role !== "assistant") {
     return <p>{message.text}</p>;
@@ -196,8 +288,11 @@ export function MessageText({ message, onCitation }: { message: AgentStoredMessa
     },
   } as unknown as Components;
   return <div className="agent-markdown">
-    <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]} skipHtml
-      urlTransform={safeMarkdownUrl} components={components}>{source}</ReactMarkdown>
+    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[
+      rehypeSanitize,
+      [rehypeKatex, { strict: false, throwOnError: false, trust: false }],
+    ]} skipHtml
+      urlTransform={safeMarkdownUrl} components={components}>{normalizeLatexDelimiters(source)}</ReactMarkdown>
   </div>;
 }
 
@@ -527,7 +622,7 @@ export function AgentSidebar({
       : toolCapabilityNotice(toolCapability, autoTools);
   const capabilityText = (capability: Capability) => capability === "supported" ? "已支持" : capability === "unsupported" ? "不支持" : "未知";
 
-  const settingsView = <div className="agent-settings-panel">
+  const settingsView = <AgentSettingsPanel>
     <div className="agent-settings-heading"><strong>Agent 配置</strong><small>配置只影响当前 Agent 会话，不改变 PDF 文件。</small></div>
     <div className="agent-controls">
       <label>槽位
@@ -579,7 +674,7 @@ export function AgentSidebar({
         <small>未知能力只会使用固定内置合成 PNG 探测，不会发送用户截图。</small>
       </section>
     </div>
-  </div>;
+  </AgentSettingsPanel>;
 
   return <div className="agent-sidebar" aria-label="Agent 侧栏">
     <header className="agent-header">

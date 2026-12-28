@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import golden from "./golden-grounding.json";
 import { CitationStreamParser, groundingTextParts, parseGroundingCitations, type GroundingEvidence } from "../src/ipc/grounding";
-import { MessageText } from "../src/reader/AgentSidebar";
+import { MessageText, normalizeLatexDelimiters } from "../src/reader/AgentSidebar";
 import { geometryVersion, pageIndex } from "../src/ipc/region";
 
 const evidence: GroundingEvidence = {
@@ -131,6 +131,77 @@ describe("M1 grounding golden samples", () => {
     expect(markup).not.toContain("<script");
     expect(markup).not.toContain("javascript:");
     expect(markup).not.toContain("data:image");
+  });
+
+  it("renders inline and block dollar-delimited formulas with KaTeX", () => {
+    const markup = renderToStaticMarkup(createElement(MessageText, {
+      message: { id: "math-dollar", role: "assistant", text: "Inline $a^2+b^2=c^2$\n\n$$\n\\int_0^1 x^2 dx\n$$", createdAt: 1 },
+      onCitation: () => {},
+    }));
+    expect(markup).toContain("katex");
+    expect(markup).toContain("katex-display");
+    expect(markup).toContain("a^2+b^2=c^2");
+  });
+
+  it("normalizes backslash math delimiters without changing protected code", () => {
+    const source = [
+      "Inline \\(x+y\\) and block",
+      "\\[",
+      "\\frac{1}{2}",
+      "\\]",
+      "",
+      "`\\(kept\\)`",
+      "",
+      "```tex",
+      "\\[kept\\]",
+      "```",
+    ].join("\n");
+    const normalized = normalizeLatexDelimiters(source);
+    expect(normalized).toContain("Inline $x+y$");
+    expect(normalized).toContain("$$\n\\frac{1}{2}\n$$");
+    expect(normalized).toContain("`\\(kept\\)`");
+    expect(normalized).toContain("```tex\n\\[kept\\]\n```");
+  });
+
+  it("renders \\(...\\) and \\[...\\] while preserving an unclosed delimiter", () => {
+    const markup = renderToStaticMarkup(createElement(MessageText, {
+      message: {
+        id: "math-backslash",
+        role: "assistant",
+        text: ["\\(x\\) and", "\\[", "\\sum_{i=1}^n i", "\\]", "", "Unclosed \\(x+y"].join("\n"),
+        createdAt: 1,
+      },
+      onCitation: () => {},
+    }));
+    expect(markup).toContain("katex");
+    expect(markup).toContain("katex-display");
+    expect(markup).toContain("Unclosed \\(x+y");
+  });
+
+  it("keeps formulas in fenced code inert and rejects unsafe formula HTML", () => {
+    const markup = renderToStaticMarkup(createElement(MessageText, {
+      message: {
+        id: "math-xss",
+        role: "assistant",
+        text: "```tex\n$\\htmlClass{evil}{x}$\n```\n\n$\\href{javascript:alert(1)}{bad}$",
+        createdAt: 1,
+      },
+      onCitation: () => {},
+    }));
+    expect(markup).toContain("<pre><code class=\"language-tex\">$\\htmlClass{evil}{x}$");
+    expect(markup).not.toContain('href="javascript:');
+    expect(markup).not.toContain('class="evil"');
+  });
+
+  it("keeps valid and invalid citations alongside rendered formulas", () => {
+    const parsed = parseGroundingCitations("$x^2$ [[cite:p4_b7]] [[cite:forged]]", new Map([[evidence.evidenceId, evidence]]), evidence.docId, evidence.epoch);
+    const markup = renderToStaticMarkup(createElement(MessageText, {
+      message: { id: "math-citation", role: "assistant", text: parsed.renderedText, createdAt: 1, citations: parsed.citations },
+      onCitation: () => {},
+    }));
+    expect(markup).toContain("katex");
+    expect((markup.match(/<button/g) ?? []).length).toBe(1);
+    expect(markup).toContain("grounding-citation unverified");
   });
 
   it("keeps citation markers inside inline code inert while rendering adjacent citations", () => {

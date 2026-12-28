@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { activitySummary, contextPillInputs, formatPageRanges, loadAgentMessages, parseAgentEvents, saveAgentMessages, type AgentStoredMessage } from "../src/ipc/agent";
-import { ActivityLog, AgentSidebar, isToolCapabilityUnconfirmed, resetToolCapabilityOnSelectionChange, toggleAgentView, toolCapabilityNotice } from "../src/reader/AgentSidebar";
+import { ActivityLog, AgentSettingsPanel, AgentSidebar, isToolCapabilityUnconfirmed, resetToolCapabilityOnSelectionChange, toggleAgentView, toolCapabilityNotice } from "../src/reader/AgentSidebar";
 import type { Document } from "../src/ipc/pdf";
 import type { EvidencePill } from "../src/ipc/selection";
 
@@ -91,6 +91,13 @@ it("opens in the conversation view without exposing model configuration controls
   expect(markup).not.toContain("<select");
   expect(toggleAgentView("conversation")).toBe("settings");
   expect(toggleAgentView("settings")).toBe("conversation");
+});
+
+it("keeps settings layout in its own DOM subtree and preserves narrow-pane CSS contracts", () => {
+  const markup = renderToStaticMarkup(createElement(AgentSettingsPanel, {
+    children: createElement("section", { className: "agent-config-section" }, "Long setting text"),
+  }));
+  expect(markup).toBe('<div class="agent-settings-panel"><section class="agent-config-section">Long setting text</section></div>');
 });
 
 describe("Agent tool capability state", () => {

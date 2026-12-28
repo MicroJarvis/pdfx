@@ -269,23 +269,40 @@ aside {
   font-size: 11px;
 }
 .agent-status-notice button { padding: 3px 6px; color: #155949; background: #e7f1eb; font-size: 11px; }
-.agent-settings-panel { flex: 1; min-height: 0; overflow: auto; }
+.agent-settings-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+.agent-settings-panel > *, .agent-settings-panel .agent-config-section {
+  position: static;
+  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
 .agent-settings-heading { padding: 14px 12px 8px; border-bottom: 1px solid #e7ece9; }
 .agent-settings-heading strong { display: block; font-size: 15px; letter-spacing: .02em; }
-.agent-settings-heading small { display: block; margin-top: 3px; color: #6d827a; font-size: 11px; }
-.agent-controls { display: grid; gap: 7px; padding: 10px 12px; border-bottom: 1px solid #e7ece9; }
+.agent-settings-heading small { display: block; margin-top: 3px; color: #6d827a; font-size: 11px; overflow-wrap: anywhere; white-space: normal; }
+.agent-controls { display: flex; flex-direction: column; gap: 7px; padding: 10px 12px; border-bottom: 1px solid #e7ece9; }
 .agent-controls label { display: grid; gap: 3px; color: #50655f; font-size: 12px; }
 .agent-permission-note { color: #50655f; font-size: 11px; }
 .agent-permission-note.building { color: #916b16; }
 .agent-permission-note.unavailable { color: #913921; }
-.agent-controls select, .agent-compose textarea { font: inherit; color: #203832; border: 1px solid #cbd9d2; border-radius: 6px; background: white; padding: 7px; }
+.agent-controls select, .agent-compose textarea { width: 100%; min-width: 0; box-sizing: border-box; font: inherit; color: #203832; border: 1px solid #cbd9d2; border-radius: 6px; background: white; padding: 7px; }
 .agent-toggle { display: flex !important; grid-template-columns: none !important; align-items: center; gap: 7px !important; }
 .agent-toggle input { accent-color: #155949; }
-.agent-config-section { display: grid; gap: 6px; padding: 9px 0; border-top: 1px solid #e7ece9; }
+.agent-config-section { display: flex; flex-direction: column; gap: 6px; overflow: visible; background: transparent; box-shadow: none; padding: 9px 0; border-top: 1px solid #e7ece9; }
 .agent-config-section button { justify-self: start; padding: 5px 8px; color: #155949; background: #e7f1eb; font-size: 11px; }
-.agent-config-section small { color: #6d827a; font-size: 11px; }
-.agent-setting-row { display: flex; justify-content: space-between; gap: 8px; color: #50655f; font-size: 12px; }
-.agent-setting-row strong { color: #155949; font-size: 12px; letter-spacing: 0; text-align: right; }
+.agent-config-section small { color: #6d827a; font-size: 11px; overflow-wrap: anywhere; white-space: normal; }
+.agent-setting-row { display: flex; align-items: flex-start; flex-wrap: wrap; justify-content: space-between; gap: 8px; color: #50655f; font-size: 12px; overflow-wrap: anywhere; }
+.agent-setting-row strong { min-width: 0; color: #155949; font-size: 12px; letter-spacing: 0; text-align: right; overflow-wrap: anywhere; }
 .agent-pills { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 10px; border-bottom: 1px solid #e7ece9; min-height: 29px; align-content: center; }
 .agent-pills button { padding: 4px 7px; background: #e7f1eb; color: #155949; font-size: 11px; }
 .agent-pills span { color: #81928c; font-size: 12px; }
@@ -326,6 +343,7 @@ aside {
 .agent-markdown th, .agent-markdown td { padding: 4px 6px; border: 1px solid #cbd9d2; text-align: left; vertical-align: top; }
 .agent-markdown th { background: #e7f1eb; }
 .agent-markdown a { color: #155949; text-decoration: underline; }
+.agent-markdown .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
 .grounding-citation { padding: 1px 4px; margin: 0 2px; border-radius: 4px; font-size: 11px; font-weight: 600; vertical-align: baseline; }
 .grounding-citation.valid { color: #155949; background: #d9f0e3; border: 1px solid #91c9a9; }
 .grounding-citation.unverified, .grounding-citation.ambiguous, .grounding-citation.missing, .grounding-citation.stale { color: #6d6d6d; background: #ececec; border: 1px dashed #9d9d9d; }
