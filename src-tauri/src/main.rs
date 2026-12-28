@@ -39,13 +39,17 @@ use grounding::{GroundingEvidence, GroundingSnapshot, valid_evidence_id};
 #[cfg(all(reader_trace, debug_assertions))]
 mod trace;
 
+type SyntheticVisionProbes = Mutex<BTreeMap<(String, String, String), AssistantCapability>>;
+
 #[derive(Default)]
 struct GatewayRuntime {
+    translation_streams: Mutex<translate::Streams>,
     cancelled: Mutex<std::collections::BTreeSet<String>>,
     controls: Mutex<std::collections::BTreeMap<String, StreamControl>>,
     agent_sessions: Mutex<BTreeMap<String, AgentSession>>,
     evidence_registry: Arc<Mutex<EvidenceRegistry>>,
-    vision_probes: Mutex<BTreeMap<(String, String, String), AssistantCapability>>,
+    // Only outcomes of an actual synthetic PNG request belong in this cache.
+    synthetic_vision_probes: Arc<SyntheticVisionProbes>,
     grounding_backlinks: Mutex<BTreeMap<(String, u32), BTreeSet<String>>>,
 }
 
@@ -916,7 +920,7 @@ async fn agent_stream(
         AssistantCapability::Supported => AssistantCapability::Supported,
         AssistantCapability::Unsupported => AssistantCapability::Unsupported,
         AssistantCapability::Unknown => runtime
-            .vision_probes
+            .synthetic_vision_probes
             .lock()
             .map_err(|_| ErrorCode::Busy)?
             .get(&(
@@ -3031,9 +3035,19 @@ async fn magpie_probe_vision(
         })
         .unwrap_or(Protocol::AnthropicMessages)
     });
+    // A fresh classification (or a failed re-probe) supersedes old probe evidence.
+    let probe_key = (
+        discovered.endpoint.origin().to_owned(),
+        format!("{protocol:?}"),
+        model_id.clone(),
+    );
+    runtime
+        .synthetic_vision_probes
+        .lock()
+        .map_err(|_| ErrorCode::Busy)?
+        .remove(&probe_key);
     if capability == pdfx_assistant::Capability::Unknown {
         let endpoint = discovered.endpoint.clone();
-        let endpoint_origin = discovered.endpoint.origin().to_owned();
         let model_id_for_probe = model_id.clone();
         let result = tauri::async_runtime::spawn_blocking(move || {
             assistant_probe_vision(
@@ -3055,13 +3069,10 @@ async fn magpie_probe_vision(
             pdfx_assistant::Capability::Unknown => "unknown",
         };
         runtime
-            .vision_probes
+            .synthetic_vision_probes
             .lock()
             .map_err(|_| ErrorCode::Busy)?
-            .insert(
-                (endpoint_origin, format!("{:?}", protocol), model_id.clone()),
-                result.capability,
-            );
+            .insert(probe_key, result.capability);
         return Ok(serde_json::json!({
             "status": status,
             "modelId": model_id,
@@ -3075,18 +3086,6 @@ async fn magpie_probe_vision(
         pdfx_assistant::Capability::Unsupported => "unsupported",
         pdfx_assistant::Capability::Unknown => "unknown",
     };
-    runtime
-        .vision_probes
-        .lock()
-        .map_err(|_| ErrorCode::Busy)?
-        .insert(
-            (
-                discovered.endpoint.origin().to_owned(),
-                format!("{:?}", protocol),
-                model_id.clone(),
-            ),
-            capability,
-        );
     Ok(
         serde_json::json!({"status":status,"modelId":model_id,"localPreview":true,"sent":false,"reason":"Only the fixed synthetic PNG is eligible for a confirmed vision probe."}),
     )
@@ -3700,7 +3699,9 @@ fn main() {
         magpie_stream,
         agent_stream,
         translate::translation_preview,
+        translate::translation_vision,
         translate::translate_stream,
+        translate::cancel_translation,
         magpie_cancel_stream,
         paper_library_list,
         paper_library_set_title,
@@ -3727,7 +3728,9 @@ fn main() {
         magpie_stream,
         agent_stream,
         translate::translation_preview,
+        translate::translation_vision,
         translate::translate_stream,
+        translate::cancel_translation,
         magpie_cancel_stream,
         paper_library_list,
         paper_library_set_title,

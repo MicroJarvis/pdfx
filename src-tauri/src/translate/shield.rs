@@ -11,11 +11,12 @@ impl Shield {
         let mut result = Self::default();
         let mut rest = source;
         while let Some(c) = rest.chars().next() {
-            let previous = source[..source.len() - rest.len()].chars().next_back();
+            let preceding = &source[..source.len() - rest.len()];
+            let previous = preceding.chars().next_back();
             let boundary = previous.is_none_or(|ch| !ch.is_ascii_alphanumeric());
             let protected = formula(rest)
                 .or_else(|| reference(rest, boundary))
-                .or_else(|| expression(rest, boundary))
+                .or_else(|| expression(rest, boundary, preceding))
                 .or_else(|| "⟦⟧".contains(c).then_some(c.len_utf8()));
             let length = if let Some(n) = protected {
                 result
@@ -238,7 +239,7 @@ fn atom(s: &str) -> Option<usize> {
             return None;
         }
         len = word.len();
-    } else if !matches!(c,'α'..='ω' | 'Α'..='Ω' | 'ℂ' | 'ℝ' | 'ℕ' | 'ℤ' | 'ℓ' | 'ℏ' | '∇' | '∑' | '∫' | '∞')
+    } else if !matches!(c,'α'..='ω' | 'Α'..='Ω' | '\u{1d400}'..='\u{1d7ff}' | 'ℂ' | 'ℝ' | 'ℕ' | 'ℤ' | 'ℓ' | 'ℏ' | '∇' | '∑' | '∫' | '∞')
     {
         return None;
     }
@@ -272,7 +273,35 @@ fn atom(s: &str) -> Option<usize> {
     Some(len)
 }
 
-fn expression(s: &str, boundary: bool) -> Option<usize> {
+// Ambiguous articles/pronouns are variables only in explicit mathematical
+// declarations. Look across a short list, e.g. "Let A, B and I denote ...".
+fn declared_variable(before: &str, after: &str) -> bool {
+    let list = |s: &str| {
+        s == "and" || s == "or" || s.chars().count() == 1 && s.starts_with(char::is_alphabetic)
+    };
+    let mut left = before
+        .rsplit(|c: char| c.is_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .take(10);
+    let mut right = after
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .take(10);
+    let intro = left.find(|s| !list(s)).unwrap_or("");
+    let verb = right.find(|s| !list(s)).unwrap_or("");
+    // "I denote ..." can be ordinary first-person prose. A singular
+    // mathematical subject takes "denotes" unless introduced by "Let".
+    matches!(verb, "denotes" | "represents")
+        || (["let", "where", "suppose", "assume"]
+            .iter()
+            .any(|word| intro.eq_ignore_ascii_case(word))
+            && matches!(
+                verb,
+                "be" | "is" | "are" | "vary" | "stand" | "satisfy" | "denote" | "represent"
+            ))
+}
+
+fn expression(s: &str, boundary: bool, preceding: &str) -> Option<usize> {
     let c = s.chars().next()?;
     if !boundary && c.is_ascii_alphanumeric() {
         return None;
@@ -292,7 +321,10 @@ fn expression(s: &str, boundary: bool) -> Option<usize> {
         };
         len = s.len() - tail.len() + n;
     }
-    if len == initial && (c.is_ascii_digit() || matches!(&s[..len], "a" | "A" | "I")) {
+    if len == initial
+        && (c.is_ascii_digit()
+            || (matches!(&s[..len], "a" | "A" | "I") && !declared_variable(preceding, &s[len..])))
+    {
         return None;
     }
     Some(len)
@@ -301,6 +333,30 @@ fn expression(s: &str, boundary: bool) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shields_styled_letters_and_declared_variables_but_preserves_english() {
+        let original =
+            "Let A and I denote 𝑥 and 𝑦. I use a sample and an estimate. A test follows.";
+        let shield = Shield::new(original, "PX");
+        assert_eq!(shield.values, ["A", "I", "𝑥", "𝑦"]);
+        assert_eq!(
+            shield.masked,
+            "Let ⟦PX0⟧ and ⟦PX1⟧ denote ⟦PX2⟧ and ⟦PX3⟧. I use a sample and an estimate. A test follows."
+        );
+        let mut decoder = shield.decoder();
+        assert_eq!(decoder.push(&shield.masked).unwrap(), original);
+        assert!(decoder.complete());
+        assert_eq!(
+            Shield::new("Let a, A and I be constants. 𝑥 + 𝑦 = 𝑧.", "PX").values,
+            ["a", "A", "I", "𝑥 + 𝑦 = 𝑧"]
+        );
+        assert!(
+            Shield::new("I denote a set by an arrow. I represent a group.", "PX")
+                .values
+                .is_empty()
+        );
+    }
 
     #[test]
     fn round_trip_academic_text_char_by_char() {

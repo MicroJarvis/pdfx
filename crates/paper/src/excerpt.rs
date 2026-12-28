@@ -67,13 +67,17 @@ fn sentences(page: &str, first: usize, last: usize) -> &str {
             if page[end..].starts_with(|ch: char| !ch.is_whitespace() && !"\")]”".contains(ch)) {
                 continue;
             }
-            let word = page[..byte].split_whitespace().next_back().unwrap_or("");
+            // Leading parentheses and quotes are not part of an abbreviation.
+            // A lone capital can be a sentence-final variable ("compute A.").
+            let word = page[..byte]
+                .rsplit(|ch: char| !ch.is_ascii_alphabetic() && ch != '.')
+                .next()
+                .unwrap_or("");
             if [
                 "Fig", "Figs", "Eq", "Eqs", "Ref", "Sec", "Dr", "Prof", "e.g", "i.e", "al", "vs",
             ]
             .iter()
             .any(|a| word.eq_ignore_ascii_case(a))
-                || (word.len() == 1 && word.starts_with(|c: char| c.is_ascii_uppercase()))
             {
                 continue;
             }
@@ -96,6 +100,27 @@ fn sentences(page: &str, first: usize, last: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bracketed_references_and_final_variables() {
+        for (page, selection, expected) in [
+            (
+                "The result (Fig. 1) shows growth. Next.",
+                "growth",
+                "The result (Fig. 1) shows growth.",
+            ),
+            (
+                "Prior. By [Eq. (3)] we obtain X. Next.",
+                "obtain",
+                "By [Eq. (3)] we obtain X.",
+            ),
+            ("We compute A. Next result.", "Next", "Next result."),
+            ("We estimate I. Then repeat.", "I", "We estimate I."),
+        ] {
+            let start = page.find(selection).unwrap();
+            assert_eq!(sentences(page, start, start + selection.len()), expected);
+        }
+    }
+
     #[test]
     fn whole_sentences_across_lines_and_unicode_boundaries() {
         let page = "前文。As shown in Fig. 1, Smith et al. found\n3.14 units. Next result! 后文。";

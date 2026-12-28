@@ -20,8 +20,12 @@ fn sample(route: Route) -> Input {
             image_digest: None,
             route,
         },
-        request_id: "request".into(),
-        stream_id: "stream".into(),
+        key: StreamKey {
+            request_id: "request".into(),
+            stream_id: "stream".into(),
+            epoch: 7,
+        },
+        confirm_image: false,
         image_png: None,
         target: Target::Chinese,
     }
@@ -154,7 +158,7 @@ fn replay(protocol: Protocol, reply: &str, mode: &str) -> Vec<Value> {
         &endpoint,
         &input,
         &control,
-        AssistantCapability::Unknown,
+        &SyntheticVisionProbes::default(),
         || current.get(),
         |event| {
             if event["type"] == "delta" {
@@ -243,6 +247,88 @@ fn output_only_images_and_explicit_text_only_override_cached_probe() {
 }
 
 #[test]
+fn registered_crop_without_text_can_be_previewed_but_stale_and_denied_cannot() {
+    let runtime = GatewayRuntime::default();
+    let endpoint = MagpieEndpoint::parse("127.0.0.1:3425").unwrap();
+    let route = || Route::resolve(&endpoint, settings(Protocol::OpenAiResponses)).unwrap();
+    let png = pdfx_assistant::synthetic_probe_png();
+    let crop = pdfx_pdf_worker::wire::Crop {
+        page_index: 0,
+        pixel_rect: [0, 0, 1, 1],
+        width: 1,
+        height: 1,
+        bbox: [0., 0., 0.2, 0.3],
+        byte_length: png.len(),
+    };
+    runtime
+        .evidence_registry
+        .lock()
+        .unwrap()
+        .register_crop("h", "doc", 7, "sample", &crop, png)
+        .unwrap();
+    let selection = Selection {
+        doc_handle: "h".into(),
+        epoch: 7,
+        anchors: vec!["crop_sample".into()],
+    };
+    for empty in [
+        Ok(Default::default()),
+        Err(ErrorCode::NotFound),
+        Err(ErrorCode::Unsupported),
+    ] {
+        let preview = registered_preview(&runtime, &selection, "doc", route(), |_, _, _| {
+            empty.clone()
+        })
+        .unwrap();
+        assert_eq!(preview.image_digest, Some(sha256(png)));
+        assert!(preview.source.is_empty());
+    }
+    let preview = registered_preview(&runtime, &selection, "doc", route(), |_, _, _| {
+        Ok(("ink".into(), "context".into()))
+    })
+    .unwrap();
+    assert!(preview.image_digest.is_none());
+    for error in [ErrorCode::Denied, ErrorCode::StaleHandle, ErrorCode::Busy] {
+        assert_eq!(
+            registered_preview(&runtime, &selection, "doc", route(), |_, _, _| Err(error)),
+            Err(error)
+        );
+    }
+    assert_eq!(
+        registered_preview(
+            &runtime,
+            &selection,
+            "other",
+            route(),
+            |_, _, _| unreachable!()
+        ),
+        Err(ErrorCode::Denied)
+    );
+}
+
+#[test]
+fn catalogue_support_is_not_a_persistent_synthetic_probe() {
+    let probes = SyntheticVisionProbes::default();
+    let endpoint = MagpieEndpoint::parse("127.0.0.1:3425").unwrap();
+    let route = Route::resolve(&endpoint, settings(Protocol::OpenAiResponses)).unwrap();
+    let allowed = |metadata: Option<&Value>| verified_input(&probes, &route, metadata).unwrap();
+    assert!(allowed(Some(&json!({"input":["image"]}))));
+    assert!(!allowed(None));
+    let key = (
+        route.origin.clone(),
+        format!("{:?}", route.protocol),
+        route.model_id.clone(),
+    );
+    probes
+        .lock()
+        .unwrap()
+        .insert(key, AssistantCapability::Supported);
+    assert!(allowed(None));
+    assert!(!allowed(Some(&json!({"input":["text"]}))));
+    assert!(!allowed(None));
+}
+
+#[test]
 fn no_text_requires_verified_vision_and_exact_crop() {
     let protocol = Protocol::OpenAiChatCompletions;
     for allowed in [false, true] {
@@ -251,6 +337,12 @@ fn no_text_requires_verified_vision_and_exact_crop() {
         let png = pdfx_assistant::synthetic_probe_png();
         input.preview.source.clear();
         input.preview.image_digest = Some(sha256(png));
+        input.image_png = Some(png.to_vec());
+        assert!(matches!(
+            input.material(&Shield::default()),
+            Err(ErrorCode::Denied)
+        ));
+        input.confirm_image = true;
         input.image_png = Some(vec![1, 2]);
         assert!(matches!(
             input.material(&Shield::default()),
@@ -258,15 +350,23 @@ fn no_text_requires_verified_vision_and_exact_crop() {
         ));
         input.image_png = Some(png.to_vec());
         let mut events = vec![];
+        let probes = SyntheticVisionProbes::default();
+        if allowed {
+            let route = &input.preview.route;
+            probes.lock().unwrap().insert(
+                (
+                    route.origin.clone(),
+                    format!("{:?}", route.protocol),
+                    route.model_id.clone(),
+                ),
+                AssistantCapability::Supported,
+            );
+        }
         run(
             &endpoint,
             &input,
             &StreamControl::new(),
-            if allowed {
-                AssistantCapability::Supported
-            } else {
-                AssistantCapability::Unknown
-            },
+            &probes,
             || true,
             |e| events.push(e),
         );
@@ -296,7 +396,7 @@ fn live_academic_translation() {
         &endpoint,
         &input,
         &StreamControl::new(),
-        AssistantCapability::Unknown,
+        &SyntheticVisionProbes::default(),
         || true,
         |event| events.push(event),
     );

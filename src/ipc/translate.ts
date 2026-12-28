@@ -25,6 +25,18 @@ export function previewTranslation(selection: Selection): Promise<Preview> {
   return invoke("translation_preview", { selection });
 }
 
+export function verifyTranslationVision(selection: Selection, preview: Preview): Promise<boolean> {
+  return invoke("translation_vision", { selection, preview });
+}
+
+export function cancelTranslation(key: StreamKey): Promise<boolean> {
+  return invoke("cancel_translation", { key });
+}
+
+export function sameStream(a: StreamKey, b: StreamKey) {
+  return a.requestId === b.requestId && a.epoch === b.epoch && a.streamId === b.streamId;
+}
+
 export type Translation = {
   view: "bubble" | "panel";
   phase: "ready" | "streaming" | "completed" | "cancelled" | "failed";
@@ -39,22 +51,23 @@ export const initialTranslation: Translation = { view: "bubble", phase: "ready",
 export type Action =
   | { type: "toggle" }
   | { type: "start"; key: StreamKey }
-  | { type: "cancel" }
+  | { type: "cancel"; key: StreamKey }
   | { type: "event"; event: Packet }
-  | { type: "failure"; streamId: string; error: string };
+  | { type: "failure"; key: StreamKey; error: string };
 
 export function updateTranslation(state: Translation, action: Action): Translation {
   if (action.type === "toggle") return { ...state, view: state.view === "bubble" ? "panel" : "bubble" };
   if (action.type === "start" && state.phase !== "streaming") {
+    if (state.key && sameStream(state.key, action.key)) return state;
     return { ...initialTranslation, view: state.view, phase: "streaming", key: action.key };
   }
   if (state.phase !== "streaming" || !state.key) return state;
-  if (action.type === "cancel") return { ...state, phase: "cancelled", text: "" };
+  if (action.type === "cancel") return sameStream(action.key, state.key) ? { ...state, phase: "cancelled", text: "" } : state;
   const failed = (error: string): Translation => ({ ...state, phase: "failed", text: "", error });
-  if (action.type === "failure") return action.streamId === state.key.streamId ? failed(action.error) : state;
+  if (action.type === "failure") return sameStream(action.key, state.key) ? failed(action.error) : state;
   if (action.type !== "event") return state;
   const e = action.event;
-  if (e.epoch !== state.key.epoch || e.requestId !== state.key.requestId || e.streamId !== state.key.streamId) return state;
+  if (!sameStream(e, state.key)) return state;
   if (e.v !== 1 || e.seq !== state.seq || !e.data) return failed("PROTOCOL_ERROR");
   const next = { ...state, seq: state.seq + 1 };
   if (e.type === "accepted" && !state.seq) return next;
@@ -69,17 +82,18 @@ export function updateTranslation(state: Translation, action: Action): Translati
 
 export async function streamTranslation(
   selection: Selection, preview: Preview, target: Target, key: StreamKey, crop: Uint8Array | undefined,
-  dispatch: (action: Action) => void,
+  dispatch: (action: Action) => void, confirmImage = false,
 ) {
-  if (preview.imageDigest && !crop) throw new Error("DENIED");
+  if (key.epoch !== selection.epoch) throw new Error("STALE_HANDLE");
+  if (preview.imageDigest && (!crop?.length || !confirmImage)) throw new Error("DENIED");
   if (preview.imageDigest && crop && crop.length > 5 * 1024 * 1024) throw new Error("LIMIT");
   const input = {
-    requestId: key.requestId, streamId: key.streamId, selection, preview, target,
+    key, selection, preview, target, confirmImage,
     imagePng: preview.imageDigest && crop ? Array.from(crop) : null,
   };
   let ended = false;
   const onEvent = new Channel<Packet>(event => {
-    if (ended || !event || event.epoch !== key.epoch || event.streamId !== key.streamId || event.requestId !== key.requestId) return;
+    if (ended || !event || !sameStream(event, key)) return;
     ended = event.type === "terminal";
     dispatch({ type: "event", event });
   });

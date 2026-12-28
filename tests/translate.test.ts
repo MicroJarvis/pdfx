@@ -2,10 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { geometryVersion, pageIndex } from "../src/ipc/region";
-import { cancelMagpieStream } from "../src/ipc/magpie";
 import type { EvidencePill } from "../src/ipc/selection";
 import {
-  initialTranslation, previewTranslation, selectionFor, streamTranslation, updateTranslation,
+  cancelTranslation, initialTranslation, previewTranslation, selectionFor, streamTranslation, updateTranslation, verifyTranslationVision,
   type Action, type Preview,
 } from "../src/ipc/translate";
 import { TranslatePanel } from "../src/reader/TranslatePanel";
@@ -52,12 +51,12 @@ describe("controlled translation", () => {
     const shown = kind === "image" ? { ...preview, source: "", context: "", imageDigest: "digest" } : preview;
     invoke.mockImplementationOnce(async (command, { input, onEvent }) => {
       expect(command).toBe("translate_stream");
-      expect(input).toEqual({ selection, preview: shown, target: "zh", requestId: key.requestId, streamId: key.streamId,
+      expect(input).toEqual({ selection, preview: shown, target: "zh", key, confirmImage: kind === "image",
         imagePng: kind === "image" ? [1, 2, 3] : null });
       for (const event of [accepted, { ...delta, epoch: 6 }, delta, terminal, terminal]) onEvent.onmessage(event);
     });
     const actions: Action[] = [];
-    await streamTranslation(selection, shown, "zh", key, crop, a => actions.push(a));
+    await streamTranslation(selection, shown, "zh", key, crop, a => actions.push(a), kind === "image");
     expect(actions).toHaveLength(3);
     expect(actions.reduce(updateTranslation, started)).toMatchObject({ phase: "completed", text: "能量" });
   });
@@ -73,13 +72,31 @@ describe("controlled translation", () => {
     expect(updateTranslation(done, { type: "event", event: delta })).toBe(done);
   });
 
-  it("cancels through Magpie, clears partial results and ignores late completion", async () => {
-    const state = updateTranslation(partial, { type: "cancel" });
-    await cancelMagpieStream(key.streamId);
-    expect(invoke).toHaveBeenLastCalledWith("magpie_cancel_stream", { streamId: key.streamId });
+  it("never transfers a crop during capability verification or without explicit consent", async () => {
+    const crop = new Uint8Array([1,2,3]);
+    const selection = selectionFor(doc, [{ ...pill, id: "crop_1", bytes: crop }]);
+    const shown = { ...preview, source: "", context: "", imageDigest: "digest" };
+    invoke.mockClear().mockResolvedValueOnce(false);
+    expect(await verifyTranslationVision(selection, shown)).toBe(false);
+    expect(invoke).toHaveBeenCalledWith("translation_vision", { selection, preview: shown });
+    await expect(streamTranslation(selection, shown, "zh", key, crop, vi.fn())).rejects.toThrow("DENIED");
+    await expect(streamTranslation(selection, shown, "zh", { ...key, epoch: 4 }, crop, vi.fn(), true)).rejects.toThrow("STALE_HANDLE");
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("binds cancellation, failures and late completions to the entire key", async () => {
+    for (const stale of [{ epoch: 6 }, { requestId: "old" }, { streamId: "other" }]) {
+      expect(updateTranslation(partial, { type: "cancel", key: { ...key, ...stale } })).toBe(partial);
+      expect(updateTranslation(partial, { type: "failure", key: { ...key, ...stale }, error: "old" })).toBe(partial);
+    }
+    const state = updateTranslation(partial, { type: "cancel", key });
+    await cancelTranslation(key);
+    expect(invoke).toHaveBeenLastCalledWith("cancel_translation", { key });
     expect(state).toMatchObject({ phase: "cancelled", text: "" });
     expect(updateTranslation(state, { type: "event", event: terminal })).toBe(state);
-    const retry = updateTranslation(state, { type: "start", key: { ...key, streamId: "retry" } });
+    expect(updateTranslation(state, { type: "start", key })).toBe(state);
+    const retry = updateTranslation(state, { type: "start", key: { ...key, requestId: "retry" } });
+    expect(updateTranslation(retry, { type: "cancel", key })).toBe(retry);
     expect(updateTranslation(retry, { type: "event", event: terminal })).toBe(retry);
   });
 

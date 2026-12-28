@@ -1,6 +1,13 @@
+.reading-split {
+  display: flex;
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.reading-split > .pdf-pane { min-width: 0; overflow: hidden; }
 .translate-box {
-  position: absolute;
-  z-index: 9;
   box-sizing: border-box;
   max-width: calc(100% - 16px);
   padding: 12px;
@@ -14,9 +21,20 @@
   font-size: 13px;
   user-select: text;
 }
-.translate-bubble { width: 356px; }
-.translate-bubble.compact { width: 96px; padding: 4px; }
-.translate-panel { inset: 8px 8px 8px auto; width: min(660px, 80%); display: flex; flex-direction: column; }
+.translate-bubble { position: absolute; z-index: 9; width: 356px; }
+.translate-bubble.compact { width: 124px; padding: 4px; }
+.translate-panel {
+  flex: 0 0 min(44%, 480px);
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+  border-radius: 0;
+  box-shadow: none;
+}
+.translate-consent { display: block; margin-top: 8px; color: #155949; }
+.translate-consent input { accent-color: #155949; }
 .translate-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; flex: 1; margin: 8px 0; }
 .translate-columns > div + div { border-left: 1px solid #d9e2dd; padding-left: 12px; }
 .translate-columns h3 { font-size: 12px; margin: 0 0 6px; color: #50655f; }
@@ -38,4 +56,11 @@
 .translate-result p:not([role="alert"]), .translate-columns > div + div p:not([role="alert"]) { color: #203832; line-height: 1.7; }
 .translate-box canvas { position: static; width: 100%; height: auto; }
 .pill-heading button.translate-pill { margin-left: auto; margin-right: 8px; font-size: 12px; color: #155949; }
-.pdf-pane:has(.translate-box:not(.compact)) .context-tray { visibility: hidden; }
+.reading-split:has(.translate-box:not(.compact)) .context-tray { visibility: hidden; }
+@container (max-width: 320px) {
+  .translate-columns { grid-template-columns: minmax(0, 1fr); align-content: start; }
+  .translate-columns > div + div { border: none; border-top: 1px solid #d9e2dd; padding: 8px 0 0; }
+  .translate-heading { flex-wrap: wrap; }
+  .translate-heading b { flex-basis: 100%; }
+  .translate-heading button { padding-inline: 4px; }
+}

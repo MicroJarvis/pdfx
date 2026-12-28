@@ -121,12 +121,13 @@ function SelectionOverlay({
 type SelectionPoint = { page: number; uv: [number, number] };
 
 function TextSelectionOverlay({
-  doc, pages, logicalTop, box, onSelection,
+  doc, pages, logicalTop, box, onSelection, dismissOnTap,
 }: {
   doc: Document;
   pages: Layout;
   logicalTop: number;
   box: Bounds;
+  dismissOnTap: boolean;
   onSelection: (pending: Promise<EvidencePill[]>) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -153,6 +154,9 @@ function TextSelectionOverlay({
     const last = point(event);
     start.current = undefined;
     setDraft(undefined);
+    // A click outside an open translation dismisses it. A drag still selects.
+    if (dismissOnTap && first.page === last.page &&
+      first.uv.every((v, i) => v === last.uv[i])) return;
     const request: TextSelectionRequest = {
       startPage: first.page,
       startUv: first.uv,
@@ -245,6 +249,8 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError }: {
   onLibraryError: () => void;
 }) {
   const ref = useRef<HTMLElement>(null);
+  const splitRef = useRef<HTMLDivElement>(null);
+  const [fitWidth, setFitWidth] = useState(0);
   // Opening invalidates the old epoch before the new handle arrives. Abort
   // pending tiles, keep painted canvases, and resume if the picker is cancelled.
   const schedule = useMemo(() => opening ? null : scheduler(), [opening]);
@@ -257,6 +263,10 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError }: {
   const [pills, setPills] = useState<EvidencePill[]>([]);
   const [translation, setTranslation] = useState<{ pills: EvidencePill[]; preview: boolean }>();
   const selectionRevision = useRef(0);
+  const dismissTranslation = useCallback(() => {
+    selectionRevision.current++;
+    setTranslation(undefined);
+  }, []);
   const [agentOpen, setAgentOpen] = useState(false);
   const initialPageApplied = useRef(false);
   const [activeCitation, setActiveCitation] = useState<GroundedCitation>();
@@ -279,7 +289,9 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError }: {
   }, [revoke]);
   const [retry, setRetry] = useState(0);
   const widest = useMemo(() => Math.max(...doc.pages.map(p => p.width)), [doc]);
-  const zoom = manual ?? clamp((box.width - 40) / (widest * pointsToCss));
+  // Comparison changes the viewing window only. Keep the page scale tied
+  // to the unsplit reader width and project the existing reading point.
+  const zoom = manual ?? clamp((fitWidth - 40) / (widest * pointsToCss));
   const pages = useMemo(() => layout(doc.pages, zoom, box.width, box.height), [doc, zoom, box.width, box.height]);
   const saved = useRef<{ pages: typeof pages; box: Bounds; point: ReturnType<typeof readingPoint> } | null>(null);
   function remember(box: Bounds) {
@@ -303,18 +315,21 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError }: {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && mode !== "browse") {
+      if (event.key !== "Escape") return;
+      dismissTranslation();
+      if (mode !== "browse") {
         event.preventDefault();
         setMode(escapeReaderMode(mode));
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mode]);
+  }, [mode, dismissTranslation]);
 
   useLayoutEffect(() => {
     const el = ref.current!;
     const measure = () => {
+      setFitWidth(splitRef.current!.clientWidth);
       const next = { width: el.clientWidth, height: el.clientHeight, left: el.scrollLeft, top: el.scrollTop };
       remember(next);
       setBox(next);
@@ -322,6 +337,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError }: {
     };
     const observer = new ResizeObserver(measure);
     observer.observe(el);
+    observer.observe(splitRef.current!);
     el.addEventListener("scroll", measure, { passive: true });
     window.addEventListener("resize", measure);
     measure();
@@ -546,10 +562,6 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError }: {
       if (revision === selectionRevision.current && selection.length) setTranslation({ pills: selection, preview: false });
     } catch (error) { fail(error); }
   }, [fail]);
-  const dismissTranslation = useCallback(() => {
-    selectionRevision.current++;
-    setTranslation(undefined);
-  }, []);
   const removePill = (id: string) => {
     setPills(old => old.filter(pill => pill.id !== id));
     setTranslation(old => old?.pills.some(pill => pill.id === id) ? undefined : old);
@@ -573,33 +585,37 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError }: {
       <button aria-pressed={agentOpen} aria-expanded={agentOpen} onClick={() => setAgentOpen(open => !open)}>Agent</button>
     </nav>
     <div ref={workspaceRef} className={`viewer-workspace${resizingAgent ? " resizing-agent" : ""}`}>
-      <div className="pdf-pane">
-        <main ref={ref} className="viewport" data-view={view.viewRev} data-zoom={zoom} data-render-zoom={view.zoom} data-height={pages.height} tabIndex={0} aria-label="PDF 原版页面">
-          <div className="strip" style={{ width: pages.width, height: pages.track }}>
-            {rows.map(({ page, top, left, width, height, tiles }) =>
-              <section key={page.pageIndex} aria-label={`第 ${page.pageIndex + 1} 页`} style={{ top: top - logicalTop + box.top, left, width, height }}>
-                {tiles.map(tile => <PageTile key={tile.tileOrigin.join("-")} {...{ tile, doc, view, schedule, retry, fail }} />)}
-                <SelectionOverlay doc={doc} pageIndex={page.pageIndex} pills={pills} onSelection={addSelection}
-                  interactive={mode === "region"} />
-                {activeCitation?.snapshot?.pageIndex === page.pageIndex && <div
-                  className="grounding-highlight"
-                  style={{ left: `${activeCitation.snapshot.bbox[0] * 100}%`, top: `${activeCitation.snapshot.bbox[1] * 100}%`, width: `${(activeCitation.snapshot.bbox[2] - activeCitation.snapshot.bbox[0]) * 100}%`, height: `${(activeCitation.snapshot.bbox[3] - activeCitation.snapshot.bbox[1]) * 100}%` }}
-                  aria-label="引用定位高亮"
-                />}
-                {backlinks[page.pageIndex]?.length && <button type="button" className="page-backlink" onClick={() => onBacklink(page.pageIndex)}>
-                  {backlinks[page.pageIndex]!.length} 条 Agent 反查
-                </button>}
-              </section>)}
-            {mode === "text" && <TextSelectionOverlay doc={doc} pages={pages} logicalTop={logicalTop} box={box}
-              onSelection={addSelection} />}
-          </div>
-        </main>
-        {error && <aside role="alert">{error}<button onClick={() => { setError(""); setRetry(retry + 1); }}>重试</button></aside>}
-        {pills.length > 0 && <aside className="context-tray" aria-label="Context Pills">
-          <header><strong>Context Pills</strong><button onClick={() => { setPills([]); dismissTranslation(); }}>清空</button></header>
-          {pills.map(pill => <PillPreview key={pill.id} pill={pill} remove={() => removePill(pill.id)}
-            translate={() => { selectionRevision.current++; setTranslation({ pills: [pill], preview: true }); }} />)}
-        </aside>}
+      <div className="reading-split" ref={splitRef}>
+        <div className="pdf-pane">
+          <main ref={ref} className="viewport" data-view={view.viewRev} data-zoom={zoom} data-render-zoom={view.zoom} data-height={pages.height} tabIndex={0} aria-label="PDF 原版页面">
+            <div className="strip" style={{ width: pages.width, height: pages.track }}>
+              {rows.map(({ page, top, left, width, height, tiles }) =>
+                <section key={page.pageIndex} aria-label={`第 ${page.pageIndex + 1} 页`} style={{ top: top - logicalTop + box.top, left, width, height }}>
+                  {tiles.map(tile => <PageTile key={tile.tileOrigin.join("-")} {...{ tile, doc, view, schedule, retry, fail }} />)}
+                  <SelectionOverlay doc={doc} pageIndex={page.pageIndex} pills={pills} onSelection={addSelection}
+                    interactive={mode === "region"} />
+                  {activeCitation?.snapshot?.pageIndex === page.pageIndex && <div
+                    className="grounding-highlight"
+                    style={{ left: `${activeCitation.snapshot.bbox[0] * 100}%`, top: `${activeCitation.snapshot.bbox[1] * 100}%`, width: `${(activeCitation.snapshot.bbox[2] - activeCitation.snapshot.bbox[0]) * 100}%`, height: `${(activeCitation.snapshot.bbox[3] - activeCitation.snapshot.bbox[1]) * 100}%` }}
+                    aria-label="引用定位高亮"
+                  />}
+                  {backlinks[page.pageIndex]?.length && <button type="button" className="page-backlink"
+                    style={{ right: 8 + Math.max(0, left + width - box.left - box.width) }}
+                    onClick={() => onBacklink(page.pageIndex)}>
+                    {backlinks[page.pageIndex]!.length} 条 Agent 反查
+                  </button>}
+                </section>)}
+              {mode === "text" && <TextSelectionOverlay doc={doc} pages={pages} logicalTop={logicalTop} box={box}
+                onSelection={addSelection} dismissOnTap={Boolean(translation)} />}
+            </div>
+          </main>
+          {error && <aside role="alert">{error}<button onClick={() => { setError(""); setRetry(retry + 1); }}>重试</button></aside>}
+          {pills.length > 0 && <aside className="context-tray" aria-label="Context Pills">
+            <header><strong>Context Pills</strong><button onClick={() => { setPills([]); dismissTranslation(); }}>清空</button></header>
+            {pills.map(pill => <PillPreview key={pill.id} pill={pill} remove={() => removePill(pill.id)}
+              translate={() => { selectionRevision.current++; setTranslation({ pills: [pill], preview: true }); }} />)}
+          </aside>}
+        </div>
         {!opening && translation && <TranslateBubble key={translation.pills[0]!.id + translation.preview}
           doc={doc} pages={pages} box={box} pills={translation.pills} openPreview={translation.preview}
           close={dismissTranslation} />}
