@@ -7,6 +7,14 @@ pub const FILE_LIMIT: usize = 256 * 1024 * 1024;
 pub const PAGE_LIMIT: usize = 10_000;
 pub const TILE: u32 = 1024;
 
+pub const MAX_GRAPHICS: usize = 8192;
+
+#[derive(Serialize, Deserialize)]
+pub struct Extraction {
+    pub glyphs: Vec<pdfx_paper::Glyph>,
+    pub graphics: Vec<[f64; 4]>,
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Frame<T> {

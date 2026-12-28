@@ -93,6 +93,23 @@ export async function fetchMagpieModels(manual?: string): Promise<MagpieCatalogu
   return invoke("magpie_models", { manual: manual ?? null });
 }
 
+// Match the protocol names used by the native catalogue check. An omitted
+// endpoint list means unknown support. Keep the user's protocol in that case.
+export function defaultAgentModel(models: MagpieModel[], preferred: Protocol = "anthropic-messages") {
+  const names: Record<Protocol, string> = {
+    "anthropic-messages": "messages", "open-ai-responses": "responses", "open-ai-chat-completions": "chat",
+  };
+  const encoder = new TextEncoder();
+  const protocols = [preferred, ...Object.keys(names) as Protocol[]];
+  for (const model of models) {
+    if (!model.id.trim() || encoder.encode(model.id).length > 512) continue;
+    if (model.native_endpoints == null) return { model, protocol: preferred };
+    const endpoints = JSON.stringify(model.native_endpoints).toLowerCase();
+    const protocol = protocols.find(p => endpoints.includes(names[p]));
+    if (protocol) return { model, protocol };
+  }
+}
+
 export function modelLabel(model: MagpieModel): string {
   return model.display_name ?? model.name ?? model.id;
 }

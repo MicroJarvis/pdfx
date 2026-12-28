@@ -240,7 +240,7 @@ impl Run {
                 Some(p) => p,
                 None => Process::start(exe, epoch).await?,
             };
-            let glyphs = child
+            let extraction = child
                 .extract(epoch, id, &doc.bytes, &doc.data.pages)
                 .await?;
             *slot = Some(child);
@@ -248,9 +248,9 @@ impl Run {
                 slot.take();
                 return Err(error);
             }
-            Ok(glyphs)
+            Ok(extraction)
         };
-        let glyphs = Handle::current().block_on(async {
+        let Extraction { glyphs, graphics } = Handle::current().block_on(async {
             tokio::select! {
                 biased;
                 _=&mut self.cancel=>Err(ErrorCode::Cancelled),
@@ -258,7 +258,7 @@ impl Run {
             }
         })?;
         let p = &doc.data.pages[id as usize];
-        Ok(Layout::new(id, glyphs, [p.width, p.height]))
+        Ok(Layout::new(id, glyphs, [p.width, p.height]).with_graphics(&graphics))
     }
 
     fn work(&mut self, store: Store) -> Result<(), ErrorCode> {

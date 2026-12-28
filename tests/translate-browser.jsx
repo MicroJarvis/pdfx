@@ -1,3 +1,4 @@
+import { mixedPage } from "./mixed-page";
 import { pageFixture } from "./page-fixture";
 import { loadAgentMessages, saveAgentMessages } from "../src/ipc/agent";
 import { geometryVersion } from "../src/ipc/region";
@@ -13,6 +14,9 @@ const papers = [
   { docId: otherId, title: "Beta", fileName: "second.pdf", pageCount: 4, pageIndex: 2, pathExists: true },
 ];
 let epoch = 6, pick = docId;
+let mixed;
+let discovery = "ready", releaseCatalogue;
+const discoveryCalls = [];
 const opened = [], closed = [], turns = [], stopped = [], progress = [];
 const cropBox = [0, 0, 450, 1000];
 const page = { pageIndex: 0, geometryVersion, cropBox, mediaBox: cropBox, userUnit: 1, pdfRotate: 0, width: 450, height: 1000 };
@@ -43,6 +47,10 @@ window.__TAURI_INTERNALS__ = {
   transformCallback: () => 1,
   async invoke(cmd, args = {}) {
     const { key, input, selection, onEvent } = args;
+    if (mixed) {
+      if (cmd === "render_page") return mixed.raster(key, args.args);
+      if (cmd === "translation_page") return mixed.plan;
+    }
     if (full) {
       if (cmd === "render_page") return full.raster(key, args.args);
       if (cmd === "document_glossary") return full.glossary(args);
@@ -59,6 +67,7 @@ window.__TAURI_INTERNALS__ = {
         const doc = { docHandle: "doc-" + (++epoch), docId: record.docId, name: record.fileName,
           pageCount: record.pageCount, lastPageIndex: record.pageIndex,
           pages: Array.from({ length: record.pageCount }, (_, pageIndex) => ({ ...page, pageIndex })) };
+        if (mixed) Object.assign(doc,mixed.doc);
         opened.push({ ...doc, epoch: key.epoch });
         return packet(key, doc);
       }
@@ -74,6 +83,7 @@ window.__TAURI_INTERNALS__ = {
       case "agent_stream": {
         const { streamId, epoch, requestId } = input;
         const delta = (seq, text) => onEvent.onmessage({ v: 1, streamId, epoch, requestId, seq, type: "delta", data: { text } });
+        if (discovery === "disconnected") throw "OFFLINE";
         turns.push({ input, delta });
         delta(0, "Only Alpha");
         return new Promise(() => {});
@@ -81,8 +91,13 @@ window.__TAURI_INTERNALS__ = {
       case "magpie_cancel_stream": stopped.push(args.streamId); return true;
       case "render_page": return new Promise(() => {});
       case "index_viewport": return { ready: true, pages: 1, error: null };
-      case "magpie_probe": return { hello: { version: "mock" } };
-      case "magpie_models": return { data: [{ id: "Mock" }] };
+      case "magpie_probe": discoveryCalls.push(cmd); return { hello: { version: "mock" } };
+      case "magpie_models":
+        discoveryCalls.push(cmd);
+        if (discovery === "hold") await new Promise(resolve => { releaseCatalogue = resolve; });
+        if (discovery === "offline") throw "OFFLINE";
+        if (discovery === "empty") return { data: [] };
+        return { data: [{ id: "Mock", native_endpoints: ["/v1/responses"] }] };
       case "magpie_load_settings": return { primary: {}, translation: {} };
       case "list_backlinks": return opened.at(-1).docId === docId ? ["reply"] : [];
       case "select_text": return packet(key, { groupId: "group", evidence: [{ ordinal: 0, anchorId: "text_sample",
@@ -335,6 +350,21 @@ async function pointerFixture() {
   }
   window.fixture = {
     closeEvents, ...full?.controls,
+    async loadMixed(data, rgba) {
+      mixed = mixedPage(data, rgba, route, packet);
+      await click(".open");
+    },
+    compare: (original, painted) => mixed.compare(original,painted),
+    typeQuestion: value => type("textarea", value),
+    discovery(value) { discovery = value; },
+    release() { releaseCatalogue(); },
+    expireGrant() { epoch++; },
+    agent() {
+      const { docHandle, docId, epoch } = opened.at(-1);
+      return { docHandle, docId, epoch, discoveryCalls, turns: turns.map(t => t.input),
+        question: find("textarea")?.value, disabled: find(".agent-compose [type=submit]")?.disabled,
+        notice: find(".agent-status-notice")?.textContent };
+    },
     async editTerm() {
       await click("术语表");
       await click(".page-dialog[open] summary");

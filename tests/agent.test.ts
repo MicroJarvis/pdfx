@@ -3,6 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { activitySummary, contextPillInputs, formatPageRanges, loadAgentMessages, parseAgentEvents, saveAgentMessages, type AgentStoredMessage } from "../src/ipc/agent";
 import { ActivityLog, AgentSettingsPanel, AgentSidebar, isToolCapabilityUnconfirmed, resetToolCapabilityOnSelectionChange, toggleAgentView, toolCapabilityNotice } from "../src/reader/AgentSidebar";
+import { defaultAgentModel } from "../src/ipc/magpie";
 import type { Document } from "../src/ipc/pdf";
 import type { EvidencePill } from "../src/ipc/selection";
 
@@ -176,5 +177,19 @@ describe("Agent session persistence", () => {
   it("loads a valid legacy snapshot for migration recovery", () => {
     store.set(`pdfx.agent.session.${docId}`, JSON.stringify([message("legacy")]));
     expect(loadAgentMessages(docId)).toEqual([message("legacy")]);
+  });
+});
+
+describe("on-demand Agent default", () => {
+  it("skips unusable entries and binds a declared protocol to the chosen model", () => {
+    const model = { id: "local/fast", native_endpoints: ["/v1/responses", "/v1/chat/completions"] };
+    const models = [{ id: " " }, { id: "images", native_endpoints: ["/v1/images"] }, model];
+    expect(defaultAgentModel(models)).toEqual({ model, protocol: "open-ai-responses" });
+    expect(defaultAgentModel(models, "open-ai-chat-completions")?.protocol).toBe("open-ai-chat-completions");
+  });
+  it("keeps unknown support distinct from an empty or incompatible catalogue", () => {
+    expect(defaultAgentModel([])).toBeUndefined();
+    expect(defaultAgentModel([{ id: "x", native_endpoints: [] }])).toBeUndefined();
+    expect(defaultAgentModel([{ id: "x" }])?.protocol).toBe("anthropic-messages");
   });
 });

@@ -41,6 +41,20 @@ cargo test --locked -p pdfx-paper
 cargo test --release --locked -p pdfx-pdf-worker --test index margins:: -- --nocapture --test-threads=1
 ```
 
+## 原址翻译的图形避让
+
+PDFium 提取每页至多 8192 个非文字对象边界，按字形使用的裁剪区、UserUnit 和页面旋转映射到 `visual-normalized-v1`。局部位图、路径和表单的边界与行片相交时，原址翻译保留该行的原始像素。文字和字形仍可用于选区、检索和溯源。私有 SQLite 正文索引升级到 `paper-4`，旧索引按需重建，译文缓存键不变。
+
+路径包围框可能比可见笔画更大，边缘的文字可能保留原文。接近整页的路径和表单容器不作为局部图形证据。渲染时还会在实际瓦片上采样每个文字行的两条长边，底色不均匀或采样不完整时保留原文。仅靠边缘采样可能漏掉容器内部未触边的细线。
+
+```sh
+cargo test --locked -p pdfx-pdf-worker --test index mixed_page_graphics -- --nocapture
+mkdir -p target/mixed
+PDFX_TEST_SCREENSHOTS="$PWD/target/mixed" npm test -- tests/translate-browser.test.mjs -t 'real PDFium'
+```
+
+原生测试动态合成旋转四向的混排 PDF，检查可提取的图内标签、数字、位图、折线、局部填色和冷暖索引。macOS arm64 上的 Chrome 测试直接加载原生测试导出的 RGBA 及所有翻译候选，模拟 IPC 与译文。每个方向分别比较原址和双栏译文侧开启与隐藏译文时的图内像素，并检查图外标题、正文和图注。
+
 ## 复验
 
 先按 Readme 准备依赖与固定库。以下在仓库根目录运行。正常检查仍执行 Readme 的全部命令。WK 的应用使用优化构建，仅测试壳包打开 debug assertions，以启用固定夹具和退出钩子。普通 release 无测试入口。

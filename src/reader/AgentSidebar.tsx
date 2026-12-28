@@ -19,6 +19,7 @@ import {
   type AgentStoredMessage,
 } from "../ipc/agent";
 import {
+  defaultAgentModel,
   fetchMagpieModels,
   loadMagpieSettings,
   modelLabel,
@@ -31,7 +32,7 @@ import {
   type MagpieSettings,
   type Protocol,
 } from "../ipc/magpie";
-import type { Document } from "../ipc/pdf";
+import { documentEpoch, type Document } from "../ipc/pdf";
 import type { EvidencePill } from "../ipc/selection";
 import { groundingTextParts, listBacklinks, type GroundedCitation } from "../ipc/grounding";
 
@@ -388,6 +389,8 @@ export function AgentSidebar({
   const [busy, setBusy] = useState(false);
   const [contextStatus, setContextStatus] = useState<"ready" | "building" | "unavailable">("ready");
   const [view, setView] = useState<AgentView>("conversation");
+  const discovery = useRef<string | undefined>(undefined);
+  const [discoveryError, setDiscoveryError] = useState("");
   const streamId = useRef<string | undefined>(undefined);
   const pendingRender = useRef<{ answerId: string; text: string; citations?: GroundedCitation[]; timer?: number } | undefined>(undefined);
   const sessionId = useMemo(() => `session-${doc.docId}`, [doc.docId]);
@@ -402,6 +405,7 @@ export function AgentSidebar({
   const latestMessages = useRef(messages);
   useLayoutEffect(() => { latestMessages.current = messages; }, [messages]);
   useLayoutEffect(() => () => {
+    discovery.current = undefined;
     const pending = pendingRender.current;
     if (pending?.timer !== undefined) window.clearTimeout(pending.timer);
     const stream = streamId.current;
@@ -418,7 +422,7 @@ export function AgentSidebar({
           ? { ...item, status: "cancelled" as const } : item) } : {}),
       };
     }));
-  }, [doc.docId]);
+  }, [doc.docId, doc.docHandle, doc.epoch]);
 
   useEffect(() => {
     saveAgentMessages(doc.docId, messages);
@@ -461,9 +465,11 @@ export function AgentSidebar({
       setModels(catalogue.data);
       setSettings(settings);
       setSettingsReady(true);
-      const preferred = settings[slot].modelId ?? catalogue.data[0]?.id ?? "";
+      setDiscoveryError("");
+      const fallback = settings[slot].modelId ? undefined : defaultAgentModel(catalogue.data, settings[slot].protocol ?? undefined);
+      const preferred = settings[slot].modelId ?? fallback?.model.id ?? "";
       setModelId(preferred);
-      setProtocol(settings[slot].protocol ?? "anthropic-messages");
+      setProtocol(settings[slot].protocol ?? fallback?.protocol ?? "anthropic-messages");
       const preferredModel = catalogue.data.find(model => model.id === preferred);
       setVisionCapability(preferredModel ? visualCapability(preferredModel) : "unknown");
       setToolCapability(undefined);
@@ -476,27 +482,29 @@ export function AgentSidebar({
 
   useEffect(() => {
     // Reading a paper (including cached translations) is fully local. Defer
-    // service discovery to opening settings. Sending still verifies Magpie.
+    // service discovery to an explicit submission or opening settings.
     let active = true;
     void loadMagpieSettings().then(local => {
       if (!active) return;
       setSettings(local);
       setSettingsReady(true);
-      setModelId(local.primary.modelId ?? "");
-      setProtocol(local.primary.protocol ?? "anthropic-messages");
+      if (local.primary.modelId) setModelId(local.primary.modelId);
+      if (local.primary.protocol) setProtocol(local.primary.protocol);
     }).catch(() => { if (active) setMagpieAvailable(false); });
     return () => { active = false; };
   }, [doc.docId]);
 
   useEffect(() => {
-    if (view === "settings" && magpieAvailable === undefined) void refresh();
-  }, [view]);
+    if (view === "settings" && !busy && magpieAvailable === undefined) void refresh();
+  }, [view, busy]);
 
   function switchSlot(next: SlotKey) {
     setSlot(next);
-    const nextModel = settings[next].modelId ?? models[0]?.id ?? "";
+    setDiscoveryError("");
+    const fallback = settings[next].modelId ? undefined : defaultAgentModel(models, settings[next].protocol ?? undefined);
+    const nextModel = settings[next].modelId ?? fallback?.model.id ?? "";
     setModelId(nextModel);
-    setProtocol(settings[next].protocol ?? "anthropic-messages");
+    setProtocol(settings[next].protocol ?? fallback?.protocol ?? "anthropic-messages");
     setToolCapability(resetToolCapabilityOnSelectionChange(toolCapability, "slot"));
     const nextModelInfo = models.find(model => model.id === nextModel);
     setVisionCapability(nextModelInfo ? visualCapability(nextModelInfo) : "unknown");
@@ -643,23 +651,65 @@ export function AgentSidebar({
 
   async function send() {
     const text = question.trim();
-    if (!text || busy || !modelId) return;
+    if (!text || busy || discovery.current || streamId.current) return;
     const requestId = `agent-${messageId()}`;
     const nextStream = `stream-${messageId()}`;
+    let selected = { modelId, protocol, visionCapability };
+    setDiscoveryError("");
+    setBusy(true);
+    if (!modelId) {
+      // Reserve the submit synchronously. Discovery is not a stream and must
+      // neither consume the draft nor survive a cancelled or replaced grant.
+      discovery.current = requestId;
+      setStatus("正在查找可用模型…");
+      try {
+        const local = settingsReady ? settings : await loadMagpieSettings();
+        if (discovery.current !== requestId) return;
+        // magpie_models verifies /api/hello on the same loopback connection.
+        const catalogue = await fetchMagpieModels();
+        if (discovery.current !== requestId) return;
+        const epoch = await documentEpoch();
+        if (discovery.current !== requestId) return;
+        if (epoch !== doc.epoch) throw new Error("STALE_HANDLE");
+        const configured = local[slot];
+        const choice = defaultAgentModel(configured.modelId
+          ? catalogue.data.filter(m => m.id === configured.modelId) : catalogue.data, configured.protocol ?? protocol);
+        if (!choice) throw new Error("NO_MODEL");
+        selected = { modelId: choice.model.id, protocol: choice.protocol, visionCapability: visualCapability(choice.model) };
+        setModels(catalogue.data);
+        setMagpieAvailable(true);
+        setModelId(selected.modelId);
+        setProtocol(selected.protocol);
+        setVisionCapability(selected.visionCapability);
+        setToolCapability(undefined);
+      } catch (e) {
+        if (discovery.current !== requestId) return;
+        const code = e instanceof Error ? e.message : String(e);
+        const notice = code === "NO_MODEL" ? "Magpie 无可用模型，请检查配置后重试。"
+          : code === "STALE_HANDLE" ? "文档已切换，请重新打开后发送。"
+          : errorText(e) + " 请检查 Magpie 连接后重试。";
+        setDiscoveryError(notice);
+        setStatus(notice);
+        setBusy(false);
+        return;
+      } finally {
+        if (discovery.current === requestId) discovery.current = undefined;
+      }
+    }
     streamId.current = nextStream;
     const user: AgentStoredMessage = { id: messageId(), role: "user", text, createdAt: Date.now() };
     const answerId = messageId();
     const answer: AgentStoredMessage = { id: answerId, role: "assistant", text: "", createdAt: Date.now() };
     setMessages(old => [...old, user, answer]);
     setQuestion("");
-    setBusy(true);
     setStatus("生成中…");
+    let received = false;
     try {
       await startAgent({
-        protocol,
-        modelId,
+        protocol: selected.protocol,
+        modelId: selected.modelId,
         question: text,
-        contextPills: contextPillInputs(pills, doc.docId, visionCapability),
+        contextPills: contextPillInputs(pills, doc.docId, selected.visionCapability),
         sessionId,
         docHandle: doc.docHandle,
         currentPage,
@@ -669,9 +719,25 @@ export function AgentSidebar({
         streamId: nextStream,
         epoch: doc.epoch,
         messageId: answerId,
-      }, event => { if (streamId.current === nextStream) consumeEvent(answerId, event); });
+      }, event => {
+        received = true;
+        if (streamId.current === nextStream) consumeEvent(answerId, event);
+      });
     } catch (error) {
       if (streamId.current !== nextStream) return;
+      // The native command verifies the catalogue again before accepting a
+      // turn. If the service or model disappeared, restore the unsent draft.
+      const code = error instanceof Error ? error.message : String(error);
+      if (!received && ["OFFLINE", "NOT_FOUND", "WRONG_SERVICE", "AUTH_REQUIRED"].includes(code)) {
+        setMessages(old => old.filter(m => m.id !== user.id && m.id !== answerId));
+        setQuestion(question);
+        if (!modelId) setModelId("");
+        setMagpieAvailable(false);
+        const notice = code === "NOT_FOUND" ? "模型不可用，请检查配置后重试。" : errorText(error) + " 请检查配置后重试。";
+        setDiscoveryError(notice);
+        setStatus(notice);
+        return;
+      }
       updateMessage(answerId, message => ({ ...message, text: `${message.text}\n\n[${errorText(error)}]` }));
       setStatus(errorText(error));
       onError(error);
@@ -682,6 +748,12 @@ export function AgentSidebar({
   }
 
   async function stop() {
+    if (discovery.current) {
+      discovery.current = undefined;
+      setBusy(false);
+      setStatus("已停止");
+      return;
+    }
     const current = streamId.current;
     if (!current) return;
     await cancelAgent(current).catch(onError);
@@ -696,7 +768,7 @@ export function AgentSidebar({
   const noticeText = !settingsReady || magpieAvailable === false
     ? "请在配置中检测 Magpie 并选择模型。"
     : !modelId
-      ? "尚未选择模型，无法发送问题。"
+      ? "发送时将查找可用模型。"
       : toolCapabilityNotice(toolCapability, autoTools);
   const capabilityText = (capability: Capability) => capability === "supported" ? "已支持" : capability === "unsupported" ? "不支持" : "未知";
 
@@ -763,7 +835,7 @@ export function AgentSidebar({
       <button type="button" onClick={onClose}>收起</button>
     </header>
     {view === "settings" ? settingsView : <>
-      {configurationNotice && <div className="agent-status-notice" role="status"><span>{noticeText}</span><button type="button" onClick={() => setView(toggleAgentView(view))}>打开配置</button></div>}
+      {configurationNotice && <div className="agent-status-notice" role="status"><span>{discoveryError || noticeText}</span><button type="button" onClick={() => setView(toggleAgentView(view))}>打开配置</button></div>}
       <div className="agent-pills" aria-label="已附材料">
         {pills.length ? pills.map(pill => <button key={pill.id} onClick={() => removePill(pill.id)} title="移除材料">{pill.image ? "截图" : "选区"} · P{pill.pageIndex + 1} ×</button>) : <span>未附原文或截图</span>}
       </div>
@@ -788,7 +860,7 @@ export function AgentSidebar({
       </div>
       <form className="agent-compose" onSubmit={event => { event.preventDefault(); void send(); }}>
         <textarea value={question} onChange={event => setQuestion(event.target.value)} disabled={busy} placeholder="只向当前文档提问…" rows={3} />
-        <div><span>{pills.length} 个 Context Pills</span>{busy ? <button type="button" onClick={() => void stop()}>停止</button> : <button type="submit" disabled={!question.trim() || !modelId}>发送</button>}</div>
+        <div><span>{pills.length} 个 Context Pills</span>{busy ? <button key="stop" type="button" onClick={() => void stop()}>停止</button> : <button type="submit" disabled={!question.trim()}>发送</button>}</div>
       </form>
     </>}
   </div>;

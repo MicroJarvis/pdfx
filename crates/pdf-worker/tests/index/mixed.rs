@@ -1,0 +1,175 @@
+use super::*;
+use serde_json::json;
+use std::fs;
+
+// Three independent hazards: an image XObject, a stroked polyline and a
+// partially filled background. Every label is real, selectable PDF text.
+fn mixed_pdf() -> Vec<u8> {
+    let content = "BT /F 20 Tf 67 535 Td (Measuring model performance) Tj ET
+BT /F 13 Tf 67 490 Td (We compare the results across three experiments.) Tj ET
+q 360 0 0 90 60 355 cm /Plot Do Q
+0.09 0.36 0.68 RG 3 w 65 290 m 145 324 l 240 299 l 407 343 l S
+0.91 0.75 0.47 rg 60 175 136 84 re f
+0 g
+BT /F 14 Tf 118 396 Td (Average model accuracy) Tj ET
+BT /F 14 Tf 115 308 Td (Validation loss by epoch) Tj ET
+BT /F 14 Tf 116 215 Td (Training data distribution) Tj ET
+BT /F 12 Tf 310 193 Td (83.5) Tj ET
+BT /F 12 Tf 67 118 Td (Figure 1. Scores across the three experiments.) Tj ET\n";
+    let image =
+        "E4ECE1 548EAE 94C2C8 D6E1EF 79BB9E C7EBCA 8BB4C3 5285AB 9BD8B2 DCEDD2 81C3A0 B4CADE>";
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [6 0 R 7 0 R 8 0 R 9 0 R] /Count 4 >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        format!(
+            "<< /Type /XObject /Subtype /Image /Width 4 /Height 3 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /ASCIIHexDecode /Length {} >>\nstream\n{image}\nendstream",
+            image.len()
+        ),
+        format!(
+            "<< /Length {} >>\nstream\n{content}endstream",
+            content.len()
+        ),
+    ];
+    for turn in [0, 90, 180, 270] {
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 640] /CropBox [20 30 460 590] /UserUnit 1.25 /Rotate {turn} /Resources << /Font << /F 3 0 R >> /XObject << /Plot 4 0 R >> >> /Contents 5 0 R >>"));
+    }
+    let mut pdf = String::from("%PDF-1.7\n");
+    let n = objects.len() + 1;
+    let mut table = format!("xref\n0 {n}\n0000000000 65535 f \n");
+    for (i, object) in objects.iter().enumerate() {
+        table.push_str(&format!("{:010} 00000 n \n", pdf.len()));
+        pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", i + 1));
+    }
+    let offset = pdf.len();
+    pdf.push_str(&format!(
+        "{table}trailer\n<< /Size {n} /Root 1 0 R >>\nstartxref\n{offset}\n%%EOF\n"
+    ));
+    pdf.into_bytes()
+}
+
+#[tokio::test]
+async fn mixed_page_graphics() {
+    let (h, dir) = host();
+    let export = std::env::var_os("PDFX_MIXED_DIR").map(PathBuf::from);
+    let out = export
+        .clone()
+        .unwrap_or_else(|| dir.with_extension("mixed"));
+    fs::create_dir_all(&out).unwrap();
+    let path = out.join("mixed.pdf");
+    let bytes = mixed_pdf();
+    if path.exists() {
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    } else {
+        fs::write(&path, &bytes).unwrap();
+    }
+    let before = sha256(&bytes);
+    let doc = open(&h, 1, path.clone()).await.unwrap();
+    let mut violations = vec![];
+    for i in 0..4 {
+        wait(&h, &doc, i + 1, i, true).await;
+        let page = h.text_page(1, &doc.doc_handle, i).unwrap();
+        let inner = [
+            "Average model accuracy",
+            "Validation loss by epoch",
+            "Training data distribution",
+            "83.5",
+        ];
+        for label in inner {
+            assert!(page.text.contains(label), "{}", page.text);
+        }
+        let blocks = h
+            .translation_blocks(1, &doc.doc_handle, doc.doc_id.as_str(), i)
+            .unwrap();
+        let info = &doc.pages[i as usize];
+        let mut chart = [40. / 440., 145. / 560., 400. / 440., 415. / 560.];
+        for _ in 0..i {
+            let [l, t, r, b] = chart;
+            chart = [1. - b, l, 1. - t, r];
+        }
+        let mask_count = blocks
+            .iter()
+            .flat_map(|b| &b.lines)
+            .filter(|b| b[0] < chart[2] && b[2] > chart[0] && b[1] < chart[3] && b[3] > chart[1])
+            .count();
+        let sources = blocks.iter().map(|b| b.source.as_str()).collect::<Vec<_>>();
+        println!(
+            "rotation={} extracted={inner:?} chart_masks={mask_count} sources={sources:?}",
+            info.pdf_rotate
+        );
+        for prefix in ["Measuring model", "We compare", "Figure 1."] {
+            assert!(sources.iter().any(|s| s.starts_with(prefix)));
+        }
+        violations.push(mask_count);
+        let args = Render {
+            page_index: i,
+            view_rev: 1,
+            zoom: 0.75,
+            dpr: 1.,
+            tile_origin: [0, 0],
+        };
+        let Output::Rendered(bitmap, rgba) = h
+            .execute(
+                key(1, i + 1),
+                Action::Render {
+                    doc_handle: doc.doc_handle.clone(),
+                    args,
+                },
+                Duration::from_secs(10),
+            )
+            .await
+            .unwrap()
+            .result
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(bitmap.full_size, [bitmap.width, bitmap.height]);
+        let count = |rgb: [u8; 3]| {
+            rgba.as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|pixel| pixel[..3] == rgb)
+                .count()
+        };
+        let image_pixels = count([0x54, 0x8e, 0xae]);
+        let path_pixels = count([0x17, 0x5c, 0xad]);
+        let fill_pixels = count([0xe8, 0xbf, 0x78]);
+        println!("image={image_pixels} stroke={path_pixels} fill={fill_pixels}");
+        assert!(image_pixels > 500 && path_pixels > 300 && fill_pixels > 5000);
+        // Export the unfiltered native result and unmodified raster for Chrome.
+        if export.is_some() {
+            let data: Vec<_> = blocks
+                .iter()
+                .map(|b| {
+                    json!({"source":b.source, "bbox":b.bbox, "lines":b.lines,
+                    "turn":b.turn, "heading":b.heading})
+                })
+                .collect();
+            fs::write(
+                out.join(format!("{i}.json")),
+                json!({"page":info,"chart":chart,"blocks":data}).to_string(),
+            )
+            .unwrap();
+            fs::write(out.join(format!("{i}.rgba")), rgba).unwrap();
+        }
+    }
+    let warm = open(&h, 2, path.clone()).await.unwrap();
+    for i in 0..4 {
+        assert!(wait(&h, &warm, i + 1, i, true).await.cached);
+        let blocks = h
+            .translation_blocks(2, &warm.doc_handle, warm.doc_id.as_str(), i)
+            .unwrap();
+        assert_eq!(blocks.len(), 3);
+        assert!(blocks.iter().all(|b| {
+            ["Measuring model", "We compare", "Figure 1."]
+                .iter()
+                .any(|prefix| b.source.starts_with(prefix))
+        }));
+    }
+    let after = sha256(&fs::read(path).unwrap());
+    println!("mixed.pdf before={before} after={after}");
+    assert_eq!(before, after);
+    assert_eq!(violations, [0; 4]);
+    h.reset();
+}

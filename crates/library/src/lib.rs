@@ -544,6 +544,7 @@ mod tests {
                 });
             }
             ranges.push(Line {
+                overlaps_graphic: false,
                 role: Role::Body,
                 glyphs: start..glyphs.len() as u32,
             });

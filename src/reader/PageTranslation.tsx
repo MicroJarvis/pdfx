@@ -74,19 +74,49 @@ export function typeset(lengths: number[], height: number, text: string, measure
   return result;
 }
 
-function paperColor(page: HTMLElement, x: number, y: number) {
-  for (const tile of page.querySelectorAll<HTMLCanvasElement>("canvas[data-view]")) {
-    const u = Math.floor((x - tile.offsetLeft) * tile.width / tile.offsetWidth);
-    const v = Math.floor((y - tile.offsetTop) * tile.height / tile.offsetHeight);
-    if (u < 0 || v < 0 || u >= tile.width || v >= tile.height) continue;
-    const data = tile.getContext("2d")!.getImageData(u, v, Math.min(tile.width - u, 9), 1).data;
-    const rgb = [0, 1, 2].map(c => {
-      const samples = Array.from(data).filter((_, i) => i % 4 === c).sort((a,b) => a-b);
-      return samples[samples.length >> 1]!;
-    });
-    return { background: "rgb(" + rgb.join(",") + ")", color: rgb[1]! > 130 ? "#171b1b" : "white" };
-  }
-  return {};
+type Ink = { x: number; y: number; w: number; h: number };
+
+// A form or page-sized background can hide multiple paints behind one PDFium
+// object. Sample both long edges of each actual run in backing-store pixels.
+// If the two sides disagree, leave that region in the original raster.
+function paperColors(page: HTMLElement, lines: Ink[], vertical: boolean) {
+  const origin = page.getBoundingClientRect();
+  const tiles = Array.from(page.querySelectorAll<HTMLCanvasElement>("canvas[data-view]"), tile => {
+    const box = tile.getBoundingClientRect();
+    return { tile, x: box.left - origin.left, y: box.top - origin.top, sx: tile.width / box.width, sy: tile.height / box.height };
+  });
+  return lines.map(line => {
+    let color: number[] | undefined;
+    const coverage = [0, 0];
+    for (const { tile, x, y, sx, sy } of tiles) {
+      const left = (line.x - x) * sx, right = left + line.w * sx;
+      const top = (line.y - y) * sy, bottom = top + line.h * sy;
+      const start = Math.max(0, Math.floor(vertical ? top : left));
+      const end = Math.min(vertical ? tile.height : tile.width, Math.ceil(vertical ? bottom : right));
+      if (start >= end) continue;
+      const edges = [Math.floor(vertical ? left : top) - 1, Math.ceil(vertical ? right : bottom)];
+      for (const [side, edge] of edges.entries()) {
+        if (edge < 0 || edge >= (vertical ? tile.width : tile.height)) continue;
+        const ctx = tile.getContext("2d")!;
+        const { data } = vertical ? ctx.getImageData(edge, start, 1, end - start) : ctx.getImageData(start, edge, end - start, 1);
+        const rgb = [0,1,2].map(c => {
+          const values = Array.from({ length: end - start }, (_, i) => data[i*4+c]!).sort((a,b) => a-b);
+          return values[values.length >> 1]!;
+        });
+        color ??= rgb;
+        let different = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          if (color.some((channel,c) => Math.abs(data[i+c]! - channel) > 24)) different++;
+        }
+        // Allow sparse antialiasing from adjacent text, not a second fill.
+        if (different > (end - start) * .08) return undefined;
+        coverage[side] = coverage[side]! + (end - start) / (vertical ? sy : sx);
+      }
+    }
+    // Wait for all tiles spanned by the line before deciding it is safe.
+    if (!color || coverage.some(n => n + .01 < (vertical ? line.h : line.w))) return undefined;
+    return { background: "rgb(" + color.join(",") + ")", color: color[1]! > 130 ? "#171b1b" : "white" };
+  });
 }
 
 const Paragraph = memo(function Paragraph({ block, width, height, text, streaming }: {
@@ -94,20 +124,19 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
 }) {
   const root = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  const [paper, setPaper] = useState<React.CSSProperties>({});
+  const [paper, setPaper] = useState<ReturnType<typeof paperColors>>([]);
   const lines = useMemo(() => block.lines.map(([l,t,r,b]) => {
     const w = (r-l)*width, h = (b-t)*height;
     return { x: l*width, y: t*height, w, h, length: block.turn % 2 ? h : w, size: block.turn % 2 ? w : h };
   }), [block, width, height]);
   useLayoutEffect(() => {
     const page = root.current!.parentElement!;
-    const first = lines[0]!;
-    const sample = () => setPaper(paperColor(page, first.x + 1, first.y - 2));
+    const sample = () => setPaper(paperColors(page, lines, block.turn % 2 !== 0));
     sample();
     const observer = new MutationObserver(sample);
     observer.observe(page, { attributes: true, attributeFilter: ["data-view"], subtree: true });
     return () => observer.disconnect();
-  }, [lines]);
+  }, [lines, block.turn]);
   const weight = block.heading ? 600 : 400;
   const fit = useMemo(() => {
     const ctx = document.createElement("canvas").getContext("2d")!;
@@ -116,10 +145,11 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
       return ctx.measureText(s).width;
     });
   }, [lines, text, weight]);
+  const firstVisible = paper.findIndex((ink, i) => ink && (!streaming || fit.lines[i]));
   return <div ref={root} className="page-paragraph" data-overflow={fit.overflow} data-streaming={streaming}>
-    {lines.map(({ x, y, w, h, length, size }, i) => streaming && !fit.lines[i] ? null : <button key={i} className="page-ink" title={text}
-      onClick={() => dialog.current?.showModal()} tabIndex={i ? -1 : 0} aria-label={i ? "查看完整译文" : text}
-      style={{ ...paper, left: x, top: y, width: w, height: h }}>
+    {lines.map(({ x, y, w, h, length, size }, i) => !paper[i] || (streaming && !fit.lines[i]) ? null : <button key={i} className="page-ink" title={text}
+      onClick={() => dialog.current?.showModal()} tabIndex={i === firstVisible ? 0 : -1} aria-label={i === firstVisible ? text : "查看完整译文"}
+      style={{ ...paper[i], left: x, top: y, width: w, height: h }}>
       <span style={{ width: length, height: size, left: (w-length)/2, top: (h-size)/2,
         transform: "rotate(" + block.turn * 90 + "deg)", lineHeight: size + "px", fontSize: fit.size, fontWeight: weight,
         textAlign: block.heading ? "center" : "left" }}>{fit.lines[i]}</span>

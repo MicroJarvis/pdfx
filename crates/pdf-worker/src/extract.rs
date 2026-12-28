@@ -4,7 +4,7 @@ use pdfium_render::prelude::*;
 use pdfx_contracts::{ErrorCode, ErrorCode::GeometryUnsafe, PageIndex};
 use pdfx_geometry::Visible;
 use pdfx_paper::{Glyph, MAX_CHARS, encode};
-use pdfx_pdf_worker::wire::{Reply, Response};
+use pdfx_pdf_worker::wire::{Extraction, MAX_GRAPHICS, Reply, Response};
 
 pub fn extract(doc: &Open<'_>, index: u32, payload: &mut Vec<u8>) -> Reply {
     doc.pdf.access.check()?;
@@ -99,7 +99,48 @@ pub fn extract(doc: &Open<'_>, index: u32, payload: &mut Vec<u8>) -> Reply {
         }
         glyphs.push(g);
     }
-    *payload = encode(&glyphs)?;
+    // Use the same crop, unit and intrinsic rotation as glyph extraction. No
+    // image decoding, rendering or pixels cross the text indexing pipe.
+    let mut graphics = Vec::new();
+    if !glyphs.is_empty() {
+        for object in page.objects().iter() {
+            if matches!(object, PdfPageObject::Text(_)) {
+                continue;
+            }
+            let Ok(quad) = object.bounds() else {
+                continue;
+            };
+            let r = quad.to_rect();
+            // Include hairlines whose geometric width or height is zero.
+            let pad = 0.5 / info.user_unit;
+            let raw = [
+                f64::from(r.left().value) - pad,
+                f64::from(r.bottom().value) - pad,
+                f64::from(r.right().value) + pad,
+                f64::from(r.top().value) + pad,
+            ];
+            let Ok(Some(rect)) = visible.glyph(raw) else {
+                continue;
+            };
+            let [l, t, right, b] = rect.bounds();
+            // Page-sized backgrounds and form containers aren't local figure
+            // evidence. The renderer still checks each run's actual backdrop.
+            if right - l > 0.95
+                && b - t > 0.95
+                && matches!(
+                    object,
+                    PdfPageObject::Path(_) | PdfPageObject::XObjectForm(_)
+                )
+            {
+                continue;
+            }
+            graphics.push(rect.bounds());
+            if graphics.len() == MAX_GRAPHICS {
+                break;
+            }
+        }
+    }
+    *payload = encode(&Extraction { glyphs, graphics })?;
     Ok(Response::Extracted {
         page_index: index,
         size: payload.len(),

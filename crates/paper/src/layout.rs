@@ -19,6 +19,7 @@ pub(super) struct Segment {
     solo: bool,
     row: usize,
     artifact: bool,
+    overlaps_graphic: bool,
 }
 
 impl Segment {
@@ -126,6 +127,7 @@ fn segment(glyphs: &[Glyph], size: [f64; 2], em: f64, row: usize) -> Segment {
         solo: false,
         row,
         artifact: false,
+        overlaps_graphic: false,
     }
 }
 
@@ -304,6 +306,26 @@ impl Layout {
         }
     }
 
+    /// Compare each actual line (including inter-word spaces) to visual page
+    /// objects once. Cache just one bit of evidence per line, not the objects.
+    pub fn with_graphics(mut self, graphics: &[[f64; 4]]) -> Self {
+        if graphics.is_empty() || self.lines.len() > 2048 {
+            return self;
+        }
+        for line in &mut self.lines {
+            let [l, t, r, b] = line
+                .glyphs
+                .iter()
+                .map(|g| g.bbox)
+                .reduce(super::blocks::union)
+                .unwrap();
+            line.overlaps_graphic = graphics
+                .iter()
+                .any(|&[x, y, u, v]| l < u && r > x && t < v && b > y);
+        }
+        self
+    }
+
     pub fn glyph_count(&self) -> usize {
         self.lines.iter().map(|line| line.glyphs.len()).sum()
     }
@@ -367,6 +389,7 @@ impl Layout {
                 Role::MarginArtifact
             };
             page.lines.push(Line {
+                overlaps_graphic: line.overlaps_graphic,
                 role,
                 glyphs: start..page.glyphs.len() as u32,
             });

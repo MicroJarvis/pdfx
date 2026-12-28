@@ -70,8 +70,12 @@ export function shortDigest(id: DocId) {
   return id.slice("sha256:".length, "sha256:".length + 16);
 }
 
+export function documentEpoch() {
+  return invoke<number>("document_epoch");
+}
+
 export async function openDocument(docId?: string): Promise<Document> {
-  const key = envelope(await invoke<number>("document_epoch") + 1);
+  const key = envelope(await documentEpoch() + 1);
   return documentPacket(key, await invoke<ArrayBuffer>("open_document", { key, docId: docId ?? null }));
 }
 

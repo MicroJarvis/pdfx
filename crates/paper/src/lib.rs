@@ -72,6 +72,8 @@ pub enum Role {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Line {
+    /// Selectable and searchable, but unsafe to cover with a translation.
+    pub overlaps_graphic: bool,
     pub role: Role,
     pub glyphs: std::ops::Range<u32>,
 }

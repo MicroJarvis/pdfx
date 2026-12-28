@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -79,8 +79,8 @@ async function withPointerPage(dir, page, run, query = "?pointer") {
     return result.value;
   }
   const settle = () => evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))");
-  const resize = async width => {
-    await send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+  const resize = async (width, height = 800) => {
+    await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
     await settle();
   };
   const pointer = async (selector, endX, inset) => {
@@ -106,9 +106,9 @@ async function withPointerPage(dir, page, run, query = "?pointer") {
     await send("Page.navigate", { url: pathToFileURL(page).href + query });
     for (let i = 0; i < 100 && !await evaluate("Boolean(window.fixture)"); i++) await settle();
     const screenshot = async name => {
-      if (!process.env.PDFX_TEST_SCREENSHOTS) return;
       const { data } = await send("Page.captureScreenshot");
-      await writeFile(join(process.env.PDFX_TEST_SCREENSHOTS, name + ".png"), Buffer.from(data, "base64"));
+      if (process.env.PDFX_TEST_SCREENSHOTS) await writeFile(join(process.env.PDFX_TEST_SCREENSHOTS, name + ".png"), Buffer.from(data, "base64"));
+      return data;
     };
     await run({ evaluate, resize, pointer, arrow, screenshot });
   } finally {
@@ -306,3 +306,138 @@ it.runIf(chrome)("lays out real browser page overlays, synchronizes panes and ca
     expect(end.probes).toBe(0);
     console.log("73 pages", JSON.stringify({plans:end.plans,peak:end.peak,cancelled:end.cancelled.length}));
   }, "?pages")), 60000);
+
+it.runIf(chrome)("sends the first question exactly once by clicking with both slots unset", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ evaluate, pointer }) => {
+    const prompt = "What does the current paper measure?";
+    expect((await evaluate("fixture.agent()")).discoveryCalls).toEqual([]);
+    await evaluate('fixture.typeQuestion(' + JSON.stringify(prompt) + ')');
+    const before = await evaluate("fixture.agent()");
+    expect(before).toMatchObject({ discoveryCalls: [], disabled: false, turns: [] });
+    await pointer(".agent-compose [type=submit]");
+    const after = await evaluate("fixture.agent()");
+    console.log("empty-slot first click", after);
+    expect(after.discoveryCalls).toEqual(["magpie_models"]);
+    expect(after.turns).toHaveLength(1);
+    expect(after.turns[0]).toMatchObject({ question: prompt, docHandle: before.docHandle, epoch: before.epoch,
+      sessionId: "session-" + before.docId, modelId: "Mock", protocol: "open-ai-responses" });
+  })), 30000);
+
+it.runIf(chrome)("keeps the draft across stopped discovery and rejects an expired native epoch before dispatch", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ evaluate, pointer }) => {
+    await evaluate('fixture.typeQuestion("Which dataset?")');
+    await evaluate('fixture.discovery("hold")');
+    await pointer(".agent-compose [type=submit]");
+    await pointer(".agent-compose [type=button]");
+    await evaluate('fixture.release()');
+    expect(await evaluate("fixture.agent()")).toMatchObject({ turns: [], disabled: false, question: "Which dataset?" });
+    await pointer(".agent-compose [type=submit]");
+    await evaluate('fixture.expireGrant(); fixture.release()');
+    await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    const stale = await evaluate("fixture.agent()");
+    expect(stale).toMatchObject({ discoveryCalls: ["magpie_models", "magpie_models"], turns: [], disabled: false,
+      question: "Which dataset?" });
+    expect(stale.notice).toContain("文档已切换");
+  })), 30000);
+
+it.runIf(chrome)("discovers a model only on an empty-slot submission and retires it with the old grant", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ evaluate, pointer }) => {
+    const status = () => evaluate("fixture.agent()");
+    const prompt = "What does the current paper measure?";
+    const submit = () => pointer(".agent-compose [type=submit]");
+    await evaluate('fixture.typeQuestion(' + JSON.stringify(prompt) + ')');
+    const initial = await status();
+    await evaluate('fixture.discovery("offline")');
+    await submit();
+    const offline = await status();
+    console.log("empty slots", initial, "first click", offline);
+    expect(initial).toMatchObject({ question: prompt, disabled: false, discoveryCalls: [], turns: [] });
+    expect(offline).toMatchObject({ question: prompt, disabled: false, turns: [] });
+    expect(offline.notice).toMatch(/Magpie.*打开配置/);
+    await evaluate('fixture.discovery("empty")');
+    await submit();
+    const empty = await status();
+    expect(empty).toMatchObject({ question: prompt, disabled: false, turns: [] });
+    expect(empty.notice).toMatch(/无可用模型.*打开配置/);
+    await evaluate('fixture.discovery("disconnected")');
+    await submit();
+    const disconnected = await status();
+    expect(disconnected).toMatchObject({ question: prompt, disabled: false, turns: [] });
+    expect(disconnected.notice).toMatch(/不可达.*打开配置/);
+    await evaluate('fixture.discovery("hold")');
+    await submit();
+    await evaluate('document.querySelector(".agent-compose").requestSubmit()');
+    await evaluate('fixture.openPair()');
+    await evaluate('fixture.release()');
+    const restored = await status();
+    expect(restored.epoch).toBeGreaterThan(initial.epoch);
+    expect(restored).toMatchObject({ question: prompt, turns: [], docId: initial.docId });
+    await evaluate('fixture.discovery("ready")');
+    await evaluate('const form = document.querySelector(".agent-compose"); form.requestSubmit(); form.requestSubmit()');
+    await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    const sent = await status();
+    console.log("empty catalogue", empty.notice, "direct submission", sent);
+    expect(sent.discoveryCalls).toEqual(Array(5).fill("magpie_models"));
+    expect(sent.turns).toHaveLength(1);
+    expect(sent.turns[0]).toMatchObject({ question: prompt, docHandle: restored.docHandle, epoch: restored.epoch,
+      sessionId: "session-" + restored.docId, modelId: "Mock", protocol: "open-ai-responses" });
+  })), 30000);
+
+// Exercise the fallback for a background hidden in an opaque page-sized form.
+it.runIf(chrome)("leaves a run spanning two background colors uncovered even without object metadata", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ evaluate, pointer }) => {
+    await pointer(".translation-modes button:nth-child(2)");
+    await evaluate("new Promise(resolve => setTimeout(resolve, 300))");
+    const count = () => evaluate('document.querySelector("section").querySelectorAll(".page-ink").length');
+    const before = await count();
+    expect(before).toBeGreaterThan(1);
+    await evaluate('(' + function () {
+      const section = document.querySelector("section");
+      const tile = section.querySelector("canvas[data-view]");
+      const r = tile.getBoundingClientRect();
+      const ink = section.querySelector(".page-ink").getBoundingClientRect();
+      const ctx = tile.getContext("2d");
+      ctx.fillStyle = "#468bad";
+      ctx.fillRect((ink.left-r.left)*tile.width/r.width, (ink.top-r.top)*tile.height/r.height-3,
+        ink.width*tile.width/r.width/2, ink.height*tile.height/r.height+6);
+      tile.dataset.view = tile.dataset.view;
+    }.toString() + ')()');
+    await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    expect(await count()).toBe(before-1);
+  }, "?pages")), 30000);
+
+// Rebuild native evidence each run. No checked-in PDF, bitmap or expected block list.
+it.runIf(chrome && process.platform === "darwin" && process.arch === "arm64")(
+  "preserves real PDFium chart pixels in both translation modes at all four rotations", () =>
+  withFixture(async (dir,page) => {
+    const source = join(dir,"mixed");
+    await promisify(execFile)("cargo", ["test","--offline","--locked","-p","pdfx-pdf-worker","--test","index",
+      "mixed_page_graphics","--","--nocapture"], { env:{...process.env,PDFX_MIXED_DIR:source} });
+    await withPointerPage(dir,page,async ({evaluate,resize,pointer,screenshot}) => {
+      const pause=()=>evaluate("new Promise(resolve => setTimeout(resolve, 250))");
+      for (let turn=0;turn<4;turn++) {
+        const metadata = await readFile(join(source,turn+".json"),"utf8");
+        const rgba = (await readFile(join(source,turn+".rgba"))).toString("base64");
+        await resize(turn%2 ? 1139 : 989, 1000);
+        await evaluate('fixture.loadMixed('+metadata+',"'+rgba+'")');
+        for (const mode of [2,3]) {
+          if (mode===3) await resize(1420, 1000);
+          await pointer(".translation-modes button:nth-child("+mode+")");
+          await pause();
+          await evaluate('(()=>{const main=document.querySelector("main");main.scrollTop=(main.scrollHeight-main.clientHeight)/2})()');
+          await pause();
+          expect(await evaluate('!!document.querySelector(\'[aria-label="PDF 原址译文"] canvas[data-view]\')')).toBe(true);
+          const name="mixed-"+(90*turn)+(mode===2 ? "-inplace" : "-dual");
+          const painted=await screenshot(name);
+          await evaluate('document.querySelectorAll(".page-paragraph").forEach(el => el.style.visibility="hidden")');
+          const original=await screenshot(name+"-original");
+          await evaluate('document.querySelectorAll(".page-paragraph").forEach(el => el.style.visibility="")');
+          const metrics=await evaluate('fixture.compare("'+original+'","'+painted+'")');
+          console.log(name, JSON.stringify(metrics));
+          expect.soft(metrics).toMatchObject({visible:true,angle:turn*90,chartMasks:0,changed:0,translated:[true,true,true]});
+          expect.soft(metrics.area).toBeGreaterThan(40000);
+          expect.soft(metrics.exterior).toBeGreaterThan(200);
+        }
+      }
+    });
+  }), 120000);

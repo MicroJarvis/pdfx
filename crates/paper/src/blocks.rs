@@ -14,7 +14,7 @@ pub struct Paragraph {
     pub heading: bool,
 }
 
-fn union(a: Box4, b: Box4) -> Box4 {
+pub(super) fn union(a: Box4, b: Box4) -> Box4 {
     [
         a[0].min(b[0]),
         a[1].min(b[1]),
@@ -124,7 +124,11 @@ impl PageText {
             .iter()
             .zip(offsets)
             .map(|(line, bytes)| {
-                if line.role != Role::Body || bytes.is_empty() || bytes.len() > 4096 {
+                if line.overlaps_graphic
+                    || line.role != Role::Body
+                    || bytes.is_empty()
+                    || bytes.len() > 4096
+                {
                     return None;
                 }
                 let glyphs = &self.glyphs[line.glyphs.start as usize..line.glyphs.end as usize];

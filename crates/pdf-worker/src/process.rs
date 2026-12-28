@@ -132,7 +132,7 @@ impl Process {
         index: u32,
         bytes: &[u8],
         pages: &[Page],
-    ) -> Result<Vec<pdfx_paper::Glyph>, ErrorCode> {
+    ) -> Result<Extraction, ErrorCode> {
         let key = internal(epoch);
         self.restore(&key, bytes, pages).await?;
         match self
@@ -144,14 +144,19 @@ impl Process {
             {
                 let mut bytes = vec![0; size];
                 self.output.read_exact(&mut bytes).await.map_err(broken)?;
-                let glyphs: Vec<pdfx_paper::Glyph> = pdfx_paper::decode(&bytes)?;
-                if glyphs.len() > pdfx_paper::MAX_CHARS
+                let extraction: Extraction = pdfx_paper::decode(&bytes)?;
+                let Extraction { glyphs, graphics } = &extraction;
+                if graphics.len() > MAX_GRAPHICS
+                    || graphics
+                        .iter()
+                        .any(|&b| pdfx_contracts::Rect::try_from(b).is_err())
+                    || glyphs.len() > pdfx_paper::MAX_CHARS
                     || !glyphs.iter().all(|g| g.valid())
                     || !glyphs.windows(2).all(|w| w[0].raw < w[1].raw)
                 {
                     return Err(ErrorCode::ProtocolError);
                 }
-                Ok(glyphs)
+                Ok(extraction)
             }
             _ => Err(ErrorCode::ProtocolError),
         }
