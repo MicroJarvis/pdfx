@@ -373,3 +373,17 @@ it("keeps all visible region pixels on both sides of a page boundary", () => {
     expect(rows[1]!.tiles.map(t => t.tileOrigin)).toContainEqual([x,0]);
   }
 });
+
+it("keeps the neighboring selection overlay even outside the region raster margin", () => {
+  const pages = Array.from({ length: 3 }, (_, i): Page => ({
+    ...unitPage, pageIndex: pageIndex(i, 3), width: 612, height: 792,
+  }));
+  const box = { top: 2100, left: 170, width: 881, height: 678 };
+  const strip = layout(pages, view.zoom, box.width, box.height);
+  const normal = visible(strip, box, view);
+  const region = visible(strip, box, view, 1, 128);
+  expect(region.map(r => r.page)).toEqual(normal.map(r => r.page));
+  expect(region[0]!.page).toBe(pages[0]);
+  expect(region[0]!.tiles).toEqual([]);
+  expect(region[1]!.tiles.length).toBeGreaterThan(0);
+});

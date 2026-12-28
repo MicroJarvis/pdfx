@@ -90,8 +90,10 @@ export function projectedPoint(pages: Layout, box: Bounds, point?: ReturnType<ty
 export function visible(layout: Layout, box: Bounds, view: View, panes: 1 | 2 = 1, margin = box.height) {
   const scale = pointsToCss * view.zoom;
   const extent = (points: number) => Math.max(1, Math.round(points * scale * view.dpr));
-  const first = pageAt(layout, box.top - margin);
-  const last = pageAt(layout, box.top + box.height + margin);
+  // Keep the normal page/overlay window for keyboard and Portal navigation.
+  // Only speculative raster work shrinks while a region is being selected.
+  const first = pageAt(layout, box.top - box.height);
+  const last = pageAt(layout, box.top + 2 * box.height);
   // Tile rounding can more than double the one-screen margin on small
   // scrollports. Charge exact pixels against three viewport areas (at most
   // 96 MiB across both panes), with room for at least two whole tiles.
