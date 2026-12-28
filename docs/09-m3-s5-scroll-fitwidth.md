@@ -112,3 +112,65 @@ PDFX_TRACE_BACKGROUND=1 PDFX_SMOKE_FIXTURE=long-reopen "$out/pdfx" -AppleShowScr
 本地隔离输出在 `target/s5/evidence/`，不提交二进制或缓存。以 `pre/check/turns.csv` 与 `confirm/ledger/turns.csv` 作对照。前者用随交付脚本重新核账，`diagnostic-only.patch` 仅记录当时对基线测试壳的增量。两版 release worker 的 SHA-256 均为 `b68d4d722b68e2edcd8e53da832b58bb1976e253bc184dfdcfe401153f90ef8f`。最终观测壳 `9c1077e0009cc92781e67db23a50ed55affd3010a3c16387d104cfcc997c04b1` 对应 `confirm` 和 `controls`，后者还含两个可见进程 24/24 正常点击。局部滚轮首异位为 WK seq 86，距 sync 722 ms，+9 正控为 seq 217，距 sync 702 ms。两者均由账本判为阳性。初始脚本 `left` 为两进程各 6 击通过、6 击未执行，classic 12 击均未执行。
 
 `before.json` 覆盖 31 份仓内源 PDF，`baseline.json` 加上生成的万页样本。基线实测后、专项后和门禁后 32 份 SHA-256、纳秒 mtime 全相同。Cargo 在 target 内另生成 A1、A2、B，生成后另行留档。八项离线命令见 `gates/results`。fmt、Clippy、Cargo 测试、npm ci、typecheck、npm test、build 和 Tauri no-bundle 最终退出码全 0。Rust 177 通过、0 失败、5 忽略。前端首次 157 通过、1 失败（Chrome teardown watchdog），保持参数和阈值全量重跑 158 通过、0 失败、0 忽略。另验 Python 账本 7 项、Node 合成回放、独立 reader-smoke 构建及 reader-trace Clippy。
+
+## R2　测试前置复核
+
+开发方 Elon，R1 独审人 Jeff。父提交 `26ef982b181304e9665f2d05b9a10a7b03eda43b`。本轮只改烟测、合成回归与本文。以下结果与前文 R1 可见桌面批次分开核算。
+
+### 宽度变化与绘制代次
+
+折叠侧栏后，DOM 已为 1120 或 1103 px，ResizeObserver 的测量仍可能尚未提交。旧布局的 zoom 和 renderZoom 也可以完全相等。R1 实窗 12 个 long-hide 进程中，classic 一次在 step 0 记录 81.372549% 后立即失败，另一次记录同一旧值却继续运行。两次都没能及时取得完整父子进程身份，保留日志并单列。旧脚本在日志 IPC 返回后重读倍率，读数可能已经变化。另 10 个进程首条记录符合实宽。两种宽度的可控回放都重现了旧脚本的提前失败。
+
+现在沿用 full width 的 18 秒预算与 40 ms 轮询。以实测 clientWidth 为 W，万页要求两种倍率同时符合 z = (W − 40) / 816，逻辑高度符合 (1056z + 20) × 10000 + 20，折叠前后的绘制代次递增且第 1 页中心有同代不透明画布。随后 step 0 重新计算，保留横向溢出、五次放大、独立 329% 和 800% 检查。日志和断言共享当次快照。旋转样本也等待新适宽与新画布。
+
+`node tests/check-reader-trace.mjs` 用虚拟时钟运行实际注入脚本。模拟宽度先更新，第 120 ms 才交付测量，第 200、240、280 ms 依次更新渲染倍率、代次与画布。两个正例在 280 ms 各记录一次 step 0。回调永不交付、倍率错误、高度错误、渲染落后、代次不变、画布过期各两例，均在 18000 ms 失败，零条 step 0、零次放大。该回放只测前置。
+
+### 旋转倍率与阅读点
+
+最宽裁剪框旋转后为 240 pt，换算为 320 CSS px。以 (W − 40) / 320 得适宽，用该精确值除以 1.2 得缩小值。分别核验 zoom、renderZoom，仅对工具栏显示取整。保留红标、卸载、页码、手势和阅读点断言，包括严格小于 1.25 CSS px 的阈值。
+
+| 进程参数 | W | 适宽 → 缩小实测 | 显示 | 后续首败 |
+| --- | ---: | --- | --- | --- |
+| WhenScrolling | 1120 | 337.5% → 281.25% | 338% → 281% | 第 4 页 last fit 相差 1.375 px |
+| Always | 1103 | 332.1875% → 276.822917% | 332% → 277% | 第 4 页 bottom fit 相差 8 px |
+
+overlay 在 R1 已有同一偏差。100% 时理想位置 1071.4074，读回 1071，按读回中心投回适宽为 3240.625，实际 3242，与保留取整前阅读点的行为相符。classic 的 R1 硬编码适宽检查会提前终止。R2 在 800% 回适宽时可视高度由 621 变为 638，底部上限 3183，实际 3175。记录可确认偏差和尺寸变化，不能仅凭末值认定内部事件顺序。两项均按原断言失败，后续未执行，不改生产代码或放宽阈值。
+
+### R2 实测与复跑
+
+2026-12-28，macOS arm64、1120 × 760、DPR 2。重新构建 reader-trace，使用非激活、鼠标穿透的后台真 WKWebView。每次只传进程级滚动条参数。主屏锁定且息屏，允许读取布局、绘制和翻页结果，窗口无法满足 long-hide 首击前的可见性条件。下表只列最终壳，按 overlay / classic 顺序交替启动。每个 PID 都有独立日志与父子身份校验。
+
+| 夹具 | overlay PID | classic PID | 执行结果 |
+| --- | --- | --- | --- |
+| long-hide | 49548、49643、49690、49750、49785、49815 | 49560、49659、49731、49770、49802、49910 | step 0–5 均通过，0 次提前失败。12 个进程因不可见退出 1。隐藏点击启动 0、通过 0、失败 0、未运行 144 |
+| rotations | 49521、49580、49671 | 49535、49611、49681 | 适宽与缩小均通过，阅读点各 3 次失败，6 个进程退出 1 |
+| long | 49989、50105、50245 | 50030、50135、50269 | 无隐藏，独立 329% 和 800% 各 12 次翻页，24/24 通过，6 个进程退出 0 |
+
+万页 overlay 实测 132.352941% → 329.336471%，classic 为 130.269608% → 324.152471%。PID 49548 在第 299 ms 读到 1120 px 搭配两个 83.455882%，第 422 ms 等到新绘制。PID 49750 也出现相同旧值，退出时另有一条 `broken reply`，位于可见性失败和 TRACE_END 之后。PID 49560 首次取身份过早，在首屏日志处重取成功。中间壳另记录到 1103 px 搭配两个 81.372549%，随后正常进入 step 0。此次没有验证可见窗口的真实隐藏恢复或后续 stress。不能以普通翻页代替。
+
+先按前文构建壳，已有万页夹具时跳过生成命令。下列命令沿用 `$out`，每次新建目录，保留所有退出码。仅在解锁亮屏且满足前文条件时复跑完整显隐。逐击核账用前文的 `reader_trace.py --scroll` 与 `trace_ledger.py`。
+
+```sh
+node tests/check-reader-trace.mjs
+python3 -B tests/test_trace_ledger.py -v
+runs=$(mktemp -d "$out/r2.XXXXXX")
+for round in 1 2 3 4 5 6; do
+  for fixture in rotations long-hide long; do
+    if [ "$fixture" != long-hide ] && [ "$round" -gt 3 ]; then continue; fi
+    for style in WhenScrolling Always; do
+      log="$runs/$round-$fixture-$style.log"
+      rc=0
+      (
+        unset PDFX_READER_TRACE
+        if [ "$fixture" = long-hide ]; then export PDFX_READER_TRACE=observe; fi
+        PDFX_TRACE_BACKGROUND=1 PDFX_SMOKE_FIXTURE="$fixture" "$out/pdfx" -AppleShowScrollBars "$style"
+      ) >"$log" 2>&1 || rc=$?
+      printf '%s %s\n' "$log" "$rc" >>"$runs/exits"
+    done
+  done
+done
+```
+
+本轮本地证据在 `target/s5-r2/evidence/`。用 `processes.csv` 区分 R1、探针、中间壳和 R2，`*Final*/` 对应最终壳。Python 账本 7/7。最终八项离线门禁退出码均为 0，Rust 177 通过、5 忽略，前端 158 通过。早期 npm test 重复发现临时副本，310 通过、6 失败，移出重复副本后全量重跑通过。
+
+31 份源 PDF 和万页夹具各次 SHA-256、纳秒 mtime 均一致。首轮 Cargo 测试从源码副本运行却复用原 target 编译缓存，旧二进制将 A1、A2、B 三份已有生成物写回原 target。三份哈希未变，mtime 改变。保留 `after_rust.json` 与 `mtime-repair.log`，仅恢复三份时间戳。随后改用独立源码副本和全新 CARGO_TARGET_DIR，复跑前后 35 份哈希和纳秒时间戳均一致。复跑者须将源码副本放在前端测试发现范围外，并使用全新编译目录。

@@ -76,6 +76,9 @@
     return [(x-r.left)/r.width, (y-r.top)/r.height];
   }
   async function preserve(n, label, change) {
+    const geometry = () => ({height:el.clientHeight, top:el.scrollTop, max:el.scrollHeight-el.clientHeight,
+      pageTop:area(page(n)).top-area(el).top, pageHeight:area(page(n)).height});
+    const start = geometry();
     const before = location(n);
     const old = revision();
     const from = zoom();
@@ -87,9 +90,11 @@
     const projected = el.scrollTop + (before[1]-after[1])*r.height;
     const expected = Math.max(0,Math.min(el.scrollHeight-el.clientHeight,projected));
     const error = Math.abs(expected-el.scrollTop);
+    const end = geometry();
     await log(label + " p" + n + " " + Math.round(from*100) + "% -> " + Math.round(zoom()*100) +
       "% center " + before.map(v => v.toFixed(4)) + " -> " + after.map(v => v.toFixed(4)) +
       " error " + error.toFixed(2) + " CSS px, visible RGBA " + sample(n));
+    await log("projection " + JSON.stringify({label, start, end, before, after, projected, expected, error}));
     check(error < 1.25 && Math.abs(before[0]-after[0])*r.width < 1.25, "reading point moved");
   }
   function continuous(n) {
@@ -102,14 +107,24 @@
     });
   }
   async function rotations() {
+    const width = el.clientWidth;
+    const fitted = (width - 40) / 320; // Widest rotated crop is 240 pt.
+    async function checkScale(label, expected) {
+      const displayed = find(".zoom-percent").textContent;
+      const actual = zoom();
+      const renderZoom = Number(el.dataset.renderZoom);
+      await log("rotation " + JSON.stringify({label, width, expected, zoom:actual, renderZoom, displayed}));
+      check(Math.abs(actual - expected) < 1e-10 && Math.abs(renderZoom - expected) < 1e-10 &&
+        displayed === Math.round(expected * 100) + "%", "unexpected " + label);
+    }
     const r = area(page(1));
     const marker = [r.left+38*r.width/180, r.top+38*r.height/240];
     await wait("red marker", () => sample(1,marker) === "255,0,0,255");
-    check(Math.round(zoom()*100) === 338, "unexpected fit");
+    await checkScale("fit", fitted);
     await bottom(4);
     check(!page(1), "first page still mounted");
     await preserve(4, "bottom", () => click("缩小"));
-    check(Math.round(zoom()*100) === 281, "unexpected zoom out");
+    await checkScale("zoom out", fitted / 1.2);
     await preserve(4, "enlarge", () => pinch(8));
     await bottom(4);
     await preserve(4, "bottom fit", fit);
@@ -217,14 +232,19 @@
         scroll: [node.scrollWidth, node.scrollHeight],
       });
       const expected = (fitWidth - 40) / 816 * 1.2 ** step;
-      await log("fit " + JSON.stringify({step, t:performance.now(), inner:[innerWidth,innerHeight],
+      // The log IPC can yield to resize. Assert the very sample we recorded.
+      const record = {step, t:performance.now(), inner:[innerWidth,innerHeight],
         parent:dimensions(el.parentElement), split:dimensions(el.closest(".reading-split")), viewport:dimensions(el),
         borders:[css.borderLeftWidth,css.borderRightWidth,css.borderTopWidth,css.borderBottomWidth],
         gutter:css.scrollbarGutter, overflow:[css.overflowX,css.overflowY],
-        expected, zoom:zoom(), logical:Number(el.dataset.height)}));
-      check(Math.abs(zoom() - expected) < 1e-10, "fit step " + step);
-      check(Math.abs(Number(el.dataset.height) - (1056 * expected + 20) * 10000 - 20) < 1, "fit height " + step);
-      if (!step) check(el.scrollWidth === fitWidth, "horizontal overflow on fit");
+        expected, zoom:zoom(), renderZoom:Number(el.dataset.renderZoom), view:revision(), logical:Number(el.dataset.height)};
+      await log("fit " + JSON.stringify(record));
+      check(Math.abs(record.zoom - expected) < 1e-10, "fit step " + step);
+      check(Math.abs(record.logical - (1056 * expected + 20) * 10000 - 20) < 1, "fit height " + step);
+      if (!step) {
+        check(record.renderZoom === record.zoom, "fit redraw at step 0");
+        check(record.viewport.scroll[0] === fitWidth, "horizontal overflow on fit");
+      }
     };
     await fitSample(0);
     for (let i=0;i<5;i++) {
@@ -358,13 +378,35 @@
     el = find(".viewport");
     // Pixel fixtures use the full 1120px viewport. The browser suite separately
     // measures the default left dock and its interaction with translation.
-    find('nav [aria-expanded="true"]')?.click();
-    await wait("full width", () => el.offsetWidth === innerWidth && el.dataset.renderZoom === el.dataset.zoom);
+    const name = find('.paper-tab [aria-selected="true"]').dataset.fileName;
+    const sidebar = find('nav [aria-expanded="true"]');
+    const prior = sidebar ? revision() : 0;
+    sidebar?.click();
+    // Width can change before ResizeObserver runs. Matching zoom and renderZoom
+    // may both describe the old dock. Require the new layout and painted view.
+    const longDoc = name === "reader-long.pdf";
+    const pageWidth = longDoc ? 816 : name === "rotations.pdf" ? 320 : 0;
+    let first;
+    const state = () => ({t:performance.now(), width:el.clientWidth, zoom:zoom(),
+      renderZoom:Number(el.dataset.renderZoom), logical:Number(el.dataset.height), view:revision()});
+    try {
+      await wait("full width", () => {
+        if (el.offsetWidth !== innerWidth) return false;
+        first ??= state();
+        if (el.dataset.renderZoom !== el.dataset.zoom) return false;
+        if (!pageWidth) return true;
+        const expected = (el.clientWidth - 40) / pageWidth;
+        return Math.abs(zoom() - expected) < 1e-10 &&
+          (!longDoc || Math.abs(Number(el.dataset.height) - ((1056 * expected + 20) * 10000 + 20)) < 1) &&
+          revision() > prior && current(1) && sample(1)?.endsWith(",255");
+      });
+    } finally {
+      if (pageWidth) await log("preflight " + JSON.stringify({name, prior, first, last:state()}));
+    }
     check([0,17].includes(el.offsetWidth - el.clientWidth), "unexpected scrollport width");
     el.scrollTop = 0;
     await landed(1);
     check(innerWidth === 1120 && innerHeight === 760 && devicePixelRatio === 2, "expected 1120x760 Retina");
-    const name = find('.paper-tab [aria-selected="true"]').dataset.fileName;
     const digest = find("footer code");
     check(/^sha256:[0-9a-f]{64}$/.test(digest.title) && digest.textContent==="SHA-256　"+digest.title.slice(7,23)+"…", "identity");
     await log(name + " " + innerWidth + "x" + innerHeight + " DPR " + devicePixelRatio + " " + digest.textContent);

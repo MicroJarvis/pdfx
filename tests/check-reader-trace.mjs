@@ -47,3 +47,75 @@ assert.deepEqual(rows.filter(r => r.kind === "scroll").map(r => r.first), [false
 assert.deepEqual(rows.slice(-4).map(r => r.kind), ["wheel", "scroll", "scroll", "click"]);
 assert.ok(rows.slice(-4).every(r => r.turn === 1 && r.lost === 0));
 console.log("Synthetic turn streamed through first deviation without exit or correction");
+
+// Drive the injected smoke script itself with a virtual clock. Folding the
+// dock changes CSS width immediately, before the reader's resize callback.
+const smoke = new vm.Script(readFileSync(new URL("reader-smoke.js", import.meta.url), "utf8"));
+async function preflight(width, oldZoom, fitted, height, fault) {
+  const dataset = { view: "1", zoom: String(oldZoom), renderZoom: String(oldZoom), height: width === 1120 ? "9012961" : "8792961" };
+  const rect = () => ({ left: 0, top: 0, right: 1120, bottom: 638, width, height: 638 });
+  const viewport = {
+    dataset, getBoundingClientRect: rect, offsetWidth: 721, clientWidth: width - 399,
+    clientHeight: 638, scrollWidth: width, closest() { return this; },
+  };
+  viewport.parentElement = viewport;
+  const canvas = {
+    dataset: { view: "1" }, getBoundingClientRect: rect, width, height: 638,
+    getContext: () => ({ getImageData: () => ({ data: [0, 0, 255, 255] }) }),
+  };
+  let time = 0, resize, clicked = false;
+  const reports = [];
+  const elements = {
+    ".open": { click() {} },
+    ".viewport": viewport,
+    'nav [aria-expanded="true"]': { click() {
+      viewport.offsetWidth = 1120;
+      viewport.clientWidth = width;
+      resize = () => {
+        dataset.zoom = String(fault === "zoom" ? oldZoom : fitted);
+        dataset.height = String(height + (fault === "height" ? 2 : 0));
+      };
+    } },
+    "nav span": { textContent: "1 / 10000" },
+    'section[aria-label="第 1 页"]': { querySelectorAll: () => [canvas] },
+    '.paper-tab [aria-selected="true"]': { dataset: { fileName: "reader-long.pdf" } },
+    "footer code": { title: "sha256:" + "a".repeat(64), textContent: "SHA-256　" + "a".repeat(16) + "…" },
+    '[aria-label="放大"]': { click() { clicked = true; throw Error("stop after step zero"); } },
+  };
+  await smoke.runInNewContext({
+    innerWidth: 1120, innerHeight: 760, devicePixelRatio: 2, getComputedStyle: () => ({}),
+    document: { body: {}, querySelector: selector => elements[selector] },
+    window: { __TAURI_INTERNALS__: { invoke: async (_, { report }) => { reports.push(report); } } },
+    performance: { now: () => time },
+    setTimeout(resolve, ms) {
+      time += ms;
+      if (time === 120 && fault !== "stale") resize();
+      if (time === 200 && fault !== "render") dataset.renderZoom = dataset.zoom;
+      if (time === 240 && fault !== "view") dataset.view = "2";
+      if (time === 280 && fault !== "canvas") canvas.dataset.view = dataset.view;
+      resolve();
+    },
+  });
+  const steps = reports.filter(r => r.startsWith("fit ")).map(r => JSON.parse(r.slice(4)));
+  if (fault) {
+    assert.match(reports.at(-1), /^Error: full width/);
+    assert.equal(time, 18000);
+    assert.equal(clicked, false);
+    assert.deepEqual(steps, []);
+  } else {
+    assert.match(reports.at(-1), /^Error: stop after step zero/);
+    assert.equal(clicked, true);
+    assert.deepEqual(steps.map(s => [s.step, s.t, s.zoom, s.renderZoom, s.logical, s.view]),
+      [[0, 280, fitted, fitted, height, 2]]);
+  }
+  console.log("Delayed ResizeObserver", width, fault ?? "ready", time, "ms, step 0 records", steps.length);
+}
+
+for (const [width, oldZoom, fitted, height] of [
+  [1120, 681 / 816, 1080 / 816, 14176490.588235293],
+  [1103, 664 / 816, 1063 / 816, 13956490.588235294],
+]) {
+  for (const fault of [null, "stale", "zoom", "height", "render", "view", "canvas"]) {
+    await preflight(width, oldZoom, fitted, height, fault);
+  }
+}
