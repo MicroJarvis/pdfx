@@ -292,6 +292,9 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const [academic, setAcademic] = useState<AcademicOutline>();
   const [citationPreview, setCitationPreview] = useState<{ mention: AcademicCitationMention; reference?: AcademicReference; ambiguous: boolean }>();
   const citationCloseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const citationHoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const citationHoverGeneration = useRef(0);
+  const citationHover = useRef<{ mentionId: string; docId: string; docHandle: string } | undefined>(undefined);
   const [portal, setPortal] = useState<PortalTarget>();
   const [citationReturn, setCitationReturn] = useState<{ point: ReturnType<typeof readingPoint>; manual: number | null; top: number; left: number }>();
   const [citationRestore, setCitationRestore] = useState<{ point: ReturnType<typeof readingPoint>; manual: number | null; top: number; left: number }>();
@@ -459,6 +462,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   }, [pages]);
 
   const jump = (i: number, instantOverride = false) => {
+    cancelCitationHover();
     const el = ref.current!;
     // WebKit can abandon a smooth scroll anywhere on a compressed track,
     // even while visible. Commit the target now so later input always wins.
@@ -633,23 +637,44 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   };
   useEffect(() => { if (opening) dismissTranslation(); }, [opening, dismissTranslation]);
   useEffect(() => {
-    if (opening) { setAcademic(undefined); setCitationPreview(undefined); return; }
+    if (opening) { cancelCitationHover(); clearCitationClose(); setAcademic(undefined); setCitationPreview(undefined); return; }
     let live = true;
     void getDocumentOutline(doc).then(value => { if (live) setAcademic(value); }).catch(() => { if (live) setAcademic(undefined); });
-    return () => { live = false; };
+    return () => { live = false; cancelCitationHover(); clearCitationClose(); };
   }, [doc, opening]);
-  useEffect(() => () => { if (citationCloseTimer.current) clearTimeout(citationCloseTimer.current); }, []);
-  const showCitation = (mention: AcademicCitationMention) => {
+  const clearCitationClose = () => {
     if (citationCloseTimer.current) clearTimeout(citationCloseTimer.current);
+    citationCloseTimer.current = undefined;
+  };
+  const cancelCitationHover = (mentionId?: string) => {
+    if (mentionId && citationHover.current?.mentionId !== mentionId) return;
+    citationHoverGeneration.current++;
+    if (citationHoverTimer.current) clearTimeout(citationHoverTimer.current);
+    citationHoverTimer.current = undefined;
+    citationHover.current = undefined;
+  };
+  const showCitation = (mention: AcademicCitationMention) => {
+    cancelCitationHover();
+    clearCitationClose();
     const refs = academic?.references.filter(reference => mention.referenceIds.includes(reference.id));
     setCitationPreview({ mention, ...(refs?.length === 1 ? { reference: refs[0] } : {}), ambiguous: Boolean(refs && refs.length > 1) || mention.referenceIds.length !== 1 });
   };
   const previewCitation = (mention: AcademicCitationMention) => {
-    if (citationCloseTimer.current) clearTimeout(citationCloseTimer.current);
-    citationCloseTimer.current = setTimeout(() => showCitation(mention), 120);
+    cancelCitationHover();
+    clearCitationClose();
+    const generation = citationHoverGeneration.current;
+    citationHover.current = { mentionId: mention.id, docId: doc.docId, docHandle: doc.docHandle };
+    citationHoverTimer.current = setTimeout(() => {
+      const active = citationHover.current;
+      if (!active || generation !== citationHoverGeneration.current || active.mentionId !== mention.id || active.docId !== doc.docId || active.docHandle !== doc.docHandle || opening) return;
+      citationHoverTimer.current = undefined;
+      citationHover.current = undefined;
+      showCitation(mention);
+    }, 120);
   };
-  const keepCitation = () => { if (citationCloseTimer.current) clearTimeout(citationCloseTimer.current); };
-  const scheduleCitationClose = () => { citationCloseTimer.current = setTimeout(() => setCitationPreview(undefined), 180); };
+  const keepCitation = () => clearCitationClose();
+  const scheduleCitationClose = () => { clearCitationClose(); citationCloseTimer.current = setTimeout(() => { citationCloseTimer.current = undefined; setCitationPreview(undefined); }, 180); };
+  const closeCitation = () => { cancelCitationHover(); clearCitationClose(); setCitationPreview(undefined); };
   const pinCrop = useCallback(async (pageIndex: number, bbox: [number, number, number, number], title: string, subtitle?: string, entity?: AcademicEntity) => {
     const revision = ++portalRevision.current;
     try {
@@ -698,7 +723,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
             const refs = academic.references.filter(reference => mention.referenceIds.includes(reference.id));
             const canJump = citationCanJump(mention, refs);
             return <CitationHotspot key={mention.id} mention={mention} canJump={canJump}
-              onPreview={() => previewCitation(mention)} onOpen={() => showCitation(mention)} />;
+              onPreview={() => previewCitation(mention)} onCancelPreview={() => cancelCitationHover(mention.id)} onOpen={() => showCitation(mention)} />;
           })}
           {!right && mode === "browse" && academic?.entities.filter(entity => entity.pageIndex === page.pageIndex && entity.confidence >= .75).map(entity =>
             <button key={`entity-hotspot-${entity.id}`} type="button" className="entity-hotspot" aria-label={`固定 ${entity.label} ${entity.number}`}
@@ -785,7 +810,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
               translate={() => { selectionRevision.current++; setTranslation({ pills: [pill], preview: true }); }} />)}
           </aside>}
           {citationPreview && <CitationPopover mention={citationPreview.mention} {...(citationPreview.reference ? { reference: citationPreview.reference } : {})} reverseMentions={academic?.mentions.filter(item => citationPreview.reference?.mentions.includes(item.id)) ?? []}
-            ambiguous={citationPreview.ambiguous} onClose={() => setCitationPreview(undefined)} onKeepAlive={keepCitation}
+            ambiguous={citationPreview.ambiguous} onClose={closeCitation} onKeepAlive={keepCitation}
             onScheduleClose={scheduleCitationClose} onJump={() => {
               if (!citationPreview.reference || !ref.current) return;
               remember({ ...box, top: ref.current.scrollTop, left: ref.current.scrollLeft });

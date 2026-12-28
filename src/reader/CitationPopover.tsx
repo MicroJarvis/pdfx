@@ -22,17 +22,19 @@ export function CitationHotspot({
   mention,
   canJump,
   onPreview,
+  onCancelPreview,
   onOpen,
 }: {
   mention: AcademicCitationMention;
   canJump: boolean;
   onPreview: () => void;
+  onCancelPreview: () => void;
   onOpen: () => void;
 }) {
   return <button type="button" className={`citation-hotspot${canJump ? " confirmed" : " unresolved"}`}
     aria-label={`${mention.text} 引用${canJump ? "，查看参考文献" : "，未确认"}`}
     title={canJump ? "查看参考文献" : "引用未确认，已阻止跳转"}
-    onMouseEnter={onPreview} onFocus={onPreview} onClick={onOpen}
+    onMouseEnter={onPreview} onMouseLeave={onCancelPreview} onFocus={onPreview} onClick={onOpen}
     style={{ left: `${mention.bbox[0] * 100}%`, top: `${mention.bbox[1] * 100}%`, width: `${(mention.bbox[2] - mention.bbox[0]) * 100}%`, height: `${(mention.bbox[3] - mention.bbox[1]) * 100}%` }}>
     <span aria-hidden="true">{mention.text}</span>
   </button>;

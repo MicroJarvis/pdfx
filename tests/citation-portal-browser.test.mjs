@@ -136,10 +136,22 @@ it.runIf(chrome)("exercises citation popovers and one fixed Portal with real Chr
     await waitFor(".citation-hotspot");
     await waitFor(".page-backlink");
     const beforePreview = await evaluate("(() => { const v = document.querySelector(" + JSON.stringify(viewport) + "); return { scroll: v.scrollTop, zoom: v.dataset.zoom, page: document.querySelector('nav span').textContent }; })()");
+    await evaluate("window.__citationSamples = []; window.__citationSampleTimer = setInterval(() => window.__citationSamples.push({ t: performance.now(), count: document.querySelectorAll('.citation-popover').length }), 2)");
     await move('.citation-hotspot[aria-label^="[1]"]');
+    const shortEnteredAt = await evaluate("performance.now()");
     await evaluate("new Promise(resolve => setTimeout(resolve, 70))");
+    const shortLeftAt = await evaluate("performance.now()");
+    await move('.pdf-pane', 'r.width * .98');
+    await evaluate("new Promise(resolve => setTimeout(resolve, 220))");
+    const shortObservation = await evaluate("(() => { clearInterval(window.__citationSampleTimer); const samples = window.__citationSamples; const positive = samples.filter(sample => sample.count > 0); return { samples: samples.length, enteredAt: " + shortEnteredAt + ", leftAt: " + shortLeftAt + ", observedAt: performance.now(), maxCount: Math.max(0, ...samples.map(sample => sample.count)), firstPositive: positive[0] ?? null, lastPositive: positive.at(-1) ?? null }; })()");
+    expect(shortObservation.samples).toBeGreaterThan(20);
+    expect(shortObservation.maxCount).toBe(0);
+    expect(shortObservation.firstPositive).toBeNull();
     expect(await evaluate('document.querySelectorAll(".citation-popover").length')).toBe(0);
-    await evaluate("new Promise(resolve => setTimeout(resolve, 90))");
+    const normalEnteredAt = await evaluate("performance.now()");
+    await move('.citation-hotspot[aria-label^="[1]"]');
+    await evaluate("new Promise(resolve => setTimeout(resolve, 145))");
+    const normalObservedAt = await evaluate("performance.now()");
     await waitFor(".citation-popover");
     await move(".citation-popover");
     await evaluate("new Promise(resolve => setTimeout(resolve, 240))");
@@ -151,9 +163,31 @@ it.runIf(chrome)("exercises citation popovers and one fixed Portal with real Chr
     expect(afterHover).toEqual({ scroll: beforePreview.scroll, page: beforePreview.page });
     await click('.citation-hotspot[aria-label^="[1]"]');
     expect(await evaluate('document.querySelector(".citation-popover").textContent')).toContain("第 5 页");
-    evidence.citation.preview = { debounceMs: 160, keptAfterCardMs: 240, text: popoverText, noScroll: true };
+    evidence.citation.preview = { shortHoverMs: shortObservation.leftAt - shortObservation.enteredAt, shortObservationMs: shortObservation.observedAt - shortObservation.leftAt, shortSamples: shortObservation.samples, shortMaxPopoverCount: shortObservation.maxCount, shortFirstPositive: shortObservation.firstPositive, normalHoverMs: normalObservedAt - normalEnteredAt, keptAfterCardMs: 240, text: popoverText, noScroll: true };
     await key("Escape");
     expect(await evaluate('document.querySelectorAll(".citation-popover").length')).toBe(0);
+
+    await move('.citation-hotspot[aria-label^="[1]"]');
+    await evaluate("new Promise(resolve => setTimeout(resolve, 40))");
+    await move('.citation-hotspot[aria-label^="[low]"]');
+    await evaluate("new Promise(resolve => setTimeout(resolve, 100))");
+    expect(await evaluate('document.querySelectorAll(".citation-popover").length')).toBe(0);
+    await evaluate("new Promise(resolve => setTimeout(resolve, 40))");
+    await waitFor(".citation-popover");
+    expect(await evaluate('document.querySelector(".citation-popover").textContent')).toContain("[low]");
+    await key("Escape");
+
+    await move('.citation-hotspot[aria-label^="[1]"]');
+    await evaluate("new Promise(resolve => setTimeout(resolve, 40))");
+    await click('[aria-label="下一页"]');
+    await evaluate("new Promise(resolve => setTimeout(resolve, 150))");
+    expect(await evaluate('document.querySelectorAll(".citation-popover").length')).toBe(0);
+    await click('[aria-label="上一页"]');
+    await evaluate("(() => { const v = document.querySelector('.viewport'); v.scrollTop = 0; v.dispatchEvent(new Event('scroll')); })()");
+    await settle();
+    expect(await evaluate("document.querySelector('nav span').textContent")).toBe("1 / 5");
+    await waitFor(".citation-hotspot");
+    evidence.citation.pendingCleanup = { switchedHotspot: true, changedPage: true, noLatePopover: true };
 
     const blocked = [];
     for (const label of ["[low]", "[?]", "[1,2]", "[?missing]"]) {
@@ -191,11 +225,13 @@ it.runIf(chrome)("exercises citation popovers and one fixed Portal with real Chr
     expect(await evaluate('document.querySelectorAll(".citation-popover").length')).toBe(0);
     await click('[title="Alpha"]');
     await waitFor(".citation-hotspot");
-    await click('.citation-hotspot[aria-label^="[1]"]');
+    await move('.citation-hotspot[aria-label^="[1]"]');
+    await evaluate("new Promise(resolve => setTimeout(resolve, 40))");
     await click('[aria-label="关闭 Alpha"]');
     await waitFor(".paper-library");
+    await evaluate("new Promise(resolve => setTimeout(resolve, 150))");
     expect(await evaluate('document.querySelectorAll(".citation-popover, .entity-portal").length')).toBe(0);
-    evidence.citation.tabCleanup = true;
+    evidence.citation.tabCleanup = { pendingHoverCanceled: true, noLatePopover: true };
 
     await click('[title="Alpha"]');
     await waitFor(".citation-hotspot");
