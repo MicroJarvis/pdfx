@@ -48,6 +48,7 @@ interface AgentSidebarProps {
   onError: (error: unknown) => void;
   onClose: () => void;
   onCitation: (citation: GroundedCitation, messageId: string) => void;
+  onAnnotate?: ((message: AgentStoredMessage) => void) | undefined;
   onBacklinks: (backlinks: Record<number, string[]>) => void;
   focusMessageId: string | undefined;
 }
@@ -335,14 +336,21 @@ export function MessageText({ message, onCitation }: { message: AgentStoredMessa
     del: withCitations("del"),
     td: withCitations("td"),
     th: withCitations("th"),
+  } as unknown as Components;
+  return <SafeMarkdown source={source} prose={components} />;
+}
+
+export function SafeMarkdown({ source, prose }: { source: string; prose?: Components }) {
+  const components: Components = {
+    ...prose,
     img: () => null,
     a: ({ href, children, node: _node, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & { node?: unknown }) => {
       const safe = safeMarkdownUrl(href ?? "", "href");
       return safe ? <a {...props} href={safe} rel="noreferrer" target="_blank">{children}</a> : <>{children}</>;
     },
-  } as unknown as Components;
+  };
   return <div className="agent-markdown">
-    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath, remarkHideEvidenceIds]} rehypePlugins={[
+    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath, ...(prose ? [remarkHideEvidenceIds] : [])]} rehypePlugins={[
       rehypeSanitize,
       [rehypeKatex, { strict: false, throwOnError: false, trust: false }],
     ]} skipHtml
@@ -370,6 +378,7 @@ export function AgentSidebar({
   onError,
   onClose,
   onCitation,
+  onAnnotate,
   onBacklinks,
   focusMessageId,
 }: AgentSidebarProps) {
@@ -841,7 +850,10 @@ export function AgentSidebar({
       </div>
       <div className="agent-messages" aria-live="polite">
         {messages.map(message => <article id={`agent-message-${message.id}`} key={message.id} className={`agent-message ${message.role}`}>
-          <div className="agent-message-label">{message.role === "user" ? "你" : message.role === "tool" ? message.toolName ?? "本地工具" : "PDFX"}</div>
+          <div className="agent-message-label">{message.role === "user" ? "你" : message.role === "tool" ? message.toolName ?? "本地工具" : "PDFX"}
+            {message.role === "assistant" && message.text.trim() && <button type="button" className="annotate-answer"
+              disabled={busy || !onAnnotate} onClick={() => onAnnotate?.(message)}>添加到批注</button>}
+          </div>
           {message.role === "tool"
             ? <ActivityLog items={[{
               id: message.id,

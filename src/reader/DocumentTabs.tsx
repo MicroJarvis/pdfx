@@ -3,6 +3,7 @@ import type { PaperRecord } from "../ipc/library";
 import type { Document } from "../ipc/pdf";
 import type { readingPoint } from "./layout";
 import type { ReaderMode } from "./selectionMode";
+import type { AnnotationView } from "./annotations/model";
 
 export interface AgentDraft {
   question: string;
@@ -16,7 +17,8 @@ export interface ReadingState {
   manual: number | null;
   mode: ReaderMode;
   translationMode?: "original" | "inplace" | "dual";
-  sidebarMode?: "agent" | "outline" | "entities";
+  sidebarMode?: "agent" | "outline" | "entities" | "annotations";
+  annotations?: AnnotationView;
   agentOpen: boolean;
   draft: AgentDraft;
 }

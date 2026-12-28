@@ -50,6 +50,8 @@ nav {
   font-variant-numeric: tabular-nums;
 }
 nav span { min-width: 54px; text-align: center; }
+/* Keep the toolbar on the same rows when zoom crosses 100%. */
+nav .zoom-percent { min-width: 54px; font-variant-numeric: tabular-nums; }
 nav i { height: 18px; border-left: 1px solid #d9e2dd; margin: 0 5px; }
 .tab-bar { flex: 0 0 46px; padding: 0 16px; background: #edf0ef; border-bottom: 0; }
 .document-tabs, .paper-tabs, .paper-tab { display: flex; min-width: 0; align-items: stretch; }
@@ -385,4 +387,7 @@ aside {
 .academic-panel button:disabled { cursor:not-allowed; opacity:.62; }
 .sidebar-modes { display:flex; gap:3px; }
 .sidebar-modes button { white-space:nowrap; }
+@media (max-width: 1024px) {
+  .reader-center > nav .sidebar-modes button { padding-inline: 4px; }
+}
 .academic-highlight { position:absolute; z-index:5; border:2px solid #0a8f6d; background:#6fe0b13d; box-shadow:0 0 0 2px #fff8; pointer-events:none; }
