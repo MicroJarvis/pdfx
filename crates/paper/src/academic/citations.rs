@@ -17,36 +17,104 @@ fn year(s: &str) -> Option<(usize, &str)> {
     })
 }
 fn surname(s: &str) -> String {
-    s.trim_matches(|c: char| !c.is_alphabetic())
+    s.split_whitespace()
+        .map(|part| part.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’'))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
         .to_lowercase()
+        .replace('’', "'")
         .replace(['ü', 'ú', 'ù'], "u")
         .replace(['é', 'è', 'ë'], "e")
         .replace(['á', 'ä', 'à'], "a")
         .replace(['ö', 'ó'], "o")
 }
 
+const SURNAME_PARTICLES: &[&str] = &[
+    "van", "der", "den", "von", "de", "la", "del", "della", "di", "du", "le", "da", "dos", "das",
+    "ter", "ten",
+];
+
+fn token(s: &str) -> &str {
+    s.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’' && c != '-')
+}
+
+fn is_initial(s: &str) -> bool {
+    let s = token(s).trim_end_matches('.');
+    s.chars().filter(|c| c.is_alphabetic()).count() == 1
+}
+
+fn is_particle(s: &str) -> bool {
+    SURNAME_PARTICLES.contains(&surname(token(s)).as_str())
+}
+
+fn is_capitalized_word(s: &str) -> bool {
+    let s = token(s);
+    s.chars()
+        .find(|c| c.is_alphabetic())
+        .is_some_and(char::is_uppercase)
+        && s.chars().filter(|c| c.is_alphabetic()).count() > 1
+}
+
+fn surname_from_segment(segment: &str) -> Option<String> {
+    let words = segment
+        .split_whitespace()
+        .map(token)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    let core = words
+        .iter()
+        .rposition(|word| !is_initial(word) && !is_particle(word) && is_capitalized_word(word))?;
+    let mut start = core;
+    while start > 0 && is_particle(words[start - 1]) {
+        start -= 1;
+    }
+    Some(surname(&words[start..=core].join(" "))).filter(|name| !name.is_empty())
+}
+
+fn first_author_segment(s: &str) -> &str {
+    let mut end = s.len();
+    for delimiter in [",", ";", " &", "&", " and ", " et al"] {
+        if let Some(index) = s.find(delimiter) {
+            end = end.min(index);
+        }
+    }
+    &s[..end]
+}
+
+fn simple_author_phrase(s: &str) -> bool {
+    let words = s
+        .split_whitespace()
+        .map(token)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    words
+        .iter()
+        .filter(|word| !is_initial(word) && !is_particle(word))
+        .count()
+        == 1
+        && words
+            .iter()
+            .all(|word| is_initial(word) || is_particle(word) || is_capitalized_word(word))
+}
+
+fn narrative_author(prefix: &str) -> Option<String> {
+    let prefix = prefix.trim_end();
+    let candidate = prefix
+        .rsplit_once(" by ")
+        .or_else(|| prefix.rsplit_once(" By "))
+        .or_else(|| prefix.rsplit_once(" according to "))
+        .map_or(prefix, |(_, suffix)| suffix);
+    let segment = first_author_segment(candidate).trim();
+    (simple_author_phrase(segment) || segment.ends_with("et al.") || segment.ends_with("et al"))
+        .then(|| surname_from_segment(segment))
+        .flatten()
+}
+
 fn first_author(text: &str) -> Option<String> {
     let text = text.trim_start_matches(|c: char| c.is_ascii_digit() || "[].) ".contains(c));
     let end = year(text).map_or(text.len(), |(index, _)| index);
-    let names = text[..end]
-        .split([',', ';'])
-        .next()
-        .unwrap_or("")
-        .split(" et al")
-        .next()
-        .unwrap_or("")
-        .split(['&'])
-        .next()
-        .unwrap_or("")
-        .split(" and ")
-        .next()
-        .unwrap_or("");
-    names
-        .split_whitespace()
-        .rev()
-        .find(|token| token.chars().any(char::is_alphabetic))
-        .map(surname)
-        .filter(|name| name.len() >= 2)
+    surname_from_segment(first_author_segment(&text[..end]))
 }
 fn numeric_label(s: &str) -> Option<&str> {
     let t = s.trim_start_matches('[');
@@ -82,10 +150,18 @@ fn entries(lines: &[LineInfo]) -> Vec<ReferenceEntry> {
             break;
         }
         let label = numeric_label(s);
+        let starts_with_particle = s.split_whitespace().next().is_some_and(is_particle);
+        let mut words = s.split_whitespace();
+        let starts_with_initial_particle = words.next().is_some_and(|initial| {
+            words
+                .next()
+                .is_some_and(|particle| is_initial(initial) && is_particle(particle))
+        });
         let author = !numeric
-            && s.starts_with(char::is_uppercase)
-            && (s.contains(',') || s.contains("et al."))
-            && year(s).is_some_and(|(i, _)| i < 200);
+            && (s.starts_with(char::is_uppercase) || starts_with_particle)
+            && (s.contains(',') || s.contains("et al.") || starts_with_initial_particle)
+            && year(s).is_some_and(|(i, _)| i < 200)
+            && first_author(s).is_some();
         if label.is_some() || author {
             if refs.len() >= MAX_REFERENCES {
                 break;
@@ -149,25 +225,11 @@ fn author_keys(prefix: &str, inside: &str) -> Option<Vec<String>> {
     for part in inside.split(';') {
         let (i, y) = year(part)?;
         let before = part[..i].trim_matches([' ', ',']);
-        let author = if before.is_empty() {
-            let prefix = prefix.trim_end().trim_end_matches(['.', ',']);
-            if let Some(author) = prefix.strip_suffix("et al") {
-                author.split_whitespace().last()?
-            } else if let Some((author, _)) = prefix.rsplit_once(" and ") {
-                author.split_whitespace().last()?
-            } else {
-                prefix.split_whitespace().last()?
-            }
+        let name = if before.is_empty() {
+            narrative_author(prefix.trim_end().trim_end_matches(['.', ',']))?
         } else {
-            before.split_whitespace().next()?
+            surname_from_segment(first_author_segment(before.trim()))?
         };
-        if before.is_empty() && author.is_empty() {
-            return None;
-        }
-        if !author.starts_with(char::is_uppercase) || author.chars().count() < 2 {
-            return None;
-        }
-        let name = surname(author);
         keys.push(format!("{name}:{y}"));
         for next in part[i + y.len()..].split(',').skip(1).map(str::trim) {
             if next.len() == 1 && next.starts_with(|c: char| c.is_ascii_lowercase()) {
@@ -390,6 +452,30 @@ pub(super) fn bind<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn line(page_index: u32, ordinal: usize, text: &str, top: f64) -> LineInfo {
+        let width = 0.8 / text.chars().count().max(1) as f64;
+        LineInfo {
+            page_index,
+            ordinal,
+            text: text.into(),
+            bbox: [0.1, top, 0.9, top + 0.02],
+            em: 0.01,
+            turn: 0,
+            bold: false,
+            math: false,
+            baseline: top + 0.01,
+            art: false,
+            ink: text
+                .chars()
+                .enumerate()
+                .map(|(i, _)| {
+                    let left = 0.1 + width * i as f64;
+                    (i, [left, top, left + width, top + 0.02])
+                })
+                .collect(),
+        }
+    }
     #[test]
     fn boundary() {
         let ids = ["ref_1".into()];
@@ -423,6 +509,149 @@ mod tests {
             first_author("Hermann and Blunsom, 2014"),
             Some("hermann".into())
         );
+    }
+
+    #[test]
+    fn compound_surname_author_year_regression() {
+        assert_eq!(
+            author_keys("", "van der Maaten & Hinton, 2008").unwrap(),
+            ["van der maaten:2008"]
+        );
+        assert_eq!(
+            author_keys("van der Maaten et al. ", "2013").unwrap(),
+            ["van der maaten:2013"]
+        );
+        assert_eq!(
+            author_keys("", "de la Torre, 2012").unwrap(),
+            ["de la torre:2012"]
+        );
+        assert_eq!(
+            first_author("van der Maaten, L. ... 2013"),
+            Some("van der maaten".into())
+        );
+        assert_eq!(
+            first_author("L. van der Maaten ... 2013"),
+            Some("van der maaten".into())
+        );
+        assert_eq!(
+            first_author("P. van Rossum, 1995"),
+            Some("van rossum".into())
+        );
+        assert_eq!(
+            first_author("de la Torre, 2012"),
+            Some("de la torre".into())
+        );
+        assert_eq!(
+            first_author("O’Neill, S. and Sanchez-Matas, J., 2020"),
+            Some("o'neill".into())
+        );
+        assert_eq!(
+            author_keys("", "O'Neill & Sanchez-Matas, 2020").unwrap(),
+            ["o'neill:2020"]
+        );
+        assert_eq!(
+            author_keys("", "O’Neill & Sanchez-Matas, 2020").unwrap(),
+            ["o'neill:2020"]
+        );
+        for author in [
+            "van Neumann",
+            "van der Neumann",
+            "van den Neumann",
+            "von Neumann",
+            "de Neumann",
+            "de la Torre",
+            "del Toro",
+            "della Torre",
+            "di Marco",
+            "du Pont",
+            "la Torre",
+            "le Blanc",
+            "da Silva",
+            "dos Santos",
+            "das Neves",
+            "ter Braak",
+            "ten Cate",
+        ] {
+            let expected = format!("{}:2020", surname(author));
+            assert_eq!(
+                author_keys("", &format!("{author}, 2020")).unwrap(),
+                [expected]
+            );
+        }
+        assert!(author_keys("J. ", "2013").is_none());
+    }
+
+    #[test]
+    fn compound_surname_mentions_bind_and_reverse_link_without_pdf_links() {
+        let lines = vec![
+            line(0, 0, "(van der Maaten & Hinton, 2008)", 0.1),
+            line(0, 1, "van der Maaten et al. (2013)", 0.2),
+            line(0, 2, "(de la Torre, 2012)", 0.3),
+            line(1, 0, "References", 0.1),
+            line(
+                1,
+                1,
+                "van der Maaten, L. and Hinton, G. (2008). Learning.",
+                0.2,
+            ),
+            line(1, 2, "L. van der Maaten and H. Zhang (2013). Scaling.", 0.3),
+            line(1, 3, "de la Torre, J. (2012). Faces.", 0.4),
+        ];
+        let mut features = BTreeMap::new();
+        features.insert(0, Features::default());
+        features.insert(1, Features::default());
+        let (refs, mentions, _) = bind(&lines, &features, 0.01);
+
+        assert_eq!(
+            refs.iter()
+                .map(|reference| reference.authors[0].as_str())
+                .collect::<Vec<_>>(),
+            ["van der maaten", "van der maaten", "de la torre"]
+        );
+        assert_eq!(mentions.len(), 3);
+        assert!(mentions.iter().all(|mention| mention.confirmed));
+        assert!(mentions.iter().all(|mention| mention.confidence >= 0.86));
+        assert_eq!(refs[0].mentions, ["mention-1"]);
+        assert_eq!(refs[1].mentions, ["mention-2"]);
+        assert_eq!(refs[2].mentions, ["mention-3"]);
+        assert_eq!(mentions[0].reference_ids, [refs[0].id.clone()]);
+        assert_eq!(mentions[1].reference_ids, [refs[1].id.clone()]);
+        assert_eq!(mentions[2].reference_ids, [refs[2].id.clone()]);
+    }
+
+    #[test]
+    fn same_year_same_final_word_does_not_cross_bind_and_duplicate_is_low_confidence() {
+        let lines = vec![
+            line(0, 0, "(van Rossum, 2013)", 0.1),
+            line(0, 1, "(Maaten, 2013)", 0.2),
+            line(0, 2, "(van Rossum, 2014)", 0.3),
+            line(1, 0, "References", 0.1),
+            line(1, 1, "van Rossum, G. (2013). Python.", 0.2),
+            line(1, 2, "Maaten, L. (2013). Other.", 0.3),
+            line(1, 3, "van Rossum, G. (2013). Duplicate.", 0.4),
+            line(1, 4, "van Rossum, G. (2014). Later.", 0.5),
+        ];
+        let mut features = BTreeMap::new();
+        features.insert(0, Features::default());
+        features.insert(1, Features::default());
+        let (refs, mentions, _) = bind(&lines, &features, 0.01);
+
+        assert_eq!(refs[0].authors, ["van rossum"]);
+        assert_eq!(refs[1].authors, ["maaten"]);
+        assert_eq!(refs[2].authors, ["van rossum"]);
+        assert_eq!(refs[3].authors, ["van rossum"]);
+        assert!(!mentions[0].confirmed);
+        assert!(mentions[0].reference_ids.is_empty());
+        assert_eq!(mentions[0].confidence, 0.55);
+        assert!(mentions[1].confirmed);
+        assert_eq!(mentions[1].reference_ids, [refs[1].id.clone()]);
+        assert_eq!(mentions[1].confidence, 0.86);
+        assert!(mentions[2].confirmed);
+        assert_eq!(mentions[2].reference_ids, [refs[3].id.clone()]);
+        assert!(refs[0].mentions.is_empty());
+        assert!(refs[2].mentions.is_empty());
+        assert_eq!(refs[1].mentions, ["mention-2"]);
+        assert_eq!(refs[3].mentions, ["mention-3"]);
     }
 
     #[test]
