@@ -3,6 +3,7 @@ use pdfx_contracts::{ErrorCode, Rect};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+mod excerpt;
 mod layout;
 pub use layout::Layout;
 

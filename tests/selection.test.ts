@@ -43,6 +43,10 @@ describe("selection wire parsing", () => {
       binaryId: "crop-1", pageIndex: input.pageIndex, geometryVersion, bbox,
     });
     const { bbox: _missing, ...withoutBbox } = data;
+    const rounded = [bbox[0] + Number.EPSILON, ...bbox.slice(1)];
+    expect(parseCropPreview({ ...data, bbox: rounded }, new Uint8ClampedArray(4), input, doc).bbox).toEqual(rounded);
+    expect(() => parseCropPreview({ ...data, bbox: [0.12, ...bbox.slice(1)] }, new Uint8ClampedArray(4), input, doc))
+      .toThrow("PROTOCOL_ERROR");
     expect(() => parseCropPreview(withoutBbox, new Uint8ClampedArray(4), input, doc))
       .toThrow("PROTOCOL_ERROR");
     expect(() => parseCropPreview({ ...data, bbox: [0, 0, 0, 1] }, new Uint8ClampedArray(4), input, doc))

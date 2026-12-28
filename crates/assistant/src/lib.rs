@@ -1738,15 +1738,7 @@ pub fn probe_vision(
     let events = stream_protocol(
         endpoint, protocol, model, &material, request_id, stream_id, epoch, control,
     )?;
-    let capability = if events.iter().any(|event| {
-        matches!(
-            &event.kind,
-            StreamEventKind::Text(_) | StreamEventKind::Completed
-        )
-    }) && !events
-        .iter()
-        .any(|event| matches!(&event.kind, StreamEventKind::Failed(_)))
-    {
+    let capability = if completed_vision_probe(&events) {
         Capability::Supported
     } else {
         Capability::Unsupported
@@ -1756,6 +1748,15 @@ pub fn probe_vision(
         local_preview: true,
         events,
     })
+}
+
+fn completed_vision_probe(events: &[StreamEvent]) -> bool {
+    matches!(
+        events.last().map(|event| &event.kind),
+        Some(StreamEventKind::Completed)
+    ) && events
+        .iter()
+        .any(|event| matches!(&event.kind, StreamEventKind::Text(text) if !text.trim().is_empty()))
 }
 
 pub fn parse_protocol_event(
@@ -2458,6 +2459,19 @@ mod tests {
         control.cancel();
         control.cancel();
         assert!(control.is_cancelled());
+    }
+
+    #[test]
+    fn empty_or_interrupted_synthetic_probe_cannot_authorize_images() {
+        use StreamEventKind::{Cancelled, Completed, Text};
+        let event = |kind| stream_event("probe", "probe", 0, &mut 0, kind);
+        let fragment = event(Text("pixel".into()));
+        assert!(!completed_vision_probe(&[event(Completed)]));
+        assert!(!completed_vision_probe(&[
+            fragment.clone(),
+            event(Cancelled)
+        ]));
+        assert!(completed_vision_probe(&[fragment, event(Completed)]));
     }
 
     #[test]

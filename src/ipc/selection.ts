@@ -51,7 +51,9 @@ function normalizedRect(value: unknown): value is [number, number, number, numbe
 }
 
 function sameRect(a: [number, number, number, number], b: [number, number, number, number]) {
-  return a.every((value, index) => value === b[index]);
+  // Decimal JSON conversion can shift a normalized pointer coordinate by one ULP.
+  // Keep the returned (registered) coordinates for subsequent evidence lookups.
+  return a.every((value, index) => Math.abs(value - b[index]!) <= Number.EPSILON);
 }
 
 export function parseTextSelection(data: unknown, doc: { pageCount: number }): TextSelection {
