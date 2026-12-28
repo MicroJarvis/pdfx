@@ -194,26 +194,38 @@ async fn mixed_page_graphics() {
                 .any(|prefix| b.source.starts_with(prefix))
         }));
     }
-    // Older paper-4 entries may have incomplete table bounds.
+    // Earlier generations may have incomplete table bounds.
     let db = rusqlite::Connection::open(dir.join("cache.sqlite")).unwrap();
     for (epoch, old) in [
         (3, "/paper-4/mask-4/"),
         (4, "/paper-4/mask-1/"),
         (5, "/paper-4/mask-2/"),
         (6, "/paper-4/mask-3/"),
+        (7, "/paper-5/mask-5/"),
     ] {
-        for table in ["text_page", "academic_index"] {
-            db.execute(
-                &format!("UPDATE {table} SET cache_key=replace(cache_key,'/paper-5/mask-5/',?1)"),
-                [old],
-            )
-            .unwrap();
+        for table in ["text_page", "academic_index", "index_summary"] {
+            let current = "/paper-6/mask-6/";
+            let moved = db
+                .execute(
+                    &format!("UPDATE {table} SET cache_key=replace(cache_key,?1,?2) WHERE instr(cache_key,?1)>0"),
+                    [current, old],
+                )
+                .unwrap();
+            assert_eq!(moved, if table == "text_page" { 4 } else { 1 });
         }
         let reopened = open(&h, epoch, path.clone()).await.unwrap();
-        assert!(!wait(&h, &reopened, 1, 0, true).await.cached);
+        let status = wait(&h, &reopened, 1, 0, true).await;
+        assert!(!status.cached && status.batches > 0);
+        println!("rebuilt from {old} pages={}", status.pages);
     }
-    let rebuilt = open(&h, 7, path.clone()).await.unwrap();
-    assert!(wait(&h, &rebuilt, 1, 0, true).await.cached);
+    let rebuilt = open(&h, 8, path.clone()).await.unwrap();
+    let hit = wait(&h, &rebuilt, 1, 0, true).await;
+    assert!(hit.cached && hit.batches == 0);
+    println!(
+        "warm {} pages={}",
+        pdfx_paper::TEXT_CACHE_VERSION,
+        hit.pages
+    );
     let after = sha256(&fs::read(path).unwrap());
     println!("mixed.pdf before={before} after={after}");
     assert_eq!(before, after);

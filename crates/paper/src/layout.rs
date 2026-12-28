@@ -366,10 +366,10 @@ fn mark_numbers(lines: &mut Vec<Segment>, size: [f64; 2], em: f64, right: bool) 
                 line.glyphs.get(candidate.digits)
             };
             let Some(body) = next else { continue };
-            if first.em > body.em
-                || !body.ch.is_alphabetic()
-                || frame(body, size)[0] - frame(&line.glyphs[2], size)[1] > 5. * em
-            {
+            // Numbers, punctuation and letters can all start the real text.
+            // Require a smaller detached label, not a same-size list prefix.
+            let gap = frame(body, size)[0] - frame(&line.glyphs[2], size)[1];
+            if first.em >= body.em || !(0.5 * em..=5. * em).contains(&gap) {
                 continue;
             }
             tracks
@@ -561,7 +561,12 @@ impl Layout {
         let cross = 1 - axis;
         let width = rule[axis + 2] - rule[axis];
         let mut previous = None;
-        let mut repeated = false;
+        // A long open side has no second rule to distinguish a table
+        // from two columns of prose. Require a continuous run of paired
+        // cells reaching the page break, in either visual direction.
+        let long_open = (start == 0. || end == 1.) && end - start >= 0.45;
+        let mut reaches_break = false;
+        let mut aligned_pairs = 0;
         for row in self.lines.chunk_by(|a, b| a.row == b.row) {
             let mut first = None;
             let mut last = None;
@@ -585,6 +590,16 @@ impl Layout {
                 {
                     return false;
                 }
+                if long_open {
+                    if line.text.ends_with(['.', '。', '?', '!']) {
+                        return false;
+                    }
+                    reaches_break |= if start == 0. {
+                        r[cross] < 0.16
+                    } else {
+                        r[cross + 2] > 0.84
+                    };
+                }
                 if first.is_none() {
                     first = Some(line);
                 } else {
@@ -597,12 +612,22 @@ impl Layout {
             };
             if let (Some(left), Some(right)) = (first, last) {
                 if let Some((a, b)) = previous {
-                    repeated |= overlaps(a, left) && overlaps(b, right);
+                    if overlaps(a, left) && overlaps(b, right) {
+                        aligned_pairs += 1;
+                    } else if long_open {
+                        return false;
+                    }
                 }
                 previous = Some((left, right));
+            } else if long_open && first.is_some() {
+                return false;
             }
         }
-        repeated
+        if long_open {
+            aligned_pairs >= 2 && reaches_break
+        } else {
+            aligned_pairs > 0
+        }
     }
 
     /// Compare each actual line (including inter-word spaces) to visual page
@@ -670,7 +695,7 @@ impl Layout {
                         (group[0], 0., group[0][cross]),
                         (*group.last().unwrap(), group.last().unwrap()[cross + 2], 1.),
                     ] {
-                        if end - start < 0.45 && self.has_cell_rows(axis, rule, start, end) {
+                        if self.has_cell_rows(axis, rule, start, end) {
                             let mut area = rule;
                             area[cross] = start;
                             area[cross + 2] = end;

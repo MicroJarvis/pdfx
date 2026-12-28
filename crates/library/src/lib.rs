@@ -483,7 +483,7 @@ fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PaperRecord> {
 
 fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch("PRAGMA synchronous=NORMAL;")?;
-    if connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? >= 3 {
+    if connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? >= 4 {
         return Ok(());
     }
     connection.execute_batch("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;
@@ -549,7 +549,7 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, doc_id TEXT
     );
     UPDATE papers SET body_text=NULL,body_excerpt=NULL WHERE body_text IS NOT NULL OR body_excerpt IS NOT NULL;
-    PRAGMA user_version=3; COMMIT;",
+    PRAGMA user_version=4; COMMIT;",
     )
 }
 
@@ -882,6 +882,42 @@ mod tests {
             std::process::id(),
             now_millis()
         ))
+    }
+
+    #[test]
+    fn numeric_heading_after_review_label() {
+        let title = "2025 Research on Model Accuracy";
+        let mut glyphs = Vec::new();
+        for i in 1..=25 {
+            let y = 32. + f64::from(i) * 14.;
+            let mut draw = |x: f64, em: f64, text: &str| {
+                for (j, ch) in text.chars().enumerate() {
+                    let left = x + j as f64 * em * 0.55;
+                    glyphs.push(Glyph {
+                        raw: glyphs.len() as u32,
+                        ch,
+                        turn: 0,
+                        baseline: y,
+                        em,
+                        bbox: [
+                            left / 612.,
+                            (y - em) / 792.,
+                            (left + 0.5 * em) / 612.,
+                            y / 792.,
+                        ],
+                    });
+                }
+            };
+            draw(50., 8., &format!("{i:03}"));
+            if i == 1 {
+                draw(78., 15., title);
+            } else {
+                draw(78., 11., "42 subjects completed the study.");
+            }
+        }
+        let page = pdfx_paper::Layout::new(0, glyphs, [612., 792.])
+            .finish(&pdfx_paper::Context::default());
+        assert_eq!(extract_title(&page, None, "fallback"), title);
     }
 
     #[test]

@@ -527,7 +527,7 @@ function checkPages(fixture, test, variable) {
     const root = exported ?? dir;
     if (!exported) await promisify(execFile)("cargo", ["test","--offline","--locked","-p","pdfx-pdf-worker","--test","index",
       test,"--","--nocapture"], { env:{...process.env,[variable]:join(root,fixture)} });
-    const samples = fixture === "continued" ? { opening: ruledPages.opening, continued: ruledPages.continued } : ruledPages[fixture] ? { [fixture]:ruledPages[fixture] } : exported ? regions : { mixed:regions.mixed };
+    const samples = fixture === "continued" ? { opening: ruledPages.opening, longOpening: ruledPages.longOpening, continued: ruledPages.continued } : ruledPages[fixture] ? { [fixture]:ruledPages[fixture] } : exported ? regions : { mixed:regions.mixed };
     for (const [sample, areas] of Object.entries(samples)) {
       const source=join(root, fixture === "continued" ? fixture : sample);
       await withPointerPage(dir,page,async ({evaluate,resize,pointer,screenshot}) => {

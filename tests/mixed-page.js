@@ -10,7 +10,7 @@ export function mixedPage({ page, blocks, raster, regions }, rgba, route, packet
     cached: raster ? "研究表明该方法提高了模型精度。".repeat(Math.ceil(source.length / 42)).slice(0,Math.max(2,Math.floor(source.length / 3))) : translations[["Measuring", "We compare", "Figure"].findIndex(prefix => source.startsWith(prefix))] ?? "误盖图表" }));
   return {
     // Present each native orientation as an isolated one-page paper.
-    doc: { docId: "sha256:" + String(page.pageIndex+1).repeat(64), pageCount: 1,
+    doc: { docId: "sha256:" + (page.pageIndex+1).toString(16).padStart(64,"0"), pageCount: 1,
       lastPageIndex: 0, pages: [{ ...page, pageIndex: 0 }] },
     plan: { pageIndex: 0, geometryVersion: page.geometryVersion, route, blocks: translated },
     raster(key, { viewRev, tileOrigin, zoom, dpr }) {

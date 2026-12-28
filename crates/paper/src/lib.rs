@@ -11,9 +11,9 @@ pub use quality::{Diagnostic, OcrProvider, PageKind, suspicious};
 mod layout;
 pub use layout::Layout;
 
-/// Match the worker writer and library search reader exactly. Older paper-4
-/// rows predate visibility and decoding checks.
-pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-5/mask-5";
+/// Keep the worker writer and library search reader in sync. Earlier rows
+/// can contain review labels before numbers and unprotected open tables.
+pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-6/mask-6";
 
 pub const MAX_CHARS: usize = 64_000;
 pub const MAX_BYTES: usize = 16 << 20;
@@ -708,6 +708,25 @@ mod tests {
         );
         rows.push(("We compare the models on another dataset.", 50, 470));
         assert_eq!(layout(&rows).with_graphics(&rules).graphics, rules);
+    }
+
+    #[test]
+    fn isolated_header_or_footer_rule_leaves_short_aligned_prose_alone() {
+        let rows = [
+            ("We ran trials.", 65, 100),
+            ("Both groups improved.", 320, 100),
+            ("We measured accuracy.", 65, 400),
+            ("Scores rose.", 320, 400),
+            ("This was consistent.", 65, 710),
+            ("Results held.", 320, 710),
+        ];
+        for y in [0.06, 0.94] {
+            let rules = [[0.05, y, 0.95, y + 0.002]];
+            let page = layout(&rows)
+                .with_graphics(&rules)
+                .finish(&Context::default());
+            assert_eq!(page.translation_blocks([600., 800.]).len(), rows.len());
+        }
     }
 
     #[test]

@@ -285,7 +285,15 @@ fn persisted_multi_page_cache_search_uses_late_snippet_and_utf8_cap() {
     .iter()
     .enumerate()
     {
-        db.execute("INSERT INTO text_page VALUES('book/pdfium-8179/visual-normalized-v1/paper-5/mask-5/3','visual-normalized-v1',?1,?2)",params![i,page]).unwrap();
+        db.execute(
+            "INSERT INTO text_page VALUES(?1,'visual-normalized-v1',?2,?3)",
+            params![
+                format!("book/{}/3", pdfx_paper::TEXT_CACHE_VERSION),
+                i,
+                page
+            ],
+        )
+        .unwrap();
     }
     library.backfill_text(&cache, "book", 3).unwrap();
     let reopened = f.library();
@@ -361,10 +369,14 @@ fn migration_discards_old_derived_text_and_keeps_user_metadata() {
         .upsert_open("book", &f.0.join("sample.pdf"), 1, "Original title")
         .unwrap();
     library.set_title("book", "Custom title").unwrap();
-    library.set_index_text("book", "old-decode-marker").unwrap();
     let db = Connection::open(f.0.join("library.sqlite")).unwrap();
-    db.execute_batch("PRAGMA user_version=2").unwrap();
-    let reopened = f.library();
-    assert!(reopened.search("old-decode-marker").unwrap().is_empty());
-    assert_eq!(reopened.get("book").unwrap().unwrap().title, "Custom title");
+    for version in [2, 3] {
+        library
+            .set_index_text("book", "013 old-decode-marker")
+            .unwrap();
+        db.pragma_update(None, "user_version", version).unwrap();
+        let reopened = f.library();
+        assert!(reopened.search("old-decode-marker").unwrap().is_empty());
+        assert_eq!(reopened.get("book").unwrap().unwrap().title, "Custom title");
+    }
 }

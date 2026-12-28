@@ -151,6 +151,118 @@ async fn review_tracks() {
 }
 
 #[tokio::test]
+async fn numeric_review_tracks() {
+    let (h, dir) = host();
+    const TITLE: &str = "2025 Research on Model Accuracy";
+    const STUDY: &str = "42 subjects completed the study.";
+    let mut pages = [String::new(), String::new(), String::new(), String::new()];
+    for i in 1..=25 {
+        let y = 760 - i * 14;
+        for (index, page) in pages[..3].iter_mut().enumerate() {
+            let body = format!("We measured response {index} in trial {i}.");
+            let (em, text) = if index == 2 && i == 1 {
+                (15, TITLE)
+            } else if i == 13 {
+                (11, STUDY)
+            } else {
+                (11, body.as_str())
+            };
+            page.push_str(&format!(
+                "BT /F 8 Tf 50 {y} Td ({i:03}) Tj ET BT /F {em} Tf 78 {y} Td ({text}) Tj ET\n"
+            ));
+            if index == 1 {
+                let right = if i == 13 {
+                    STUDY
+                } else {
+                    "We repeated each trial."
+                };
+                page.push_str(&format!(
+                    "BT /F 8 Tf 293 {y} Td ({:03}) Tj ET BT /F 11 Tf 322 {y} Td ({right}) Tj ET\n",
+                    i + 25
+                ));
+            }
+        }
+        if i <= 8 {
+            pages[3].push_str(&format!("BT /F 11 Tf 50 {y} Td ({i:03}. Numbered item.) Tj ET BT /F 11 Tf 293 {y} Td ({i:03}) Tj ET BT /F 11 Tf 322 {y} Td (42 + 5 = 47) Tj ET\n"));
+        }
+    }
+    let sample = Sample::write(
+        &dir.with_extension("numeric"),
+        "numeric.pdf",
+        &pdf(&pages.each_ref().map(|s| (0, s.as_str()))),
+    );
+    for epoch in 1..=2 {
+        let doc = open(&h, epoch, sample.path.clone()).await.unwrap();
+        for i in 0..4 {
+            let status = wait(&h, &doc, i + 1, i, true).await;
+            assert_eq!(status.cached, epoch == 2);
+            let page = h.text_page(epoch, &doc.doc_handle, i).unwrap();
+            let blocks = h
+                .translation_blocks(epoch, &doc.doc_handle, doc.doc_id.as_str(), i)
+                .unwrap();
+            let (excerpt, _) = page.translation_excerpt([0., 0., 1., 1.], None);
+            let sources = blocks
+                .iter()
+                .map(|b| b.source.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let marks = page
+                .lines
+                .iter()
+                .filter(|l| l.role == Role::MarginArtifact)
+                .count();
+            let leaks = |s: &str| {
+                s.split_whitespace()
+                    .filter(|w| {
+                        w.len() == 3 && w.starts_with('0') && w.bytes().all(|c| c.is_ascii_digit())
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            println!(
+                "numeric epoch={epoch} page={i} marks={marks} body={} excerpt={} mask={} kept42={} kept2025={}",
+                leaks(&page.text),
+                leaks(&excerpt),
+                leaks(&sources),
+                sources.matches(STUDY).count(),
+                sources.matches(TITLE).count()
+            );
+            if i == 3 {
+                assert_eq!(marks, 0);
+                for j in 1..=8 {
+                    assert!(page.text.contains(&format!("{j:03}. Numbered item.")));
+                }
+                assert_eq!(page.text.matches("42 + 5 = 47").count(), 8);
+                assert_eq!(leaks(&page.text), "001,002,003,004,005,006,007,008");
+                continue;
+            }
+            let copies = if i == 1 { 2 } else { 1 };
+            assert_eq!(marks, 25 * copies);
+            for s in [&page.text, &excerpt, &sources] {
+                assert!(leaks(s).is_empty(), "{s}");
+                assert_eq!(s.matches(STUDY).count(), copies);
+                if i == 2 {
+                    assert!(s.contains(TITLE));
+                }
+            }
+            // The physical review glyphs retain geometry but have no logical offsets or mask.
+            for label in page.lines.iter().filter(|l| l.role == Role::MarginArtifact) {
+                for g in &page.glyphs[label.glyphs.start as usize..label.glyphs.end as usize] {
+                    let [l, t, r, b] = g.bbox;
+                    assert!(page.offsets(g.raw).next().is_none());
+                    assert!(
+                        !blocks
+                            .iter()
+                            .flat_map(|block| &block.lines)
+                            .any(|&[x, y, u, v]| l < u && r > x && t < v && b > y)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn dense_limit_is_local() {
     let (h, dir) = host();
     let dense = (0..100)
@@ -313,14 +425,15 @@ BT /F 12 Tf 92 510 Td (Large model) Tj ET BT /F 12 Tf 325 510 Td (81.5) Tj ET
 1 w 80 480 m 532 480 l S
 BT /F 11 Tf 80 420 Td (We repeat each experiment.) Tj ET
 BT /F 11 Tf 325 420 Td (Both models improve accuracy.) Tj ET";
+    let long = opening.replace("1 w 80 300 m 532 300 l S", "1 w 80 370 m 532 370 l S");
     let pages = [0, 90, 180, 270]
         .into_iter()
-        .flat_map(|a| [(a, opening), (a, closing)])
+        .flat_map(|a| [(a, opening), (a, closing), (a, long.as_str()), (a, closing)])
         .collect::<Vec<_>>();
     let sample = Sample::write(&root, "continued.pdf", &pdf(&pages));
     for epoch in 1..=2 {
         let doc = open(&h, epoch, sample.path.clone()).await.unwrap();
-        for i in 0..8 {
+        for i in 0..16 {
             let status = wait(&h, &doc, i + 1, i, true).await;
             assert_eq!(status.cached, epoch == 2);
             let page = h.text_page(epoch, &doc.doc_handle, i).unwrap();
@@ -350,11 +463,12 @@ BT /F 11 Tf 325 420 Td (Both models improve accuracy.) Tj ET";
             ] {
                 assert!(page.text.contains(label));
             }
-            if epoch == 1 {
+            // Both openings have the same closing page. Export it only once.
+            if epoch == 1 && i % 4 != 3 {
                 let (raster, rgba) = super::mixed::render_page(&h, &doc, i).await;
                 let data:Vec<_>=blocks.iter().map(|b|serde_json::json!({"source":b.source,"bbox":b.bbox,"lines":b.lines,"limits":b.limits,"turn":b.turn,"heading":b.heading})).collect();
-                let prefix = if i % 2 == 0 { "opening" } else { "continued" };
-                let file = root.join(format!("{prefix}-{}", i / 2));
+                let prefix = ["opening", "continued", "longOpening"][(i % 4) as usize];
+                let file = root.join(format!("{prefix}-{}", i / 4));
                 fs::write(
                     file.with_extension("json"),
                     serde_json::json!({"page":doc.pages[i as usize],"blocks":data,"raster":raster})
