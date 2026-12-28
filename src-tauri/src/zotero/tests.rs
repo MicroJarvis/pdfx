@@ -45,7 +45,7 @@ impl Mock {
         listener.set_nonblocking(true).unwrap();
         let thread = thread::spawn(move || {
             let mut requests = vec![];
-            for response in responses {
+            'serve: for response in responses {
                 let until = Instant::now() + Duration::from_secs(3);
                 let (mut stream, peer) = loop {
                     if let Ok(pair) = listener.accept() {
@@ -54,28 +54,54 @@ impl Mock {
                     assert!(Instant::now() < until, "missing request after {requests:?}");
                     thread::sleep(Duration::from_millis(1));
                 };
+                // macOS can inherit the listener's nonblocking mode on accept.
+                let timeout = Some(Duration::from_secs(2));
+                if let Err(err) = stream
+                    .set_nonblocking(false)
+                    .and_then(|()| stream.set_read_timeout(timeout))
+                    .and_then(|()| stream.set_write_timeout(timeout))
+                {
+                    eprintln!("mock socket setup failed: {err}");
+                    break;
+                }
                 assert!(peer.ip().is_loopback());
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(2)))
-                    .unwrap();
                 let mut lines = BufReader::new(&stream).lines();
-                let request = lines.next().unwrap().unwrap();
+                let mut next_line = || match lines.next() {
+                    Some(Ok(line)) => Some(line),
+                    Some(Err(err)) => {
+                        eprintln!("mock request read failed: {err}");
+                        None
+                    }
+                    None => {
+                        eprintln!("mock request ended before the header terminator");
+                        None
+                    }
+                };
+                let Some(request) = next_line() else { break };
                 assert!(request.starts_with("GET /api/"));
-                requests.push(request);
-                let headers = lines
-                    .map(|line| line.unwrap())
-                    .take_while(|line| !line.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ");
+                let mut headers = Vec::new();
+                loop {
+                    let Some(line) = next_line() else {
+                        break 'serve;
+                    };
+                    if line.is_empty() {
+                        break;
+                    }
+                    headers.push(line);
+                }
+                let headers = headers.join(" ");
                 assert!(headers.contains("Zotero-API-Version: 3"));
                 assert!(!headers.contains("Authorization"));
                 if response.is_empty() {
                     thread::sleep(Duration::from_millis(150));
-                } else {
-                    stream
-                        .write_all(response.replace("{port}", &port.to_string()).as_bytes())
-                        .unwrap();
+                } else if let Err(err) =
+                    stream.write_all(response.replace("{port}", &port.to_string()).as_bytes())
+                {
+                    eprintln!("mock response failed for {request}: {err}");
+                    break;
                 }
+                // An incomplete exchange must fail finish()'s request count.
+                requests.push(request);
             }
             requests
         });
