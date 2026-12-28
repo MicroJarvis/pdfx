@@ -32,6 +32,7 @@ use tauri::{
     webview::PageLoadEvent,
 };
 
+mod annotations;
 mod grounding;
 mod translate;
 use grounding::{GroundingEvidence, GroundingSnapshot, valid_evidence_id};
@@ -74,6 +75,7 @@ struct EvidenceRecord {
 
 #[derive(Debug, Default)]
 struct EvidenceRegistry {
+    accepted: BTreeMap<String, Vec<Option<String>>>,
     records: BTreeMap<String, EvidenceRecord>,
 }
 
@@ -2024,6 +2026,7 @@ fn run_agent_loop(
                     );
                 }
                 let parsed = citation_stream.finish(&grounding_evidence, &session.doc_id, epoch);
+                annotations::remember(evidence_registry, turn_id, &parsed.citations)?;
                 push_agent_event(
                     &mut sink,
                     request_id,
@@ -2356,6 +2359,7 @@ fn run_agent_loop(
             }
             if synthesis_completed {
                 let parsed = citation_stream.finish(&grounding_evidence, &session.doc_id, epoch);
+                annotations::remember(evidence_registry, turn_id, &parsed.citations)?;
                 push_agent_event(
                     &mut sink,
                     request_id,
@@ -3983,6 +3987,8 @@ fn main() {
         });
     #[cfg(all(debug_assertions, feature = "reader-smoke"))]
     let app = app.invoke_handler(tauri::generate_handler![
+        annotations::annotations,
+        annotations::verification::verify_annotation_citations,
         index_viewport,
         document_epoch,
         magpie_probe,
@@ -4019,6 +4025,8 @@ fn main() {
     ]);
     #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
     let app = app.invoke_handler(tauri::generate_handler![
+        annotations::annotations,
+        annotations::verification::verify_annotation_citations,
         document_epoch,
         magpie_probe,
         magpie_models,

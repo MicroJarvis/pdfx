@@ -10,6 +10,9 @@ import { getDocumentOutline, type AcademicCitationMention, type AcademicEntity, 
 import { CitationHotspot, CitationPopover, citationCanJump } from "./CitationPopover";
 import { EntityPortal, type PortalTarget } from "./EntityPortal";
 import { AgentSidebar } from "./AgentSidebar";
+import { AnnotationLayer, AnnotationPanel } from "./annotations/Annotations";
+import { annotationPosition } from "./annotations/model";
+import { useAnnotations } from "./annotations/useAnnotations";
 import { AcademicPanel, type AcademicPanelMode } from "./AcademicPanel";
 import { PageTranslation, TranslationStatus, usePageTranslation, views, type TranslationMode } from "./PageTranslation";
 import { viewportPages } from "./pageQueue";
@@ -212,11 +215,13 @@ function TextSelectionOverlay({
   </div>;
 }
 
-function PillPreview({ pill, remove, translate }: { pill: EvidencePill; remove: () => void; translate: () => void }) {
+function PillPreview({ pill, remove, translate, annotate }: { pill: EvidencePill; remove: () => void; translate: () => void; annotate: (() => void) | undefined }) {
   const url = useMemo(() => pill.bytes ? URL.createObjectURL(new Blob([pill.bytes.buffer as ArrayBuffer], { type: "image/png" })) : undefined, [pill.bytes]);
   useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
   return <article className="context-pill">
-    <div className="pill-heading"><span>第 {pill.pageIndex + 1} 页</span><button className="translate-pill" onClick={translate}>翻译</button><button aria-label="移除材料" onClick={remove}>×</button></div>
+    <div className="pill-heading"><span>第 {pill.pageIndex + 1} 页</span>
+      <button className="annotate-selection" disabled={!annotate} onClick={annotate}>{pill.image ? "区域批注" : "高亮"}</button>
+      <button className="translate-pill" onClick={translate}>翻译</button><button aria-label="移除材料" onClick={remove}>×</button></div>
     {url ? <img src={url} alt={`第 ${pill.pageIndex + 1} 页裁区 ${pill.image?.width}×${pill.image?.height}`} /> : <p>{pill.text}</p>}
     {pill.image && <small>{pill.image.width} × {pill.image.height} px · {pill.image.byteLength} bytes</small>}
   </article>;
@@ -282,7 +287,9 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     setTranslation(undefined);
   }, []);
   const [agentOpen, setAgentOpen] = useState(initial?.agentOpen ?? true);
-  const [sidebarMode, setSidebarMode] = useState<"agent" | "outline" | "entities">(initial?.sidebarMode ?? "agent");
+  const [sidebarMode, setSidebarMode] = useState<NonNullable<ReadingState["sidebarMode"]>>(initial?.sidebarMode ?? "agent");
+  const showAnnotations = () => { setAgentOpen(true); setSidebarMode("annotations"); };
+  const annotations = useAnnotations(doc, initial?.annotations, showAnnotations);
   const draft = useRef(initial?.draft ?? { question: "", autoTools: true });
   const [restored, setRestored] = useState(false);
   const [activeCitation, setActiveCitation] = useState<GroundedCitation>();
@@ -341,7 +348,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     const el = ref.current!;
     remember({ ...box, top: el.scrollTop, left: el.scrollLeft });
     const point = saved.current?.point ?? readingPoint(pages, box);
-    return { point, manual, mode, translationMode, sidebarMode, agentOpen, draft: draft.current };
+    return { point, manual, mode, translationMode, sidebarMode, agentOpen, draft: draft.current, annotations: annotations.tab };
   });
   const changeZoom = (value: React.SetStateAction<number | null>) => {
     // Include even a scroll that hasn't delivered its scroll event yet.
@@ -717,6 +724,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
         <section key={page.pageIndex} aria-label={`第 ${page.pageIndex + 1} 页`} style={{ top: top - logicalTop + box.top, left, width, height }}>
           {tiles.map(tile => <PageTile key={tile.tileOrigin.join("-")} {...{ tile, doc, view, schedule, retry, fail }} />)}
           {translated && <PageTranslation queue={queue} pageIndex={page.pageIndex} width={width} height={height} />}
+          <AnnotationLayer state={annotations} page={page.pageIndex} />
           <SelectionOverlay doc={doc} pageIndex={page.pageIndex} pills={pills} onSelection={addSelection}
             interactive={!right && mode === "region"} />
           {!right && mode === "browse" && academic?.mentions.filter(mention => mention.pageIndex === page.pageIndex).map(mention => {
@@ -757,7 +765,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
       <button disabled={current === doc.pageCount - 1} onClick={() => jump(current + 1)} aria-label="下一页">↓</button>
       <i />
       <button aria-label="缩小" onClick={() => changeZoom(clamp(zoom / 1.2))}>−</button>
-      <button title="原始大小" onClick={() => changeZoom(1)}>{Math.round(zoom * 100)}%</button>
+      <button className="zoom-percent" title="原始大小" onClick={() => changeZoom(1)}>{Math.round(zoom * 100)}%</button>
       <button aria-label="放大" onClick={() => changeZoom(clamp(zoom * 1.2))}>+</button>
       <button aria-pressed={manual === null} onClick={() => changeZoom(null)}>适应页宽</button>
       <button aria-pressed={isReaderModePressed(mode, "browse")} onClick={browse}>浏览</button>
@@ -768,6 +776,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
         <button aria-pressed={sidebarMode === "agent"} onClick={() => { setAgentOpen(true); setSidebarMode("agent"); }}>AI 问答</button>
         <button aria-pressed={sidebarMode === "outline"} onClick={() => { setAgentOpen(true); setSidebarMode("outline"); }}>目录</button>
         <button aria-pressed={sidebarMode === "entities"} onClick={() => { setAgentOpen(true); setSidebarMode("entities"); }}>图表与公式</button>
+        <button aria-pressed={sidebarMode === "annotations"} onClick={showAnnotations}>批注</button>
       </div>
       <div className="translation-modes" role="group" aria-label="翻译视图">
         {(Object.keys(views) as TranslationMode[]).map(value => <button key={value}
@@ -779,8 +788,11 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
         <div className="agent-dock" style={{ width: agentWidth, flexBasis: agentWidth }}>
           {restored && !opening && sidebarMode === "agent" && <AgentSidebar draft={draft} doc={doc} documentTitle={documentTitle} currentPage={current} pills={pills}
             removePill={removePill} onError={fail}
+            onAnnotate={annotations.canAdd ? message => annotations.answer(message, current) : undefined}
             onClose={() => setAgentOpen(false)} onCitation={onCitation}
             onBacklinks={updateBacklinks} focusMessageId={focusMessageId} />}
+          {restored && !opening && sidebarMode === "annotations" && <AnnotationPanel state={annotations} current={current}
+            jump={anchor => ref.current?.scrollTo({ ...annotationPosition(pages, box, anchor), behavior: "instant" })} />}
           {restored && !opening && (sidebarMode === "outline" || sidebarMode === "entities") && <AcademicPanel doc={doc} mode={sidebarMode as AcademicPanelMode} jump={jumpAcademic} onModeChange={setSidebarMode} onPin={pinEntity} />}
         </div>
         <div className="pane-resizer" role="separator" aria-label="调整 PDF 与 Agent 分栏宽度"
@@ -807,6 +819,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
           {pills.length > 0 && <aside className="context-tray" aria-label="Context Pills">
             <header><strong>Context Pills</strong><button onClick={() => { setPills([]); dismissTranslation(); }}>清空</button></header>
             {pills.map(pill => <PillPreview key={pill.id} pill={pill} remove={() => removePill(pill.id)}
+              annotate={annotations.canAdd ? () => { annotations.selection(pill); removePill(pill.id); } : undefined}
               translate={() => { selectionRevision.current++; setTranslation({ pills: [pill], preview: true }); }} />)}
           </aside>}
           {citationPreview && <CitationPopover mention={citationPreview.mention} {...(citationPreview.reference ? { reference: citationPreview.reference } : {})} reverseMentions={academic?.mentions.filter(item => citationPreview.reference?.mentions.includes(item.id)) ?? []}

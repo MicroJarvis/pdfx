@@ -1,3 +1,4 @@
+import { redactEvidence, stripMarkers } from "./evidenceText";
 import { cloneElement, createElement, isValidElement, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AnchorHTMLAttributes, ReactNode } from "react";
 import type { Nodes, Root } from "mdast";
@@ -48,6 +49,7 @@ interface AgentSidebarProps {
   onError: (error: unknown) => void;
   onClose: () => void;
   onCitation: (citation: GroundedCitation, messageId: string) => void;
+  onAnnotate?: ((message: AgentStoredMessage) => void) | undefined;
   onBacklinks: (backlinks: Record<number, string[]>) => void;
   focusMessageId: string | undefined;
 }
@@ -236,13 +238,6 @@ export function normalizeLatexDelimiters(source: string): string {
   return output;
 }
 
-const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
-const evidenceId = `(?:context_[0-9a-f]+_(?:current|first|home)|text_${uuid}_[0-9]+|crop_${uuid}|ctx_[a-z0-9_-]+|p[0-9]+_b[0-9]+)`;
-const rawEvidence = new RegExp(
-  String.raw`【[ \t]*${evidenceId}[ \t]*】|\[[ \t]*${evidenceId}[ \t]*\]|\b${evidenceId}\b`,
-  "gi",
-);
-
 // Only touch Markdown prose. Code and math are separate nodes, and citation
 // placeholders already refer to the original, unmodified message.
 function remarkHideEvidenceIds() {
@@ -250,7 +245,7 @@ function remarkHideEvidenceIds() {
     if (node.type === "text") {
       const lines = node.value.split("\n");
       node.value = lines.flatMap((line, row) => {
-        let clean = line.replace(rawEvidence, "");
+        let clean = redactEvidence(stripMarkers(line));
         if (clean === line) return [line];
         if (row > 0 || index === 0) clean = clean.trimStart();
         if (row < lines.length - 1 || index === siblings.length - 1) clean = clean.trimEnd();
@@ -335,14 +330,21 @@ export function MessageText({ message, onCitation }: { message: AgentStoredMessa
     del: withCitations("del"),
     td: withCitations("td"),
     th: withCitations("th"),
+  } as unknown as Components;
+  return <SafeMarkdown source={source} prose={components} />;
+}
+
+export function SafeMarkdown({ source, prose }: { source: string; prose?: Components }) {
+  const components: Components = {
+    ...prose,
     img: () => null,
     a: ({ href, children, node: _node, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & { node?: unknown }) => {
       const safe = safeMarkdownUrl(href ?? "", "href");
       return safe ? <a {...props} href={safe} rel="noreferrer" target="_blank">{children}</a> : <>{children}</>;
     },
-  } as unknown as Components;
+  };
   return <div className="agent-markdown">
-    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath, remarkHideEvidenceIds]} rehypePlugins={[
+    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath, ...(prose ? [remarkHideEvidenceIds] : [])]} rehypePlugins={[
       rehypeSanitize,
       [rehypeKatex, { strict: false, throwOnError: false, trust: false }],
     ]} skipHtml
@@ -370,6 +372,7 @@ export function AgentSidebar({
   onError,
   onClose,
   onCitation,
+  onAnnotate,
   onBacklinks,
   focusMessageId,
 }: AgentSidebarProps) {
@@ -841,7 +844,10 @@ export function AgentSidebar({
       </div>
       <div className="agent-messages" aria-live="polite">
         {messages.map(message => <article id={`agent-message-${message.id}`} key={message.id} className={`agent-message ${message.role}`}>
-          <div className="agent-message-label">{message.role === "user" ? "你" : message.role === "tool" ? message.toolName ?? "本地工具" : "PDFX"}</div>
+          <div className="agent-message-label">{message.role === "user" ? "你" : message.role === "tool" ? message.toolName ?? "本地工具" : "PDFX"}
+            {message.role === "assistant" && message.text.trim() && <button type="button" className="annotate-answer"
+              disabled={busy || !onAnnotate} onClick={() => onAnnotate?.(message)}>添加到批注</button>}
+          </div>
           {message.role === "tool"
             ? <ActivityLog items={[{
               id: message.id,
