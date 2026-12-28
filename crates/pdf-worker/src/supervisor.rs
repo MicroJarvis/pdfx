@@ -51,6 +51,8 @@ struct Snapshot {
 pub enum Action {
     Health,
     Open(PathBuf),
+    /// Already authorized immutable bytes. Never reopen an attachment by path.
+    OpenBytes(String, Vec<u8>),
     Render {
         doc_handle: String,
         args: Render,
@@ -82,6 +84,7 @@ pub struct Outcome {
 }
 
 struct Pending {
+    viewport_tile: bool,
     key: Envelope,
     stop: Option<oneshot::Sender<()>>,
     stream: Stream,
@@ -132,7 +135,7 @@ impl Session {
         if self.pending.len() >= 32 {
             return Err(ErrorCode::Backpressure);
         }
-        if matches!(action, Action::Open(_)) {
+        if matches!(action, Action::Open(_) | Action::OpenBytes(..)) {
             if self.epoch.checked_add(1) != Some(key.epoch) {
                 return Err(ErrorCode::StaleHandle);
             }
@@ -154,7 +157,9 @@ impl Session {
             }
             args.bitmap(&snap.data.pages)?;
             if args.view_rev > self.view_rev {
-                for pending in self.pending.values_mut() {
+                // A view change obsoletes tiles only. In particular, the first
+                // frame must not cancel a restored, document-space Portal crop.
+                for pending in self.pending.values_mut().filter(|p| p.viewport_tile) {
                     pending.cancel();
                 }
                 self.view_rev = args.view_rev;
@@ -180,6 +185,7 @@ impl Session {
         self.pending.insert(
             (key.epoch, key.request_id.clone()),
             Pending {
+                viewport_tile: matches!(action, Action::Render { .. }),
                 key: key.clone(),
                 stop: Some(stop),
                 stream: Stream::default(),
@@ -391,10 +397,20 @@ impl Supervisor {
                     None,
                 )
             }
-            Action::Open(path) => {
-                let (name, bytes, doc_sha256) = tokio::task::spawn_blocking(move || snapshot(path))
-                    .await
-                    .map_err(|_| ErrorCode::IoFailed)??;
+            Action::Open(_) | Action::OpenBytes(..) => {
+                let (name, bytes, doc_sha256) = tokio::task::spawn_blocking(move || match action {
+                    Action::Open(path) => snapshot(path),
+                    Action::OpenBytes(name, bytes) => {
+                        if bytes.len() > FILE_LIMIT || !bytes.starts_with(b"%PDF-") {
+                            return Err(ErrorCode::BadInput);
+                        }
+                        let hash = sha256(&bytes);
+                        Ok((name, bytes, hash))
+                    }
+                    _ => unreachable!(),
+                })
+                .await
+                .map_err(|_| ErrorCode::IoFailed)??;
                 let (access, pages) = active.open(key, &bytes).await?;
                 access.check()?;
                 let data = Document {

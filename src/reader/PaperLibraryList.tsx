@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 import { filterPapers, paperProgress, searchPapers, setPaperAuthor, setPaperTags, type PaperRecord } from "../ipc/library";
 
+import { ZoteroControls, ZoteroRows, type Source } from "./ZoteroLibrary";
+
 interface PaperLibraryListProps {
+  zotero: Source;
+  onAttachment: (id: PaperRecord["docId"], key?: string) => void;
   records: PaperRecord[];
   busy: boolean;
   desktop: boolean;
@@ -14,7 +18,7 @@ interface PaperLibraryListProps {
   onRemoveDirectory?: (id: number) => void;
 }
 
-const sourceLabels: Record<string, string> = { title: "标题", filename: "文件名", author: "作者", tag: "标签", body: "正文" };
+const sourceLabels: Record<string, string> = { title: "标题", filename: "文件名", author: "作者", tag: "标签", identifier: "标识符", body: "正文" };
 
 function Metadata({ record, disabled, refresh }: {
   record: PaperRecord; disabled: boolean; refresh: () => Promise<void>;
@@ -59,7 +63,7 @@ function Metadata({ record, disabled, refresh }: {
   </form>;
 }
 
-export function PaperLibraryList({ records, busy, desktop, onOpen, onRename, onRemove, onMetadataSaved, directories = [], onAddDirectory, onRemoveDirectory }: PaperLibraryListProps) {
+export function PaperLibraryList({ zotero, onAttachment, records, busy, desktop, onOpen, onRename, onRemove, onMetadataSaved, directories = [], onAddDirectory, onRemoveDirectory }: PaperLibraryListProps) {
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<string>();
   const [draft, setDraft] = useState("");
@@ -86,8 +90,9 @@ export function PaperLibraryList({ records, busy, desktop, onOpen, onRename, onR
       <span>共 {records.length} 篇文献</span>
       <small>{desktop ? "仅移除文献库记录，原 PDF 始终只读。" : "请在桌面应用中打开 PDF。"}</small>
       {desktop && onAddDirectory && <button disabled={busy} onClick={onAddDirectory}>添加文件夹</button>}
-      <input type="search" aria-label="搜索标题、文件名、作者、标签或正文" value={query}
-        onChange={event => { setQuery(event.target.value); setEditing(undefined); }} placeholder="搜索标题、文件名、作者、标签或正文" />
+      {desktop && <ZoteroControls source={zotero} busy={busy} />}
+      <input type="search" aria-label="搜索标题、文件名、作者、标签、DOI、arXiv 或正文" value={query}
+        onChange={event => { setQuery(event.target.value); setEditing(undefined); }} placeholder="搜索标题、文件名、作者、标签、DOI、arXiv 或正文" />
     </div>
     {directories.length > 0 && <div className="library-directories" aria-label="已管理文件夹">{directories.map(directory =>
       <span key={directory.id}>{directory.name}<button disabled={busy} aria-label={`移除文件夹 ${directory.name}`} onClick={() => onRemoveDirectory?.(directory.id)}>停止监视</button></span>)}
@@ -95,7 +100,9 @@ export function PaperLibraryList({ records, busy, desktop, onOpen, onRename, onR
     <div className="library-items">
       <table>
         <thead><tr><th>标题</th><th>文件名</th><th>阅读进度</th><th>操作</th></tr></thead>
-        <tbody>{visible.map(record => <tr key={record.docId}>
+        <tbody>
+          <ZoteroRows source={zotero} records={records} visible={visible} query={query} busy={busy} open={onAttachment} />
+          {!zotero.filter && visible.map(record => <tr key={record.docId}>
           <td>{editing === record.docId
             ? <form onSubmit={event => {
               event.preventDefault();
@@ -126,7 +133,7 @@ export function PaperLibraryList({ records, busy, desktop, onOpen, onRename, onR
           </td>
         </tr>)}</tbody>
       </table>
-      {!visible.length && <p className="paper-library-empty">{records.length ? "没有匹配的文献" : "打开本地 PDF 后，文献和阅读进度会显示在这里。"}</p>}
+      {!visible.length && !zotero.catalog && <p className="paper-library-empty">{records.length ? "没有匹配的文献" : "打开本地 PDF 后，文献和阅读进度会显示在这里。"}</p>}
     </div>
   </main>;
 }

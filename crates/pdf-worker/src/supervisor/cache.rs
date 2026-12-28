@@ -15,9 +15,7 @@ use std::{
     time::Duration,
 };
 
-// Older paper-4 rows may omit sparse booktabs tables from protected bounds.
-// A distinct key rebuilds both text and academic results on first reopen.
-const VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-4/mask-4";
+use pdfx_paper::TEXT_CACHE_VERSION as VERSION;
 type CachedPage = (PageText, Vec<[f64; 4]>);
 const GEOMETRY: &str = "visual-normalized-v1";
 

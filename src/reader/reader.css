@@ -405,3 +405,9 @@ aside {
 .academic-caption { margin:2px 5px 8px; color:#60756d; font-size:11px; }
 .academic-panel button:disabled { cursor:not-allowed; opacity:.62; }
 .academic-highlight { position:absolute; z-index:5; border:2px solid #0a8f6d; background:#6fe0b13d; box-shadow:0 0 0 2px #fff8; pointer-events:none; }
+
+.library-tools select { max-width: 220px; padding: 5px; border: 1px solid #cbd9d2; border-radius: 6px; color: inherit; background: white; }
+.library-tools [role="alert"] { width: 100%; color: #913921; }
+.zotero-item small { display: block; line-height: 1.55; }
+.zotero-item button { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.zotero-item td[colspan] { white-space: normal; }

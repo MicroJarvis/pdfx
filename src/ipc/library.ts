@@ -11,6 +11,7 @@ export interface PaperRecord {
   firstOpened: number;
   lastOpened: number;
   pathExists: boolean;
+  identifiers?: string[];
   author?: string;
   tags?: string[];
   matchSummary?: string | null;
@@ -75,6 +76,7 @@ export function filterPapers(records: PaperRecord[], query: string): PaperRecord
     record.title.toLocaleLowerCase().includes(needle) ||
     record.fileName.toLocaleLowerCase().includes(needle) ||
     (record.author ?? "").toLocaleLowerCase().includes(needle) ||
+    record.identifiers?.some(id => id.toLowerCase().includes(needle)) ||
     (record.tags ?? []).some(tag => tag.toLocaleLowerCase().includes(needle)) ||
     (record.matchSummary ?? "").toLocaleLowerCase().includes(needle));
 }

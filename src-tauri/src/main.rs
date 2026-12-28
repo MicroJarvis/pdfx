@@ -37,6 +37,7 @@ mod annotations;
 mod grounding;
 mod library_watch;
 mod translate;
+mod zotero;
 use grounding::{GroundingEvidence, GroundingSnapshot, valid_evidence_id};
 
 #[cfg(all(reader_trace, debug_assertions))]
@@ -2493,6 +2494,7 @@ mod agent_tests {
             path_exists: true,
             author: String::new(),
             tags: Vec::new(),
+            identifiers: vec![],
             match_summary: None,
             match_source: None,
         };
@@ -3449,12 +3451,19 @@ async fn paper_library_pick_directory(
     library: State<'_, PaperLibrary>,
 ) -> Result<Vec<PaperRecord>, ErrorCode> {
     authorize(&window)?;
-    let path = rfd::AsyncFileDialog::new()
-        .pick_folder()
-        .await
-        .ok_or(ErrorCode::Cancelled)?
-        .path()
-        .to_owned();
+    #[cfg(all(debug_assertions, feature = "reader-smoke"))]
+    let grant = zotero_fixture().map(|p| p.join("local"));
+    #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
+    let grant = None;
+    let path = match grant {
+        Some(path) => path,
+        None => rfd::AsyncFileDialog::new()
+            .pick_folder()
+            .await
+            .ok_or(ErrorCode::Cancelled)?
+            .path()
+            .to_owned(),
+    };
     library_watch::background(&library, move |store| {
         store.add_directory(&path)?;
         store.scan_watched()?;
@@ -3587,6 +3596,24 @@ fn access_fixture() -> Option<String> {
 }
 
 #[cfg(all(debug_assertions, feature = "reader-smoke"))]
+fn zotero_fixture() -> Option<std::path::PathBuf> {
+    if std::env::var("PDFX_SMOKE_FIXTURE").as_deref() != Ok("zotero") {
+        return None;
+    }
+    let path = std::path::PathBuf::from(std::env::var_os("PDFX_SMOKE_ROOT").expect("fixture root"));
+    assert!(
+        path.parent() == Some(std::env::temp_dir().canonicalize().unwrap().as_path())
+            && path.canonicalize().is_ok_and(|canonical| canonical == path)
+            && path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("pdfx-z7-")
+    );
+    Some(path)
+}
+
+#[cfg(all(debug_assertions, feature = "reader-smoke"))]
 fn smoke_path() -> std::path::PathBuf {
     use std::sync::atomic::{AtomicBool, Ordering};
     static FIRST: AtomicBool = AtomicBool::new(true);
@@ -3617,6 +3644,7 @@ async fn open_document(
     library: State<'_, PaperLibrary>,
     key: Envelope,
     doc_id: Option<String>,
+    attachment: Option<String>,
 ) -> Result<Response, ErrorCode> {
     authorize(&window)?;
     Cursor::new(&key)?;
@@ -3624,45 +3652,70 @@ async fn open_document(
         return Err(ErrorCode::StaleHandle);
     }
     #[cfg(all(debug_assertions, feature = "reader-smoke"))]
-    let grant = Some(smoke_path());
+    let grant = zotero_fixture().is_none().then(smoke_path);
     #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
     let grant = None;
     let expected_doc_id = doc_id.map(DocId::try_from).transpose()?;
-    let mut from_catalog = false;
-    let path = match grant {
-        Some(path) => path,
-        None => {
-            let authorized = if let Some(expected) = expected_doc_id.as_ref() {
-                library
-                    .authorized_path(expected.as_str())
-                    .map_err(|_| ErrorCode::Denied)?
-            } else {
-                None
-            };
-            if let Some(authorized) = authorized {
-                from_catalog = true;
-                authorized
-            } else {
-                rfd::AsyncFileDialog::new()
-                    .add_filter("PDF", &["pdf"])
-                    .pick_file()
-                    .await
-                    .ok_or(ErrorCode::Cancelled)?
-                    .path()
-                    .to_owned()
-            }
-        }
+    let authorized = if let Some(expected) = expected_doc_id
+        .as_ref()
+        .filter(|_| attachment.is_none() && grant.is_none())
+    {
+        library
+            .authorized_path(expected.as_str())
+            .map_err(|_| ErrorCode::Denied)?
+    } else {
+        None
     };
-    let source = path.clone();
-    let (metadata_title, metadata_author) = tauri::async_runtime::spawn_blocking(move || {
-        let bytes = metadata_bytes(&source)?;
-        Ok::<_, ErrorCode>((
-            extract_metadata_title(&bytes),
-            extract_metadata_author(&bytes),
-        ))
-    })
-    .await
-    .map_err(|_| ErrorCode::IoFailed)??;
+    let from_catalog = authorized.is_some();
+    let snapshot = if let Some(id) = expected_doc_id
+        .as_ref()
+        .filter(|_| !from_catalog && grant.is_none())
+    {
+        window
+            .state::<zotero::Source>()
+            .snapshot(id.as_str().to_owned(), attachment.clone())
+            .await?
+    } else {
+        None
+    };
+    let from_zotero = snapshot.is_some();
+    if attachment.is_some() && !from_zotero {
+        return Err(ErrorCode::Denied);
+    }
+    let (path, metadata_title, metadata_author, action) = if let Some((name, bytes)) = snapshot {
+        tauri::async_runtime::spawn_blocking(move || {
+            (
+                std::path::PathBuf::from(&name),
+                extract_metadata_title(&bytes),
+                extract_metadata_author(&bytes),
+                Action::OpenBytes(name, bytes),
+            )
+        })
+        .await
+        .map_err(|_| ErrorCode::IoFailed)?
+    } else {
+        let path = match grant.or(authorized) {
+            Some(path) => path,
+            None => rfd::AsyncFileDialog::new()
+                .add_filter("PDF", &["pdf"])
+                .pick_file()
+                .await
+                .ok_or(ErrorCode::Cancelled)?
+                .path()
+                .to_owned(),
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            let bytes = metadata_bytes(&path)?;
+            Ok::<_, ErrorCode>((
+                path.clone(),
+                extract_metadata_title(&bytes),
+                extract_metadata_author(&bytes),
+                Action::Open(path),
+            ))
+        })
+        .await
+        .map_err(|_| ErrorCode::IoFailed)??
+    };
     // A scan or root removal may have run during the blocking metadata read.
     let still_authorized = || {
         !from_catalog
@@ -3677,9 +3730,7 @@ async fn open_document(
     }
     let fallback_title = filename_title(&path);
     let epoch = key.epoch;
-    let outcome = host
-        .execute(key, Action::Open(path.clone()), Duration::from_secs(30))
-        .await?;
+    let outcome = host.execute(key, action, Duration::from_secs(30)).await?;
     let mut initial_page = 0;
     if let Ok(Output::Opened(document)) = &outcome.result {
         if expected_doc_id
@@ -3694,14 +3745,22 @@ async fn open_document(
             return Err(ErrorCode::Denied);
         }
         let immediate_title = metadata_title.as_deref().unwrap_or(&fallback_title);
-        let record = library
-            .upsert_open(
+        let record = if from_zotero {
+            library.record_attachment(
+                document.doc_id.as_str(),
+                &document.name,
+                document.page_count as u32,
+                immediate_title,
+            )
+        } else {
+            library.upsert_open(
                 document.doc_id.as_str(),
                 &path,
                 document.page_count as u32,
                 immediate_title,
             )
-            .map_err(|_| ErrorCode::IoFailed)?;
+        }
+        .map_err(|_| ErrorCode::IoFailed)?;
         initial_page = record
             .page_index
             .min(document.page_count.saturating_sub(1) as u32);
@@ -4056,6 +4115,13 @@ fn smoke_hide(window: WebviewWindow) {
 
 #[cfg(all(debug_assertions, feature = "reader-smoke"))]
 #[tauri::command]
+async fn smoke_delay(ms: u64) {
+    // Keep the test driver moving when WK throttles timers in an occluded window.
+    tokio::time::sleep(Duration::from_millis(ms.min(1000))).await;
+}
+
+#[cfg(all(debug_assertions, feature = "reader-smoke"))]
+#[tauri::command]
 fn smoke_exit(app: tauri::AppHandle, passed: Option<bool>, report: String) {
     #[cfg(all(reader_trace, debug_assertions))]
     trace::landing(&report);
@@ -4087,6 +4153,8 @@ fn main() {
             #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
             let cache = app.path().app_cache_dir()?.join("text");
             #[cfg(all(debug_assertions, feature = "reader-smoke"))]
+            let cache = zotero_fixture().map_or(cache, |root| root.join("cache"));
+            #[cfg(all(debug_assertions, feature = "reader-smoke"))]
             let catalog = cache.join("papers.sqlite");
             #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
             let catalog = app.path().app_cache_dir()?.join("papers.sqlite");
@@ -4102,6 +4170,7 @@ fn main() {
             library_watch::start(app.handle().clone());
             Ok(())
         })
+        .manage(zotero::Source::default())
         .manage(GatewayRuntime::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
@@ -4131,6 +4200,16 @@ fn main() {
                     Ok("long-hide") => webview.eval("window.pdfxLongMode = 'hide'").unwrap(),
                     Ok("long-reopen") => webview.eval("window.pdfxLongMode = 'reopen'").unwrap(),
                     _ => {}
+                }
+                if zotero_fixture().is_some() {
+                    let mode = std::env::var("PDFX_SMOKE_MODE").unwrap();
+                    webview
+                        .eval(format!("window.smokeMode={};", json!(mode)))
+                        .unwrap();
+                    webview
+                        .eval(include_str!("../../tests/zotero-smoke.js"))
+                        .unwrap();
+                    return;
                 }
                 let smoke = include_str!("../../tests/reader-smoke.js");
                 #[cfg(all(reader_trace, debug_assertions))]
@@ -4162,6 +4241,9 @@ fn main() {
         translate::translate_stream,
         translate::cancel_translation,
         magpie_cancel_stream,
+        zotero::zotero_refresh,
+        zotero::zotero_storage,
+        zotero::zotero_files,
         paper_library_list,
         paper_library_set_title,
         paper_library_update_progress,
@@ -4186,6 +4268,7 @@ fn main() {
         resolve_anchor,
         list_backlinks,
         smoke_hide,
+        smoke_delay,
         smoke_exit
     ]);
     #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
@@ -4208,6 +4291,9 @@ fn main() {
         translate::translate_stream,
         translate::cancel_translation,
         magpie_cancel_stream,
+        zotero::zotero_refresh,
+        zotero::zotero_storage,
+        zotero::zotero_files,
         paper_library_list,
         paper_library_set_title,
         paper_library_update_progress,
@@ -4237,6 +4323,10 @@ fn main() {
     #[cfg(all(debug_assertions, feature = "reader-smoke"))]
     let context = {
         let mut context = context;
+        if zotero_fixture().is_some() {
+            context.config_mut().app.windows[0].profile_identifier =
+                Some(serde_json::from_str(&std::env::var("PDFX_SMOKE_PROFILE").unwrap()).unwrap());
+        }
         // Keep the entire 1120 × 760 fixture viewport available on macOS.
         context.config_mut().app.windows[0].decorations = false;
         // A shown but occluded WK window can remain hidden to the page.

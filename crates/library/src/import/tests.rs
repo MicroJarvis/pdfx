@@ -285,7 +285,7 @@ fn persisted_multi_page_cache_search_uses_late_snippet_and_utf8_cap() {
     .iter()
     .enumerate()
     {
-        db.execute("INSERT INTO text_page VALUES('book/pdfium-8179/visual-normalized-v1/paper-4/3','visual-normalized-v1',?1,?2)",params![i,page]).unwrap();
+        db.execute("INSERT INTO text_page VALUES('book/pdfium-8179/visual-normalized-v1/paper-4/mask-4/3','visual-normalized-v1',?1,?2)",params![i,page]).unwrap();
     }
     library.backfill_text(&cache, "book", 3).unwrap();
     let reopened = f.library();
@@ -315,4 +315,40 @@ fn real_pdf_full_digest_matches_pdfium_fixture_without_changing_original_or_copy
         assert_eq!(file.metadata().unwrap().modified().unwrap(), modified);
         assert_eq!(sha256(&fs::read(file).unwrap()), digest);
     }
+}
+
+#[test]
+fn attachment_keeps_local_grant_user_fields_and_indexed_identifier_hints() {
+    let f = Fixture::new();
+    let store = f.library();
+    let path = f.0.join("origin.pdf");
+    fs::write(&path, b"%PDF-1.7\n%%EOF").unwrap();
+    let id = store.import_pdf(&path).unwrap().doc_id;
+    store.set_title(&id, "My paper").unwrap();
+    store.set_author(&id, "Custom").unwrap();
+    store.set_tags(&id, &["edited".into()]).unwrap();
+    store
+        .set_index_text(&id, "DOI: 10.1234/Test arXiv: 2103.12345v2 Title")
+        .unwrap();
+    let row = store
+        .record_attachment(&id, "copy.pdf", 3, "New title")
+        .unwrap();
+    assert_eq!(row.title, "My paper");
+    assert_eq!(row.author, "Custom");
+    assert_eq!(row.tags, ["edited"]);
+    assert!(row.identifiers.iter().any(|id| id == "arXiv:2103.12345v2"));
+    assert_eq!(
+        store.search("10.1234/test").unwrap()[0]
+            .match_source
+            .as_deref(),
+        Some("identifier")
+    );
+    assert_eq!(
+        store.authorized_path(&id).unwrap(),
+        Some(path.canonicalize().unwrap())
+    );
+    store
+        .record_attachment("other", "copy.pdf", 3, "New title")
+        .unwrap();
+    assert!(f.library().authorized_path("other").unwrap().is_none());
 }

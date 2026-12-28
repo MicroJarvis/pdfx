@@ -43,6 +43,7 @@ pub struct PaperRecord {
     pub path_exists: bool,
     pub author: String,
     pub tags: Vec<String>,
+    pub identifiers: Vec<String>,
     pub match_summary: Option<String>,
     pub match_source: Option<String>,
 }
@@ -143,6 +144,23 @@ impl PaperLibrary {
         connection.busy_timeout(Duration::from_millis(2500))?;
         migrate(&connection)?;
         Ok(connection)
+    }
+
+    /// A Zotero grant expires with the process. Keep the basename for display
+    /// only, and never supersede a local path (including a watched one).
+    pub fn record_attachment(
+        &self,
+        doc_id: &str,
+        name: &str,
+        page_count: u32,
+        title: &str,
+    ) -> Result<PaperRecord, StoreError> {
+        self.connection()?.execute(
+            "INSERT INTO papers(doc_id,path,title,page_index,page_count,first_opened,last_opened,offline)
+             VALUES(?1,?2,?3,0,?4,?5,?5,1)
+             ON CONFLICT(doc_id) DO UPDATE SET page_count=excluded.page_count,last_opened=excluded.last_opened",
+            params![doc_id,name,clean_title(title).unwrap_or_else(||filename_title(Path::new(name))),page_count,now_millis()])?;
+        self.get(doc_id)?.ok_or(StoreError::Corrupt)
     }
 
     pub fn upsert_open(
@@ -386,7 +404,53 @@ impl PaperLibrary {
 // for quotes, commas and backslashes decoded by SQLite's JSON parser.
 const RECORDS: &str = "SELECT doc_id,path,title,user_title,page_index,page_count,first_opened,last_opened,author,
     (SELECT group_concat(value,char(31)) FROM json_each(CASE WHEN json_valid(tags) THEN tags ELSE '[]' END) WHERE type='text'),
-    offline FROM papers";
+    offline,body_excerpt FROM papers";
+
+// Return identifier hints from the existing bounded first-page excerpt,
+// never the full excerpt as library metadata.
+fn identifiers(excerpt: &str) -> Vec<String> {
+    let mut words = excerpt.split_whitespace().peekable();
+    let mut result = vec![];
+    while let Some(word) = words.next() {
+        let word = word
+            .trim_matches(['[', ']', ',', ';'])
+            .trim_end_matches('.');
+        let lower = word.to_ascii_lowercase();
+        let hint = if matches!(lower.as_str(), "arxiv:" | "doi:") {
+            let Some(next) = words.peek() else {
+                continue;
+            };
+            if !next.starts_with(|c: char| c.is_ascii_digit()) {
+                continue;
+            }
+            format!("{word}{}", next.trim_end_matches([',', ';', '.']))
+        } else if (lower.starts_with("10.") && lower.contains('/'))
+            || [
+                "doi:10.",
+                "arxiv:",
+                "https://doi.org/",
+                "http://doi.org/",
+                "https://dx.doi.org/",
+                "http://dx.doi.org/",
+                "https://arxiv.org/",
+                "http://arxiv.org/",
+            ]
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
+        {
+            word.to_owned()
+        } else {
+            continue;
+        };
+        if hint.len() < 256 && !hint.contains("file:") && !hint.contains('\\') {
+            result.push(hint);
+        }
+        if result.len() == 16 {
+            break;
+        }
+    }
+    result
+}
 
 fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PaperRecord> {
     let path: String = row.get(1)?;
@@ -411,6 +475,7 @@ fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PaperRecord> {
         path,
         author: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
         tags,
+        identifiers: identifiers(&row.get::<_, Option<String>>(11)?.unwrap_or_default()),
         match_summary: None,
         match_source: None,
     })

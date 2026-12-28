@@ -9,6 +9,10 @@ mod excerpt;
 mod layout;
 pub use layout::Layout;
 
+/// Match the worker writer and library search reader exactly. Older paper-4
+/// rows may omit sparse booktabs tables from protected bounds.
+pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-4/mask-4";
+
 pub const MAX_CHARS: usize = 64_000;
 pub const MAX_BYTES: usize = 16 << 20;
 

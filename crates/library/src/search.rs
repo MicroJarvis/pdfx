@@ -34,7 +34,7 @@ impl PaperLibrary {
             cache,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
-        let key = format!("{doc_id}/pdfium-8179/visual-normalized-v1/paper-4/{count}");
+        let key = format!("{doc_id}/{}/{count}", pdfx_paper::TEXT_CACHE_VERSION);
         let mut statement = db.prepare(
             "SELECT page_index,logical_text FROM text_page
             WHERE cache_key=?1 AND geometry_version='visual-normalized-v1' ORDER BY page_index",
@@ -83,6 +83,7 @@ impl PaperLibrary {
             ];
             let hit = fields
                 .into_iter()
+                .chain(record.identifiers.iter().map(|id| ("identifier", id)))
                 .chain(record.tags.iter().map(|tag| ("tag", tag)))
                 .find(|(_, value)| value.to_lowercase().contains(&needle));
             if let Some((source, value)) = hit {

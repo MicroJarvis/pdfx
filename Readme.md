@@ -6,6 +6,8 @@ M1-S2 接通独立 PDFium 子进程与虚拟阅读器。桌面版用系统选择
 
 M1-S3 在同一快照上按视口优先建立逐字和阅读顺序索引。页脚显示状态，缓存仅写应用私有目录。详见 [文字索引、测法和实测记录](docs/06-text-index.md)。
 
+文献库可连接 [Zotero 7 本地只读 API](docs/08-zotero-readonly.md)，通过整份 PDF 的 SHA-256 找回同一版本的阅读记录。
+
 ## 本地开发
 
 在仓库根目录使用 Rust stable（edition 2024，含 rustfmt 和 Clippy）、Node.js 与 npm。macOS 需安装 Xcode 命令行工具。首次验证环境为 Apple Silicon、Rust 1.100.1、Node.js 25.8.1、npm 11.19.1。

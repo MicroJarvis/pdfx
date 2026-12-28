@@ -661,10 +661,10 @@ pub fn reject_duplicate_json_keys(bytes: &[u8]) -> Result<(), GatewayError> {
 }
 
 #[derive(Debug)]
-struct HttpResponse {
-    status: u16,
-    headers: BTreeMap<String, String>,
-    body: Vec<u8>,
+pub struct HttpResponse {
+    pub status: u16,
+    pub headers: BTreeMap<String, String>,
+    pub body: Vec<u8>,
 }
 fn parse_response_head(head: &[u8]) -> Result<(u16, BTreeMap<String, String>), GatewayError> {
     let text = std::str::from_utf8(head).map_err(|_| GatewayError::ProtocolError)?;
@@ -686,8 +686,8 @@ fn parse_response_head(head: &[u8]) -> Result<(u16, BTreeMap<String, String>), G
     Ok((status, headers))
 }
 
-fn read_http_response_stream(
-    stream: &mut TcpStream,
+pub fn read_http_response_stream(
+    stream: &mut impl Read,
     max: usize,
     control: &StreamControl,
 ) -> Result<HttpResponse, GatewayError> {
@@ -704,8 +704,12 @@ fn read_http_response_stream(
                 if bytes.len() > max + 64 * 1024 {
                     return Err(GatewayError::Limit);
                 }
-                if let Some(marker) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-                    break marker;
+                let start = bytes.len().saturating_sub(count + 3);
+                if let Some(marker) = bytes[start..]
+                    .windows(4)
+                    .position(|window| window == b"\r\n\r\n")
+                {
+                    break start + marker;
                 }
             }
             Err(error) if is_stalled_read(&error) => {
@@ -718,6 +722,9 @@ fn read_http_response_stream(
             Err(_) => return Err(GatewayError::StreamBroken),
         }
     };
+    if marker > 64 * 1024 {
+        return Err(GatewayError::Limit);
+    }
     let (status, headers) = parse_response_head(&bytes[..marker])?;
     let mut body = bytes[marker + 4..].to_vec();
     if let Some(length) = headers
@@ -729,6 +736,9 @@ fn read_http_response_stream(
         })
         .transpose()?
     {
+        if length > max {
+            return Err(GatewayError::Limit);
+        }
         while body.len() < length {
             if control.is_cancelled() {
                 return Err(GatewayError::Cancelled);
@@ -1126,7 +1136,10 @@ fn decode_chunked(raw: &[u8], max: usize) -> Result<Vec<u8>, GatewayError> {
         if size == 0 {
             break;
         }
-        if pos + size + 2 > raw.len() || raw[pos + size..pos + size + 2] != *b"\r\n" {
+        if size > raw.len().saturating_sub(pos + 2)
+            || pos + size + 2 > raw.len()
+            || raw[pos + size..pos + size + 2] != *b"\r\n"
+        {
             return Err(GatewayError::ProtocolError);
         }
         out.extend_from_slice(&raw[pos..pos + size]);

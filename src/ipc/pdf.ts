@@ -74,9 +74,9 @@ export function documentEpoch() {
   return invoke<number>("document_epoch");
 }
 
-export async function openDocument(docId?: string): Promise<Document> {
+export async function openDocument(docId?: string, attachment?: string): Promise<Document> {
   const key = envelope(await documentEpoch() + 1);
-  return documentPacket(key, await invoke<ArrayBuffer>("open_document", { key, docId: docId ?? null }));
+  return documentPacket(key, await invoke<ArrayBuffer>("open_document", { key, docId: docId ?? null, attachment: attachment ?? null }));
 }
 
 export async function closeDocument({ epoch, docHandle }: Document) {
