@@ -293,7 +293,9 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const [citationPreview, setCitationPreview] = useState<{ mention: AcademicCitationMention; reference?: AcademicReference; ambiguous: boolean }>();
   const citationCloseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [portal, setPortal] = useState<PortalTarget>();
-  const [citationReturn, setCitationReturn] = useState<{ point: ReturnType<typeof readingPoint>; manual: number | null }>();
+  const [citationReturn, setCitationReturn] = useState<{ point: ReturnType<typeof readingPoint>; manual: number | null; top: number; left: number }>();
+  const [citationRestore, setCitationRestore] = useState<{ point: ReturnType<typeof readingPoint>; manual: number | null; top: number; left: number }>();
+  const citationRestoreLock = useRef<{ top: number; left: number } | undefined>(undefined);
   const portalRevision = useRef(0);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [preferredWidth, setPreferredWidth] = useState(() => loadAgentPaneWidth());
@@ -456,11 +458,11 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     };
   }, [pages]);
 
-  const jump = (i: number) => {
+  const jump = (i: number, instantOverride = false) => {
     const el = ref.current!;
     // WebKit can abandon a smooth scroll anywhere on a compressed track,
     // even while visible. Commit the target now so later input always wins.
-    const instant = pages.height > pages.track || document.hidden ||
+    const instant = instantOverride || pages.height > pages.track || document.hidden ||
       matchMedia("(prefers-reduced-motion: reduce)").matches;
     const row = pages.rows[i]!;
     const top = pages.physical(row.top - Math.max(20, (box.height - row.height) / 2));
@@ -471,12 +473,12 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
       setBox(next);
     }
   };
-  const jumpAcademic = (target: { pageIndex: number; bbox?: [number, number, number, number]; entityId?: string }) => {
+  const jumpAcademic = (target: { pageIndex: number; bbox?: [number, number, number, number]; entityId?: string }, instantOverride = false) => {
     if (!target.bbox || target.bbox.length !== 4) {
-      jump(target.pageIndex);
+      jump(target.pageIndex, instantOverride);
       return;
     }
-    jump(target.pageIndex);
+    jump(target.pageIndex, instantOverride);
     const next = { pageIndex: target.pageIndex, bbox: target.bbox, ...(target.entityId ? { entityId: target.entityId } : {}) };
     setAcademicHighlight(next);
     window.setTimeout(() => setAcademicHighlight(current => current === next ? undefined : current), 1200);
@@ -642,6 +644,10 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     const refs = academic?.references.filter(reference => mention.referenceIds.includes(reference.id));
     setCitationPreview({ mention, ...(refs?.length === 1 ? { reference: refs[0] } : {}), ambiguous: Boolean(refs && refs.length > 1) || mention.referenceIds.length !== 1 });
   };
+  const previewCitation = (mention: AcademicCitationMention) => {
+    if (citationCloseTimer.current) clearTimeout(citationCloseTimer.current);
+    citationCloseTimer.current = setTimeout(() => showCitation(mention), 120);
+  };
   const keepCitation = () => { if (citationCloseTimer.current) clearTimeout(citationCloseTimer.current); };
   const scheduleCitationClose = () => { citationCloseTimer.current = setTimeout(() => setCitationPreview(undefined), 180); };
   const pinCrop = useCallback(async (pageIndex: number, bbox: [number, number, number, number], title: string, subtitle?: string, entity?: AcademicEntity) => {
@@ -658,6 +664,26 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const pinPill = useCallback((pill: EvidencePill) => {
     if (pill.image) void pinCrop(pill.pageIndex, pill.bbox, "框选区域", `第 ${pill.pageIndex + 1} 页`);
   }, [pinCrop]);
+  useLayoutEffect(() => {
+    if (!citationRestore || !box.width || citationRestoreLock.current) return;
+    const el = ref.current!;
+    const { top: projectedTop, left: projectedLeft } = project(pages, box, citationRestore.point);
+    const top = Math.max(0, Math.min(el.scrollHeight - el.clientHeight, citationRestore.top));
+    const left = Math.max(0, Math.min(el.scrollWidth - el.clientWidth, citationRestore.left));
+    el.scrollTo({ top: Number.isFinite(top) ? Math.round(top) : Math.round(projectedTop), left: Number.isFinite(left) ? Math.round(left) : Math.round(projectedLeft), behavior: "instant" });
+    citationRestoreLock.current = { top, left };
+    const settleRestore = () => {
+      const current = ref.current;
+      if (!current || !citationRestoreLock.current) return;
+      current.scrollTo({ top: citationRestoreLock.current.top, left: citationRestoreLock.current.left, behavior: "instant" });
+      const next = { ...box, top: current.scrollTop, left: current.scrollLeft };
+      saved.current = { pages, box: next, point: readingPoint(pages, next) };
+      citationRestoreLock.current = undefined;
+      setCitationRestore(undefined);
+      setCitationReturn(undefined);
+    };
+    requestAnimationFrame(() => requestAnimationFrame(settleRestore));
+  }, [citationRestore, pages, box]);
   const changeMode = (requested: SelectableReaderMode) => setMode(old => toggleReaderMode(old, requested));
   const browse = () => setMode(browseReaderMode());
   const strip = (right: boolean, translated: boolean) => (
@@ -672,7 +698,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
             const refs = academic.references.filter(reference => mention.referenceIds.includes(reference.id));
             const canJump = citationCanJump(mention, refs);
             return <CitationHotspot key={mention.id} mention={mention} canJump={canJump}
-              onPreview={() => showCitation(mention)} onOpen={() => showCitation(mention)} />;
+              onPreview={() => previewCitation(mention)} onOpen={() => showCitation(mention)} />;
           })}
           {!right && mode === "browse" && academic?.entities.filter(entity => entity.pageIndex === page.pageIndex && entity.confidence >= .75).map(entity =>
             <button key={`entity-hotspot-${entity.id}`} type="button" className="entity-hotspot" aria-label={`固定 ${entity.label} ${entity.number}`}
@@ -763,12 +789,11 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
             onScheduleClose={scheduleCitationClose} onJump={() => {
               if (!citationPreview.reference || !ref.current) return;
               remember({ ...box, top: ref.current.scrollTop, left: ref.current.scrollLeft });
-              setCitationReturn({ point: saved.current?.point ?? readingPoint(pages, { ...box, top: ref.current.scrollTop, left: ref.current.scrollLeft }), manual });
-              jumpAcademic({ pageIndex: citationPreview.reference.pageIndex, bbox: citationPreview.reference.bbox });
+              setCitationReturn({ point: saved.current?.point ?? readingPoint(pages, { ...box, top: ref.current.scrollTop, left: ref.current.scrollLeft }), manual, top: ref.current.scrollTop, left: ref.current.scrollLeft });
+              jumpAcademic({ pageIndex: citationPreview.reference.pageIndex, bbox: citationPreview.reference.bbox }, true);
             }} onReturn={citationReturn ? () => {
+              setCitationRestore(citationReturn);
               setManual(citationReturn.manual);
-              saved.current = { pages, box, point: citationReturn.point };
-              setCitationReturn(undefined);
             } : undefined} />}
           {portal && <EntityPortal target={portal} onClose={() => { portalRevision.current++; setPortal(undefined); }}
             onJump={(pageIndex, bbox) => jumpAcademic({ pageIndex, bbox })} />}

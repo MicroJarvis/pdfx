@@ -227,6 +227,73 @@ async fn real_pdfium_crop_is_valid_png_and_preserves_original() {
 }
 
 #[tokio::test]
+async fn real_pdfium_crop_visual_normalized_all_rotations_preserves_markers() {
+    let host = host();
+    let before = std::fs::read(fixture()).unwrap();
+    assert_eq!(sha256(&before), HASH);
+    let doc = open(&host, 1).await;
+    let cases = [
+        (0, [0.10, 0.08, 0.35, 0.28]),
+        (1, [0.72, 0.10, 0.95, 0.35]),
+        (2, [0.68, 0.72, 0.95, 0.95]),
+        (3, [0.05, 0.68, 0.30, 0.95]),
+    ];
+    for (page_index, bbox) in cases {
+        let outcome = host
+            .execute(
+                key(1, 100 + page_index),
+                Action::Crop {
+                    doc_handle: doc.doc_handle.clone(),
+                    input: CropInput {
+                        page_index,
+                        geometry_version: GeometryVersion::VisualNormalizedV1,
+                        bbox,
+                        dpi: 144,
+                    },
+                },
+                BUDGET,
+            )
+            .await
+            .unwrap();
+        let Output::Cropped(info, png) = outcome.result.unwrap() else {
+            panic!()
+        };
+        assert_eq!(info.page_index, page_index);
+        assert_eq!(info.bbox, bbox);
+        assert!(info.width > 0 && info.height > 0);
+        assert_eq!(png.len(), info.byte_length);
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let decoder = png::Decoder::new(std::io::Cursor::new(&png));
+        let mut reader = decoder.read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut pixels).unwrap();
+        assert_eq!((frame.width, frame.height), (info.width, info.height));
+        let red = match frame.color_type {
+            png::ColorType::Rgba => pixels[..frame.buffer_size()]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|pixel| pixel[0] > 200 && pixel[1] < 100 && pixel[2] < 100)
+                .count(),
+            png::ColorType::Rgb => pixels[..frame.buffer_size()]
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|pixel| pixel[0] > 200 && pixel[1] < 100 && pixel[2] < 100)
+                .count(),
+            other => panic!("unexpected PNG color type {other:?}"),
+        };
+        assert!(red > 0, "rotation {page_index} crop lost red marker");
+        println!(
+            "rotation {page_index}: crop {}x{} px, red marker pixels {red}",
+            info.width, info.height
+        );
+    }
+    assert_eq!(sha256(&std::fs::read(fixture()).unwrap()), HASH);
+    assert_eq!(before, std::fs::read(fixture()).unwrap());
+}
+
+#[tokio::test]
 async fn kill_in_flight_isolated_then_fresh_worker_restores_snapshot() {
     let host = host();
     // The selected path disappears before the crash. Recovery must use

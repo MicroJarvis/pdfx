@@ -1,0 +1,298 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { build } from "vite";
+import { expect, it } from "vitest";
+
+const chrome = [process.env.CHROME_BIN, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"]
+  .find(path => path && existsSync(path));
+
+async function withFixture(run) {
+  const dir = await mkdtemp(join(tmpdir(), "pdfx-citation-portal-"));
+  try {
+    await build({ define: { "process.env.NODE_ENV": '"development"' }, configFile: false, logLevel: "error", build: {
+      outDir: dir, cssCodeSplit: false,
+      lib: { entry: resolve("tests/citation-portal-browser.jsx"), formats: ["iife"], name: "CitationPortalFixture", fileName: () => "app.js" },
+      rollupOptions: { output: { assetFileNames: "style.css" } },
+    } });
+    const page = join(dir, "index.html");
+    await writeFile(page, '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="style.css"><div id="root"></div><script src="app.js"></script>');
+    await run(dir, page);
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+async function withPointerPage(dir, page, run) {
+  const child = spawn(chrome, ["--headless", "--no-first-run", "--disable-background-networking", "--user-data-dir=" + dir, "--remote-debugging-pipe", "about:blank"],
+    { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
+  const exited = once(child, "exit");
+  let id = 0, sessionId, buffer = "";
+  const pending = new Map();
+  child.stdio[4].setEncoding("utf8").on("data", chunk => {
+    const packets = (buffer + chunk).split("\0");
+    buffer = packets.pop();
+    for (const packet of packets) {
+      const message = JSON.parse(packet);
+      const resolve = pending.get(message.id);
+      if (resolve) resolve(message);
+      pending.delete(message.id);
+    }
+  });
+  function send(method, params = {}) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(method + " timed out")), 8000);
+      const requestId = ++id;
+      pending.set(requestId, message => {
+        clearTimeout(timer);
+        if (message.error) reject(new Error(message.error.message));
+        else resolve(message.result);
+      });
+      child.stdio[3].write(JSON.stringify({ id: requestId, sessionId, method, params }) + "\0");
+    });
+  }
+  async function evaluate(expression) {
+    const result = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
+    return result.result?.value;
+  }
+  const resize = async (width, height = 850) => { await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false }); await settle(); };
+  const settle = () => evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 40))))");
+  const waitFor = async selector => {
+    for (let i = 0; i < 100; i++) {
+      if (await evaluate("Boolean(document.querySelector(" + JSON.stringify(selector) + "))")) return;
+      await settle();
+    }
+    throw new Error("timed out waiting for " + selector);
+  };
+  const point = async (selector, inset = "r.width / 2") => evaluate("(() => { const r = document.querySelector(" + JSON.stringify(selector) + ").getBoundingClientRect(); return { x: r.x + (" + inset + "), y: r.y + r.height / 2 }; })()");
+  const move = async (selector, inset) => {
+    const p = await point(selector, inset);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y, button: "none", buttons: 0 });
+  };
+  const click = async (selector, inset) => {
+    const p = await point(selector, inset);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y, button: "none", buttons: 0 });
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", x: p.x, y: p.y, button: "left", buttons: 1, clickCount: 1 });
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: p.x, y: p.y, button: "left", buttons: 0, clickCount: 1 });
+    await settle();
+  };
+  const clickText = async (text, root = "body") => {
+    const expression = "(() => { const root = document.querySelector(" + JSON.stringify(root) + "); const item = [...root.querySelectorAll('button')].find(button => button.textContent.trim() === " + JSON.stringify(text) + "); if (!item) throw new Error('button not found: ' + " + JSON.stringify(text) + "); const r = item.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()";
+    const p = await evaluate(expression);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y, button: "none", buttons: 0 });
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", x: p.x, y: p.y, button: "left", buttons: 1, clickCount: 1 });
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: p.x, y: p.y, button: "left", buttons: 0, clickCount: 1 });
+    await settle();
+  };
+  const key = async value => {
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: value, code: value === "Escape" ? "Escape" : value });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: value, code: value === "Escape" ? "Escape" : value });
+    await settle();
+  };
+  const dragRegion = async (selector, startX, startY, endX, endY) => {
+    const start = await evaluate("(() => { const r = document.querySelector(" + JSON.stringify(selector) + ").getBoundingClientRect(); return {x:r.x + (" + startX + "), y:r.y + (" + startY + ")}; })()");
+    const end = await evaluate("(() => { const r = document.querySelector(" + JSON.stringify(selector) + ").getBoundingClientRect(); return {x:r.x + (" + endX + "), y:r.y + (" + endY + ")}; })()");
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: start.x, y: start.y, button: "none", buttons: 0 });
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", x: start.x, y: start.y, button: "left", buttons: 1, clickCount: 1 });
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: end.x, y: end.y, button: "left", buttons: 1 });
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: end.x, y: end.y, button: "left", buttons: 0, clickCount: 1 });
+    await settle();
+  };
+  const dragWithin = async (selector, startInset, endInset) => {
+    const start = await point(selector, startInset);
+    const end = await point(selector, endInset);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: start.x, y: start.y, button: "none", buttons: 0 });
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", x: start.x, y: start.y, button: "left", buttons: 1, clickCount: 1 });
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: end.x, y: end.y, button: "left", buttons: 1 });
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: end.x, y: end.y, button: "left", buttons: 0, clickCount: 1 });
+    await settle();
+  };
+  try {
+    const target = await send("Target.createTarget", { url: "about:blank" });
+    ({ sessionId } = await send("Target.attachToTarget", { targetId: target.targetId, flatten: true }));
+    await send("Emulation.setDeviceMetricsOverride", { width: 1200, height: 850, deviceScaleFactor: 1, mobile: false });
+    await send("Page.navigate", { url: pathToFileURL(page).href });
+    await waitFor(".paper-library");
+    await run({ evaluate, settle, resize, waitFor, move, click, clickText, key, dragWithin, dragRegion });
+  } finally {
+    child.kill();
+    await exited;
+  }
+}
+
+it.runIf(chrome)("exercises citation popovers and one fixed Portal with real Chrome pointer and keyboard input", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async tools => {
+    const { evaluate, settle, resize, waitFor, move, click, clickText, key, dragWithin, dragRegion } = tools;
+    const viewport = ".viewport";
+    const evidence = { citation: {}, portal: {}, isolation: {}, layout: {} };
+
+    await waitFor('[title="Alpha"]');
+    await click('[title="Alpha"]');
+    await waitFor(".citation-hotspot");
+    await waitFor(".page-backlink");
+    const beforePreview = await evaluate("(() => { const v = document.querySelector(" + JSON.stringify(viewport) + "); return { scroll: v.scrollTop, zoom: v.dataset.zoom, page: document.querySelector('nav span').textContent }; })()");
+    await move('.citation-hotspot[aria-label^="[1]"]');
+    await evaluate("new Promise(resolve => setTimeout(resolve, 70))");
+    expect(await evaluate('document.querySelectorAll(".citation-popover").length')).toBe(0);
+    await evaluate("new Promise(resolve => setTimeout(resolve, 90))");
+    await waitFor(".citation-popover");
+    await move(".citation-popover");
+    await evaluate("new Promise(resolve => setTimeout(resolve, 240))");
+    expect(await evaluate('document.querySelectorAll(".citation-popover").length')).toBe(1);
+    const popoverText = await evaluate('document.querySelector(".citation-popover").textContent');
+    expect(popoverText).toContain("Ada Lovelace");
+    expect(popoverText).toContain("第 1 页");
+    const afterHover = await evaluate("(() => { const v = document.querySelector(" + JSON.stringify(viewport) + "); return { scroll: v.scrollTop, page: document.querySelector('nav span').textContent }; })()");
+    expect(afterHover).toEqual({ scroll: beforePreview.scroll, page: beforePreview.page });
+    await click('.citation-hotspot[aria-label^="[1]"]');
+    expect(await evaluate('document.querySelector(".citation-popover").textContent')).toContain("第 5 页");
+    evidence.citation.preview = { debounceMs: 160, keptAfterCardMs: 240, text: popoverText, noScroll: true };
+    await key("Escape");
+    expect(await evaluate('document.querySelectorAll(".citation-popover").length')).toBe(0);
+
+    const blocked = [];
+    for (const label of ["[low]", "[?]", "[1,2]", "[?missing]"]) {
+      await click('.citation-hotspot[aria-label^="' + label + '"]');
+      await waitFor(".citation-popover");
+      const nav = await evaluate("document.querySelector('nav span').textContent");
+      const disabled = await evaluate('document.querySelector(".citation-popover .citation-actions button").disabled');
+      blocked.push({ label, nav, disabled });
+      expect(disabled).toBe(true);
+      expect(nav).toBe("1 / 5");
+      await key("Escape");
+    }
+    evidence.citation.blocked = blocked;
+
+    await click('[aria-label="放大"]');
+    await evaluate("(() => { const v = document.querySelector(" + JSON.stringify(viewport) + "); v.scrollTop = 260; v.dispatchEvent(new Event('scroll')); })()");
+    await settle();
+    const source = await evaluate("(() => { const v = document.querySelector(" + JSON.stringify(viewport) + "); return { scroll: v.scrollTop, zoom: v.dataset.zoom, page: document.querySelector('nav span').textContent }; })()");
+    await click('.citation-hotspot[aria-label^="[1]"]');
+    await clickText("前往参考文献", ".citation-popover");
+    for (let i = 0; i < 20 && await evaluate("document.querySelector(\'nav span\').textContent") !== "5 / 5"; i++) await settle();
+    const jumped = await evaluate("(() => { const v = document.querySelector(" + JSON.stringify(viewport) + "); return { scroll: v.scrollTop, zoom: v.dataset.zoom, page: document.querySelector('nav span').textContent }; })()");
+    expect(jumped.page).toBe("5 / 5");
+    await evaluate("window.__scrollLog = []; document.querySelector(\'.viewport\').addEventListener(\'scroll\', e => window.__scrollLog.push(e.target.scrollTop));");
+    await clickText("返回原位", ".citation-popover");
+    const returned = await evaluate("(() => { const v = document.querySelector(" + JSON.stringify(viewport) + "); return { scroll: v.scrollTop, zoom: v.dataset.zoom, page: document.querySelector('nav span').textContent }; })()");
+    expect(returned.page).toBe(source.page);
+    expect(returned.zoom).toBe(source.zoom);
+    expect(returned.scroll).toBe(source.scroll);
+    evidence.citation.navigation = { before: source, jumped, returned, exact: true };
+
+    await evaluate("window.fixture.setPick('sha256:" + "b".repeat(64) + "')");
+    await click(".open");
+    await waitFor('[title="Beta"]');
+    expect(await evaluate('document.querySelectorAll(".citation-popover").length')).toBe(0);
+    await click('[title="Alpha"]');
+    await waitFor(".citation-hotspot");
+    await click('.citation-hotspot[aria-label^="[1]"]');
+    await click('[aria-label="关闭 Alpha"]');
+    await waitFor(".paper-library");
+    expect(await evaluate('document.querySelectorAll(".citation-popover, .entity-portal").length')).toBe(0);
+    evidence.citation.tabCleanup = true;
+
+    await click('[title="Alpha"]');
+    await waitFor(".citation-hotspot");
+    await clickText("图表与公式");
+    await waitFor(".academic-panel");
+    const fixed = ".academic-panel li";
+    await evaluate("window.fixture.holdCrop()");
+    await clickText("固定", ".academic-panel");
+    await click('.academic-panel li:nth-child(2) button[title="固定到 Portal"]');
+    await waitFor(".entity-portal");
+    expect(await evaluate('document.querySelectorAll(".entity-portal").length')).toBe(1);
+    expect(await evaluate('document.querySelector(".entity-portal").textContent')).toContain("Table 2");
+    await evaluate("window.fixture.releaseCrop()");
+    await settle();
+    expect(await evaluate('document.querySelector(".entity-portal").textContent')).toContain("Table 2");
+    const marker = await evaluate("(async () => { const image = document.querySelector('.entity-portal img'); await image.decode(); const canvas = document.createElement('canvas'); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight; const context = canvas.getContext('2d'); context.drawImage(image, 0, 0); return { natural: [image.naturalWidth, image.naturalHeight], pixel: [...context.getImageData(0, 0, 1, 1).data] }; })()");
+    expect(marker.natural).toEqual([6, 4]);
+    expect(marker.pixel[1]).toBeGreaterThan(marker.pixel[0]);
+    evidence.portal.replacement = { oneWindow: 1, target: "Table 2", cropPixel: marker.pixel, staleARejected: true };
+
+    const pdf = await evaluate("(() => { const r = document.querySelector('.pdf-pane').getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; })()");
+    await dragWithin(".entity-portal > header", "r.width * .5", "r.width * .1");
+    const dragged = await evaluate("(() => { const p = document.querySelector('.entity-portal').getBoundingClientRect(); return { left: p.left, top: p.top, right: p.right, bottom: p.bottom }; })()");
+    expect(dragged.left).toBeGreaterThanOrEqual(pdf.left);
+    expect(dragged.right).toBeLessThanOrEqual(pdf.right);
+    expect(dragged.top).toBeGreaterThanOrEqual(pdf.top);
+    expect(dragged.bottom).toBeLessThanOrEqual(pdf.bottom);
+    const portalZoom = await evaluate("document.querySelector('.entity-portal img').style.transform");
+    const mainZoom = await evaluate("document.querySelector('.viewport').dataset.zoom");
+    await clickText("放大", ".entity-portal");
+    const enlarged = await evaluate("document.querySelector('.entity-portal img').style.transform");
+    expect(enlarged).not.toBe(portalZoom);
+    await click('[aria-label="放大"]');
+    expect(await evaluate("document.querySelector('.entity-portal img').style.transform")).toBe(enlarged);
+    expect(await evaluate("document.querySelector('.viewport').dataset.zoom")).not.toBe(mainZoom);
+    await clickText("重置", ".entity-portal");
+    expect(await evaluate("document.querySelector('.entity-portal img').style.transform")).toBe("scale(1)");
+    await click('[aria-label="下一页"]');
+    expect(await evaluate('document.querySelectorAll(".entity-portal").length')).toBe(1);
+    await clickText("回到来源页", ".entity-portal");
+    for (let i = 0; i < 20 && await evaluate("document.querySelector(\'nav span\').textContent") !== "2 / 5"; i++) await settle();
+    expect(await evaluate("document.querySelector('nav span').textContent")).toBe("2 / 5");
+    evidence.portal.geometry = { dragged, pdf, independentZoom: true, survivesPageChange: true, reset: true, sourcePage: "2 / 5" };
+    await key("Escape");
+    expect(await evaluate('document.querySelectorAll(".entity-portal").length')).toBe(0);
+
+    await clickText("浏览");
+    await waitFor('[aria-label="固定 Table 2"]');
+    await evaluate("document.querySelector('[aria-label=\"固定 Table 2\"]').scrollIntoView({block: \"center\"})");
+    await settle();
+    await click('[aria-label="固定 Table 2"]');
+    await waitFor(".entity-portal");
+    expect(await evaluate("document.querySelector('.entity-portal').textContent")).toContain("Table 2");
+    await key("Escape");
+    await clickText("框选");
+    await waitFor(".page-overlay");
+    await evaluate("document.querySelector('.page-overlay').scrollIntoView({block: \"center\"})");
+    await settle();
+    await dragRegion(".page-overlay", "r.width * .22", "r.height * .35", "r.width * .42", "r.height * .5");
+    await click(".context-pill .translate-pill");
+    await waitFor(".translate-bubble");
+    await clickText("固定", ".translate-bubble");
+    await waitFor(".entity-portal");
+    expect(await evaluate("document.querySelector('.entity-portal').textContent")).toContain("框选区域");
+    expect(await evaluate('document.querySelectorAll(".entity-portal").length')).toBe(1);
+    evidence.portal.entrances = { leftList: true, bodyHotspot: true, regionSelection: true, oneWindow: true, bubbleCoexists: await evaluate('Boolean(document.querySelector(".translate-bubble"))') };
+    await key("Escape");
+
+    await clickText("浏览");
+    await clickText("原文·译文双栏对照");
+    await settle();
+    expect(await evaluate('document.querySelectorAll(".viewport").length')).toBe(2);
+    await clickText("全文原址译文");
+    await settle();
+    expect(await evaluate('document.querySelectorAll(".viewport").length')).toBe(1);
+    const dockBefore = await evaluate("document.querySelector('.agent-dock').getBoundingClientRect().width");
+    await dragWithin(".pane-resizer", "r.width / 2", "r.width * .7");
+    const dockAfter = await evaluate("document.querySelector('.agent-dock').getBoundingClientRect().width");
+    expect(dockAfter).not.toBe(dockBefore);
+    expect(await evaluate('Boolean(document.querySelector(".page-backlink"))')).toBe(true);
+    await resize(640, 480);
+    const narrow = await evaluate("({ width: innerWidth, divider: document.querySelector('.pane-resizer').offsetWidth, dock: document.querySelector('.agent-dock').getBoundingClientRect().width, pdf: document.querySelector('.viewport').getBoundingClientRect().width })");
+    expect(narrow.divider).toBe(0);
+    expect(narrow.dock).toBe(640);
+    await resize(1200, 850);
+    evidence.layout = { wide: 1200, narrow, dualViewCount: 2, inplaceViewCount: 1, agentDockBefore: dockBefore, agentDockAfter: dockAfter, backlinkVisible: true };
+
+    await clickText("文献库");
+    await settle();
+    await evaluate("window.fixture.setPick('sha256:" + "b".repeat(64) + "')");
+    await click('[title="Alpha"]');
+    await waitFor(".citation-hotspot");
+    await evaluate("window.fixture.holdCrop(); document.querySelector('.entity-hotspot').click()");
+    await click(".open");
+    await waitFor('[title="Beta"]');
+    await evaluate("window.fixture.releaseCrop()");
+    expect(await evaluate('document.querySelectorAll(".entity-portal").length')).toBe(0);
+    evidence.isolation = { aToBDelayedCropRejected: true, betaPortalCount: 0, lateEvents: 0 };
+    console.log("citation-portal evidence " + JSON.stringify(evidence));
+  })), 120000);
