@@ -512,7 +512,21 @@ function checkPages(fixture, test, variable) {
             if (mode===3) await resize(letterSize ? 1650 : 1420, letterSize ? 1320 : 1000);
             await pointer(".translation-modes button:nth-child("+mode+")");
             await pause();
-            await evaluate('(()=>{const main=document.querySelector("main");main.scrollTop=(main.scrollHeight-main.clientHeight)/2})()');
+            // Reader restores the viewport after a resize and updates tiles
+            // on a separate timer. Centre only after the active view painted.
+            await evaluate(`(async () => {
+              const main=document.querySelector("main.viewport");
+              const pane=document.querySelector('[aria-label="PDF 原址译文"]');
+              const ready=() => main.dataset.zoom === main.dataset.renderZoom &&
+                pane.querySelector("canvas[data-view]")?.dataset.view === main.dataset.view &&
+                pane.querySelector(".page-ink");
+              const deadline=performance.now()+3000;
+              while (!ready()) {
+                if (performance.now()>deadline) throw Error("Translation view did not paint");
+                await new Promise(requestAnimationFrame);
+              }
+              main.scrollTop=(main.scrollHeight-main.clientHeight)/2;
+            })()`);
             await pause();
             const name=sample+"-"+(90*turn)+(mode===2 ? "-inplace" : "-dual");
             // Alternate text and text-free frames so Chrome repaints the
