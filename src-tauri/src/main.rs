@@ -33,6 +33,7 @@ use tauri::{
 };
 
 mod grounding;
+mod translate;
 use grounding::{GroundingEvidence, GroundingSnapshot, valid_evidence_id};
 
 #[cfg(all(reader_trace, debug_assertions))]
@@ -3698,6 +3699,8 @@ fn main() {
         magpie_probe_vision,
         magpie_stream,
         agent_stream,
+        translate::translation_preview,
+        translate::translate_stream,
         magpie_cancel_stream,
         paper_library_list,
         paper_library_set_title,
@@ -3723,6 +3726,8 @@ fn main() {
         magpie_probe_vision,
         magpie_stream,
         agent_stream,
+        translate::translation_preview,
+        translate::translate_stream,
         magpie_cancel_stream,
         paper_library_list,
         paper_library_set_title,

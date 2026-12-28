@@ -511,6 +511,58 @@ async fn selection_uses_reading_order_across_two_columns() {
 }
 
 #[tokio::test]
+async fn translation_text_and_rectangle_share_index_context_and_never_write_pdf() {
+    let (host, _) = host();
+    let path = paper();
+    let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let doc = open(&host, 1, path.clone()).await.unwrap();
+    wait(&host, &doc, 1, 0, false).await;
+    let page = host.text_page(1, &doc.doc_handle, 0).unwrap();
+    let start = page.text.find("Right 0.11 reports").unwrap() + "Right 0.11 ".len();
+    let center = |offset| {
+        let [x, y, r, b] = page.locate(offset).unwrap().1.bbox;
+        [(x + r) / 2., (y + b) / 2.]
+    };
+    let selection = host
+        .select_text(
+            1,
+            &doc.doc_handle,
+            TextSelectionInput {
+                start_page: 0,
+                end_page: 0,
+                start_uv: center(start),
+                end_uv: center(start + 6),
+            },
+        )
+        .unwrap();
+    let picked = &selection.evidence[0];
+    assert_eq!(picked.text, "reports");
+    for text in [Some(picked.text.as_str()), None] {
+        assert_eq!(
+            page.translation_excerpt(picked.bbox.bounds(), text),
+            (
+                "reports".into(),
+                "Right 0.11 reports the standard error.".into()
+            )
+        );
+    }
+    assert_eq!(
+        page.translation_excerpt([0., 0., 0.001, 0.001], None),
+        Default::default()
+    );
+    host.reset();
+    assert!(matches!(
+        host.text_page(1, &doc.doc_handle, 0),
+        Err(ErrorCode::StaleHandle)
+    ));
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        before
+    );
+    assert_eq!(sha256(&std::fs::read(path).unwrap()), HASH);
+}
+
+#[tokio::test]
 async fn selection_reports_busy_until_index_job_exists() {
     let h = Supervisor::new(env!("CARGO_BIN_EXE_pdfx-pdf-worker").into());
     let d = open(&h, 1, paper()).await.unwrap();

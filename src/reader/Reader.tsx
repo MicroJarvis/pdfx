@@ -6,6 +6,7 @@ import { cropRegion, selectText, type EvidencePill, type TextSelectionRequest } 
 import { geometryVersion } from "../ipc/region";
 import { resolveAnchor, type GroundedCitation } from "../ipc/grounding";
 import { AgentSidebar } from "./AgentSidebar";
+import { TranslateBubble } from "./TranslateBubble";
 import { clampAgentPaneWidth, loadAgentPaneWidth, maxAgentPaneWidth, MIN_AGENT_PANE_WIDTH, MIN_PDF_PANE_WIDTH, resetAgentPaneWidth, saveAgentPaneWidth } from "./agentPane";
 import { layout, pageAt, pointsToCss, project, readingPoint, visible, type Bounds, type Layout } from "./layout";
 import { PaperLibraryList } from "./PaperLibraryList";
@@ -61,13 +62,12 @@ interface TileProps {
 }
 
 function SelectionOverlay({
-  doc, pageIndex, pills, onPill, onError, interactive,
+  doc, pageIndex, pills, onSelection, interactive,
 }: {
   doc: Document;
   pageIndex: number;
   pills: EvidencePill[];
-  onPill: (pill: EvidencePill) => void;
-  onError: (error: unknown) => void;
+  onSelection: (pending: Promise<EvidencePill[]>) => void;
   interactive: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -85,7 +85,7 @@ function SelectionOverlay({
     return [Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)),
       Math.max(0, Math.min(1, (event.clientY - box.top) / box.height))] as [number, number];
   };
-  const finish = async (event: React.PointerEvent) => {
+  const finish = (event: React.PointerEvent) => {
     if (!start.current) return;
     const [sx, sy] = start.current;
     const [ex, ey] = point(event);
@@ -93,11 +93,10 @@ function SelectionOverlay({
     const bbox: [number, number, number, number] = [Math.min(sx, ex), Math.min(sy, ey), Math.max(sx, ex), Math.max(sy, ey)];
     setDraft(undefined);
     if (bbox[2] - bbox[0] < 0.002 || bbox[3] - bbox[1] < 0.002) return;
-    try {
-      const image = await cropRegion(doc, pageIndex, bbox);
-      onPill({ id: image.binaryId, pageIndex: image.pageIndex, geometryVersion,
-        bbox: image.bbox, image, bytes: image.bytes });
-    } catch (error) { onError(error); }
+    onSelection(cropRegion(doc, pageIndex, bbox).then(image => [{
+      id: image.binaryId, pageIndex: image.pageIndex, geometryVersion,
+      bbox: image.bbox, image, bytes: image.bytes,
+    }]));
   };
   return <div ref={ref} className="page-overlay" style={{ pointerEvents: interactive ? "auto" : "none" }}
     onPointerDown={interactive ? event => {
@@ -122,14 +121,13 @@ function SelectionOverlay({
 type SelectionPoint = { page: number; uv: [number, number] };
 
 function TextSelectionOverlay({
-  doc, pages, logicalTop, box, onPill, onError,
+  doc, pages, logicalTop, box, onSelection,
 }: {
   doc: Document;
   pages: Layout;
   logicalTop: number;
   box: Bounds;
-  onPill: (pill: EvidencePill) => void;
-  onError: (error: unknown) => void;
+  onSelection: (pending: Promise<EvidencePill[]>) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const start = useRef<SelectionPoint | undefined>(undefined);
@@ -149,7 +147,7 @@ function TextSelectionOverlay({
       ],
     };
   };
-  const finish = async (event: React.PointerEvent) => {
+  const finish = (event: React.PointerEvent) => {
     const first = start.current;
     if (!first) return;
     const last = point(event);
@@ -161,13 +159,10 @@ function TextSelectionOverlay({
       endPage: last.page,
       endUv: last.uv,
     };
-    try {
-      const result = await selectText(doc, request);
-      for (const evidence of result.evidence) {
-        onPill({ id: evidence.anchorId, pageIndex: evidence.pageIndex, geometryVersion,
-          bbox: evidence.bbox, text: evidence.text, quads: evidence.quads });
-      }
-    } catch (error) { onError(error); }
+    onSelection(selectText(doc, request).then(result => result.evidence.map(evidence => ({
+      id: evidence.anchorId, pageIndex: evidence.pageIndex, geometryVersion,
+      bbox: evidence.bbox, text: evidence.text, quads: evidence.quads,
+    }))));
   };
   const renderDraft = () => {
     const first = start.current;
@@ -204,11 +199,11 @@ function TextSelectionOverlay({
   </div>;
 }
 
-function PillPreview({ pill, remove }: { pill: EvidencePill; remove: () => void }) {
+function PillPreview({ pill, remove, translate }: { pill: EvidencePill; remove: () => void; translate: () => void }) {
   const url = useMemo(() => pill.bytes ? URL.createObjectURL(new Blob([pill.bytes.buffer as ArrayBuffer], { type: "image/png" })) : undefined, [pill.bytes]);
   useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
   return <article className="context-pill">
-    <div className="pill-heading"><span>第 {pill.pageIndex + 1} 页</span><button aria-label="移除材料" onClick={remove}>×</button></div>
+    <div className="pill-heading"><span>第 {pill.pageIndex + 1} 页</span><button className="translate-pill" onClick={translate}>翻译</button><button aria-label="移除材料" onClick={remove}>×</button></div>
     {url ? <img src={url} alt={`第 ${pill.pageIndex + 1} 页裁区 ${pill.image?.width}×${pill.image?.height}`} /> : <p>{pill.text}</p>}
     {pill.image && <small>{pill.image.width} × {pill.image.height} px · {pill.image.byteLength} bytes</small>}
   </article>;
@@ -260,6 +255,8 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError }: {
   const [error, setError] = useState("");
   const [mode, setMode] = useState<ReaderMode>("browse");
   const [pills, setPills] = useState<EvidencePill[]>([]);
+  const [translation, setTranslation] = useState<{ pills: EvidencePill[]; preview: boolean }>();
+  const selectionRevision = useRef(0);
   const [agentOpen, setAgentOpen] = useState(false);
   const initialPageApplied = useRef(false);
   const [activeCitation, setActiveCitation] = useState<GroundedCitation>();
@@ -539,7 +536,25 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError }: {
   }, [doc, first, last, box.height, opening, revoke]);
 
   const rows = view.viewRev ? visible(pages, { ...box, top: logicalTop }, view) : [];
-  const addPill = useCallback((pill: EvidencePill) => setPills(old => old.some(item => item.id === pill.id) ? old : [...old, pill]), []);
+  const addSelection = useCallback(async (pending: Promise<EvidencePill[]>) => {
+    const revision = ++selectionRevision.current;
+    setTranslation(undefined);
+    try {
+      const selection = await pending;
+      setPills(old => [...old, ...selection.filter(pill => !old.some(item => item.id === pill.id))]);
+      // A slow crop must never replace a more recent selection's bubble.
+      if (revision === selectionRevision.current && selection.length) setTranslation({ pills: selection, preview: false });
+    } catch (error) { fail(error); }
+  }, [fail]);
+  const dismissTranslation = useCallback(() => {
+    selectionRevision.current++;
+    setTranslation(undefined);
+  }, []);
+  const removePill = (id: string) => {
+    setPills(old => old.filter(pill => pill.id !== id));
+    setTranslation(old => old?.pills.some(pill => pill.id === id) ? undefined : old);
+  };
+  useEffect(() => { if (opening) dismissTranslation(); }, [opening, dismissTranslation]);
   const changeMode = (requested: SelectableReaderMode) => setMode(old => toggleReaderMode(old, requested));
   const browse = () => setMode(browseReaderMode());
   return <>
@@ -564,7 +579,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError }: {
             {rows.map(({ page, top, left, width, height, tiles }) =>
               <section key={page.pageIndex} aria-label={`第 ${page.pageIndex + 1} 页`} style={{ top: top - logicalTop + box.top, left, width, height }}>
                 {tiles.map(tile => <PageTile key={tile.tileOrigin.join("-")} {...{ tile, doc, view, schedule, retry, fail }} />)}
-                <SelectionOverlay doc={doc} pageIndex={page.pageIndex} pills={pills} onPill={addPill} onError={fail}
+                <SelectionOverlay doc={doc} pageIndex={page.pageIndex} pills={pills} onSelection={addSelection}
                   interactive={mode === "region"} />
                 {activeCitation?.snapshot?.pageIndex === page.pageIndex && <div
                   className="grounding-highlight"
@@ -576,14 +591,18 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError }: {
                 </button>}
               </section>)}
             {mode === "text" && <TextSelectionOverlay doc={doc} pages={pages} logicalTop={logicalTop} box={box}
-              onPill={addPill} onError={fail} />}
+              onSelection={addSelection} />}
           </div>
         </main>
         {error && <aside role="alert">{error}<button onClick={() => { setError(""); setRetry(retry + 1); }}>重试</button></aside>}
         {pills.length > 0 && <aside className="context-tray" aria-label="Context Pills">
-          <header><strong>Context Pills</strong><button onClick={() => setPills([])}>清空</button></header>
-          {pills.map(pill => <PillPreview key={pill.id} pill={pill} remove={() => setPills(old => old.filter(item => item.id !== pill.id))} />)}
+          <header><strong>Context Pills</strong><button onClick={() => { setPills([]); dismissTranslation(); }}>清空</button></header>
+          {pills.map(pill => <PillPreview key={pill.id} pill={pill} remove={() => removePill(pill.id)}
+            translate={() => { selectionRevision.current++; setTranslation({ pills: [pill], preview: true }); }} />)}
         </aside>}
+        {!opening && translation && <TranslateBubble key={translation.pills[0]!.id + translation.preview}
+          doc={doc} pages={pages} box={box} pills={translation.pills} openPreview={translation.preview}
+          close={dismissTranslation} />}
       </div>
       {agentOpen && <>
         <div className="pane-resizer" role="separator" aria-label="调整 PDF 与 Agent 分栏宽度"
@@ -597,7 +616,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError }: {
           }} />
         <div className="agent-dock" style={{ width: agentWidth, flexBasis: agentWidth }}>
           <AgentSidebar doc={doc} documentTitle={documentTitle} currentPage={current} pills={pills}
-            removePill={id => setPills(old => old.filter(pill => pill.id !== id))} onError={fail}
+            removePill={removePill} onError={fail}
             onClose={() => setAgentOpen(false)} onCitation={onCitation}
             onBacklinks={updateBacklinks} focusMessageId={focusMessageId} />
         </div>
