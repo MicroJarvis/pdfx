@@ -1,4 +1,4 @@
-import { cloneElement, createElement, isValidElement, useEffect, useMemo, useRef, useState } from "react";
+import { cloneElement, createElement, isValidElement, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AnchorHTMLAttributes, ReactNode } from "react";
 import type { Nodes, Root } from "mdast";
 import ReactMarkdown, { type Components } from "react-markdown";
@@ -35,7 +35,10 @@ import type { Document } from "../ipc/pdf";
 import type { EvidencePill } from "../ipc/selection";
 import { groundingTextParts, listBacklinks, type GroundedCitation } from "../ipc/grounding";
 
+import type { AgentDraft } from "./DocumentTabs";
+
 interface AgentSidebarProps {
+  draft?: React.RefObject<AgentDraft>;
   doc: Document;
   documentTitle: string;
   currentPage: number;
@@ -358,6 +361,7 @@ function safeMarkdownUrl(value: string, key: string) {
 
 export function AgentSidebar({
   doc,
+  draft,
   documentTitle,
   currentPage,
   pills,
@@ -369,7 +373,7 @@ export function AgentSidebar({
   focusMessageId,
 }: AgentSidebarProps) {
   const [messages, setMessages] = useState<AgentStoredMessage[]>(() => loadAgentMessages(doc.docId));
-  const [question, setQuestion] = useState("");
+  const [question, setQuestion] = useState(() => draft?.current.question ?? "");
   const [models, setModels] = useState<MagpieModel[]>([]);
   const [settings, setSettings] = useState<MagpieSettings>(emptySettings);
   const [settingsReady, setSettingsReady] = useState(false);
@@ -380,7 +384,7 @@ export function AgentSidebar({
   const [visionCapability, setVisionCapability] = useState<Capability>("unknown");
   const [toolCapability, setToolCapability] = useState<Capability>();
   const [magpieAvailable, setMagpieAvailable] = useState<boolean>();
-  const [autoTools, setAutoTools] = useState(true);
+  const [autoTools, setAutoTools] = useState(() => draft?.current.autoTools ?? true);
   const [busy, setBusy] = useState(false);
   const [contextStatus, setContextStatus] = useState<"ready" | "building" | "unavailable">("ready");
   const [view, setView] = useState<AgentView>("conversation");
@@ -389,22 +393,32 @@ export function AgentSidebar({
   const sessionId = useMemo(() => `session-${doc.docId}`, [doc.docId]);
   const endRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    setMessages(loadAgentMessages(doc.docId));
-    setQuestion("");
-    setStatus("未检测");
-    setSettingsReady(false);
-    setModels([]);
-    setModelId("");
-    setVisionCapability("unknown");
-    setMagpieAvailable(undefined);
-    setToolCapability(undefined);
-    setView("conversation");
-  }, [doc.docId]);
+  useLayoutEffect(() => {
+    if (draft) draft.current = { question, autoTools };
+  }, [question, autoTools, draft]);
 
-  useEffect(() => () => {
-    if (pendingRender.current?.timer !== undefined) window.clearTimeout(pendingRender.current.timer);
-  }, []);
+  // Viewer is keyed by the native grant. Stop the old turn before another
+  // Viewer can consume events, including when the file picker is cancelled.
+  const latestMessages = useRef(messages);
+  useLayoutEffect(() => { latestMessages.current = messages; }, [messages]);
+  useLayoutEffect(() => () => {
+    const pending = pendingRender.current;
+    if (pending?.timer !== undefined) window.clearTimeout(pending.timer);
+    const stream = streamId.current;
+    if (!stream) return;
+    streamId.current = undefined;
+    void cancelAgent(stream).catch(() => {});
+    saveAgentMessages(doc.docId, latestMessages.current.map(message => {
+      if (message.role !== "assistant" || message !== latestMessages.current.at(-1)) return message;
+      return {
+        ...message,
+        text: message.text + (pending?.text ?? ""),
+        ...(pending?.citations ? { citations: pending.citations } : {}),
+        ...(message.process ? { process: message.process.map(item => item.status === "pending"
+          ? { ...item, status: "cancelled" as const } : item) } : {}),
+      };
+    }));
+  }, [doc.docId]);
 
   useEffect(() => {
     saveAgentMessages(doc.docId, messages);
@@ -457,7 +471,6 @@ export function AgentSidebar({
     } catch (error) {
       setMagpieAvailable(false);
       setStatus(errorText(error));
-      onError(error);
     }
   }
 
@@ -642,8 +655,9 @@ export function AgentSidebar({
         streamId: nextStream,
         epoch: doc.epoch,
         messageId: answerId,
-      }, event => consumeEvent(answerId, event));
+      }, event => { if (streamId.current === nextStream) consumeEvent(answerId, event); });
     } catch (error) {
+      if (streamId.current !== nextStream) return;
       updateMessage(answerId, message => ({ ...message, text: `${message.text}\n\n[${errorText(error)}]` }));
       setStatus(errorText(error));
       onError(error);

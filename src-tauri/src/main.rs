@@ -882,6 +882,22 @@ fn tool_call_capability(
     }
 }
 
+// Session identity survives reopening the same PDF. Its tool grants never do.
+fn bind_agent_session(
+    sessions: &mut BTreeMap<String, AgentSession>,
+    next: AgentSession,
+) -> Result<AgentSession, ErrorCode> {
+    if let Some(old) = sessions.get(&next.session_id)
+        && (old.doc_id != next.doc_id
+            || old.epoch > next.epoch
+            || (old.epoch == next.epoch && old.doc_handle != next.doc_handle))
+    {
+        return Err(ErrorCode::StaleHandle);
+    }
+    sessions.insert(next.session_id.clone(), next.clone());
+    Ok(next)
+}
+
 #[tauri::command]
 async fn agent_stream(
     window: WebviewWindow,
@@ -959,9 +975,11 @@ async fn agent_stream(
     let tools_enabled = input.auto_tools && tool_capability == AssistantCapability::Supported;
     let session_state = {
         let mut sessions = runtime.agent_sessions.lock().map_err(|_| ErrorCode::Busy)?;
-        let state = sessions
-            .entry(input.session_id.clone())
-            .or_insert_with(|| AgentSession {
+        // Model discovery awaited IPC. Check the live grant again before binding.
+        host.current_document(input.epoch, &input.doc_handle)?;
+        bind_agent_session(
+            &mut sessions,
+            AgentSession {
                 session_id: input.session_id.clone(),
                 doc_handle: input.doc_handle.clone(),
                 doc_id: document.doc_id.as_str().to_owned(),
@@ -972,24 +990,9 @@ async fn agent_stream(
                 vision_capability,
                 current_page: input.current_page,
                 allowed_pages: (0..document.page_count as u32).collect(),
-                allowed_regions: regions.clone(),
-            });
-        if state.doc_handle != input.doc_handle
-            || state.doc_id != document.doc_id.as_str()
-            || state.epoch != input.epoch
-        {
-            return Err(ErrorCode::StaleHandle);
-        }
-        state.auto_tools = tools_enabled;
-        state.tool_capability = tool_capability;
-        state.vision_capability = vision_capability;
-        state.current_page = input.current_page;
-        // The grant is scoped to the currently opened document. Context Pills
-        // shape the prompt and disclosure, but they do not silently narrow
-        // reads to only the attached pages.
-        state.allowed_pages = (0..document.page_count as u32).collect();
-        state.allowed_regions = regions;
-        state.clone()
+                allowed_regions: regions,
+            },
+        )?
     };
 
     let material = pdfx_assistant::PromptMaterial {
@@ -2321,6 +2324,31 @@ mod agent_tests {
     }
 
     #[test]
+    fn reopened_session_replaces_grants_and_rejects_other_documents_and_late_turns() {
+        let mut sessions = BTreeMap::new();
+        bind_agent_session(&mut sessions, session()).unwrap();
+        let mut next = session();
+        next.doc_handle = "new-handle".into();
+        next.allowed_regions.clear();
+        assert_eq!(
+            bind_agent_session(&mut sessions, next.clone()).unwrap_err(),
+            ErrorCode::StaleHandle
+        );
+        next.epoch += 2;
+        bind_agent_session(&mut sessions, next.clone()).unwrap();
+        next.doc_id = "other".into();
+        next.epoch += 1;
+        for stale in [next, session()] {
+            assert_eq!(
+                bind_agent_session(&mut sessions, stale).unwrap_err(),
+                ErrorCode::StaleHandle
+            );
+        }
+        assert_eq!(sessions["session-1"].doc_handle, "new-handle");
+        assert!(sessions["session-1"].allowed_regions.is_empty());
+    }
+
+    #[test]
     fn paper_library_wire_hides_authorized_absolute_path() {
         let record = PaperRecord {
             doc_id: format!("sha256:{}", "0".repeat(64)),
@@ -3206,6 +3234,17 @@ fn document_epoch(window: WebviewWindow, host: State<'_, Supervisor>) -> Result<
 }
 
 #[tauri::command]
+fn close_document(
+    window: WebviewWindow,
+    host: State<'_, Supervisor>,
+    epoch: u32,
+    doc_handle: String,
+) -> Result<(), ErrorCode> {
+    authorize(&window)?;
+    host.close_document(epoch, &doc_handle)
+}
+
+#[tauri::command]
 fn paper_library_list(
     window: WebviewWindow,
     library: State<'_, PaperLibrary>,
@@ -3719,10 +3758,12 @@ fn main() {
                 .join(std::process::id().to_string());
             #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
             let cache = app.path().app_cache_dir()?.join("text");
+            #[cfg(all(debug_assertions, feature = "reader-smoke"))]
+            let catalog = cache.join("papers.sqlite");
+            #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
+            let catalog = app.path().app_cache_dir()?.join("papers.sqlite");
             app.manage(engine.with_cache(cache));
-            app.manage(PaperLibrary::new(
-                app.path().app_cache_dir()?.join("papers.sqlite"),
-            ));
+            app.manage(PaperLibrary::new(catalog));
             Ok(())
         })
         .manage(GatewayRuntime::default())
@@ -3785,6 +3826,7 @@ fn main() {
         paper_library_update_progress,
         paper_library_remove,
         open_document,
+        close_document,
         render_page,
         crop_region,
         select_text,
@@ -3815,6 +3857,7 @@ fn main() {
         paper_library_remove,
         index_viewport,
         open_document,
+        close_document,
         render_page,
         crop_region,
         select_text,

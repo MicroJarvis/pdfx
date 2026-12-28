@@ -11,8 +11,8 @@ import { expect, it } from "vitest";
 const chrome = [process.env.CHROME_BIN, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "/usr/bin/google-chrome", "/usr/bin/chromium"].find(path => path && existsSync(path));
 
-// Use real CSS geometry and hit testing. One synthetic page, isolated profiles, no web server.
-it.runIf(chrome)("keeps the PDF, translation and Agent accessible and gates crop transmission", async () => {
+// Use real CSS geometry and hit testing. Small synthetic documents, isolated profiles, no web server.
+it.runIf(chrome)("keeps tabs isolated, resizes the left dock and preserves translation, consent and backlinks", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pdfx-translate-"));
   try {
     await build({
@@ -26,11 +26,11 @@ it.runIf(chrome)("keeps the PDF, translation and Agent accessible and gates crop
     });
     const page = join(dir, "index.html");
     await writeFile(page, '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="style.css"><div id="root"></div><script src="app.js"></script>');
-    for (const width of [1360, 1024, 840]) {
+    for (const width of [901, 640, 900, 1360, 1024, 840]) {
       const { stdout } = await promisify(execFile)(chrome, [
         "--headless", "--no-first-run", "--disable-background-networking",
-        "--user-data-dir=" + join(dir, String(width)), "--window-size=" + width + ",800",
-        "--dump-dom", "--virtual-time-budget=6000", pathToFileURL(page).href,
+        "--user-data-dir=" + join(dir, String(width)), "--window-size=" + width + (width === 640 ? ",480" : ",800"),
+        "--dump-dom", "--virtual-time-budget=14000", pathToFileURL(page).href,
       ], { timeout: 15000 });
       expect(stdout.match(/data-result="([^"]+)"/)?.[1], "width " + width + " " + stdout.slice(0, 400)).toEqual("pass");
     }

@@ -3,56 +3,63 @@ import { filterPapers, paperProgress, type PaperRecord } from "../ipc/library";
 
 interface PaperLibraryListProps {
   records: PaperRecord[];
-  currentDocId: string | undefined;
-  onOpen: (record: PaperRecord) => void;
+  busy: boolean;
+  desktop: boolean;
+  onOpen: (record?: PaperRecord) => void;
   onRename: (record: PaperRecord, title: string) => void;
   onRemove: (record: PaperRecord) => void;
 }
 
-export function PaperLibraryList({ records, currentDocId, onOpen, onRename, onRemove }: PaperLibraryListProps) {
-  const [collapsed, setCollapsed] = useState(false);
+export function PaperLibraryList({ records, busy, desktop, onOpen, onRename, onRemove }: PaperLibraryListProps) {
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<string>();
   const [draft, setDraft] = useState("");
   const visible = useMemo(() => filterPapers(records, query), [records, query]);
 
-  const beginRename = (record: PaperRecord) => {
-    setEditing(record.docId);
-    setDraft(record.title);
-  };
-  const finishRename = (record: PaperRecord) => {
-    setEditing(undefined);
-    const title = draft.trim();
-    if (title && title !== record.title) onRename(record, title);
-  };
-
-  return <aside className={`paper-library${collapsed ? " collapsed" : ""}`} aria-label="论文列表">
-    <header className="paper-library-header">
-      {!collapsed && <strong>论文列表</strong>}
-      <button type="button" aria-label={collapsed ? "展开论文列表" : "折叠论文列表"}
-        onClick={() => setCollapsed(value => !value)}>{collapsed ? "›" : "‹"}</button>
-    </header>
-    {!collapsed && <>
-      <div className="paper-library-search">
-        <input aria-label="搜索论文标题或文件名" value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索标题或文件名" />
-      </div>
-      <div className="paper-library-items">
-        {visible.length === 0 && <p className="paper-library-empty">暂无已浏览论文</p>}
-        {visible.map(record => <article key={record.docId} className={`paper-library-item${record.docId === currentDocId ? " current" : ""}${record.pathExists ? "" : " missing"}`}>
-          <button type="button" className="paper-library-open" onClick={() => onOpen(record)}>
-            <strong>{record.title}</strong>
-            <small>{record.fileName} · {paperProgress(record)}{record.pathExists ? "" : " · 文件缺失，点击重新定位"}</small>
-          </button>
-          <div className="paper-library-actions">
-            {editing === record.docId ? <input autoFocus aria-label={`编辑 ${record.title}`} value={draft}
-              onChange={event => setDraft(event.target.value)}
-              onBlur={() => finishRename(record)}
-              onKeyDown={event => { if (event.key === "Enter") finishRename(record); if (event.key === "Escape") setEditing(undefined); }} /> :
-              <button type="button" aria-label={`重命名 ${record.title}`} onClick={() => beginRename(record)}>改名</button>}
-            <button type="button" aria-label={`移除 ${record.title}`} onClick={() => onRemove(record)}>移除</button>
-          </div>
-        </article>)}
-      </div>
-    </>}
-  </aside>;
+  return <main className="paper-library" aria-label="文献库">
+    <div className="library-heading">
+      <h1>文献库</h1>
+      <button className="open" disabled={busy || !desktop} onClick={() => onOpen()}>
+        {busy ? "请稍候…" : "打开 PDF"}</button>
+    </div>
+    <div className="library-tools">
+      <span>共 {records.length} 篇文献</span>
+      <small>{desktop ? "仅移除文献库记录，原 PDF 始终只读。" : "请在桌面应用中打开 PDF。"}</small>
+      <input type="search" aria-label="搜索论文标题或文件名" value={query}
+        onChange={event => { setQuery(event.target.value); setEditing(undefined); }} placeholder="搜索标题或文件名" />
+    </div>
+    <div className="library-items">
+      <table>
+        <thead><tr><th>标题</th><th>文件名</th><th>阅读进度</th><th>操作</th></tr></thead>
+        <tbody>{visible.map(record => <tr key={record.docId}>
+          <td>{editing === record.docId
+            ? <form onSubmit={event => {
+              event.preventDefault();
+              const title = draft.trim();
+              if (title && title !== record.title) onRename(record, title);
+              setEditing(undefined);
+            }}>
+              <input autoFocus aria-label={`编辑 ${record.title}`} value={draft} maxLength={512}
+                onChange={event => setDraft(event.target.value)}
+                onKeyDown={event => { if (event.key === "Escape") setEditing(undefined); }} />
+              <button disabled={busy || !draft.trim()}>保存</button>
+              <button type="button" onClick={() => setEditing(undefined)}>取消</button>
+            </form>
+            : <button className="paper-library-open" title={record.title} disabled={busy} onClick={() => onOpen(record)}>
+              {record.title}
+              {!record.pathExists && <small>文件缺失，点击重新定位</small>}
+            </button>}</td>
+          <td title={record.fileName}>{record.fileName}</td>
+          <td><progress value={record.pageIndex + 1} max={record.pageCount} aria-label={paperProgress(record)} />
+            <small>{paperProgress(record)}</small></td>
+          <td>
+            <button disabled={busy} aria-label={`重命名 ${record.title}`}
+              onClick={() => { setEditing(record.docId); setDraft(record.title); }}>改名</button>
+            <button disabled={busy} aria-label={`从文献库移除 ${record.title}`} onClick={() => onRemove(record)}>移除</button>
+          </td>
+        </tr>)}</tbody>
+      </table>
+      {!visible.length && <p className="paper-library-empty">{records.length ? "没有匹配的文献" : "打开本地 PDF 后，文献和阅读进度会显示在这里。"}</p>}
+    </div>
+  </main>;
 }
