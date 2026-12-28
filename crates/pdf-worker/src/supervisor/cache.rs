@@ -3,18 +3,22 @@
 use super::Document;
 use pdfx_contracts::ErrorCode;
 use pdfx_paper::academic::{AcademicIndex, PARSER_VERSION};
-use pdfx_paper::{MAX_BYTES, PageText, decode, encode};
+use pdfx_paper::{Layout, MAX_BYTES, PageText, decode, encode};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Result, Transaction, TransactionBehavior, params,
 };
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-const VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-4";
+// The original paper-4 rows lack the object bounds needed for safe masking.
+// A distinct key rebuilds both text and academic results on first reopen.
+const VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-4/mask-1";
+type CachedPage = (PageText, Vec<[f64; 4]>);
 const GEOMETRY: &str = "visual-normalized-v1";
 
 /// A single writer for the app, with no snapshot or authorization retained.
@@ -134,7 +138,7 @@ impl Cache<'_> {
         )
     }
 
-    pub fn read(&self, id: u32) -> Result<PageText> {
+    pub fn read(&self, id: u32) -> Result<CachedPage> {
         self.db.query_row(
             "SELECT body,digest,logical_text FROM text_page WHERE cache_key=?1
              AND page_index=?2 AND geometry_version=?3 AND length(body)<=?4",
@@ -149,13 +153,19 @@ impl Cache<'_> {
                 }
                 let raw = lz4_flex::decompress_size_prepended(data)
                     .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                let page: PageText = decode(&raw).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                let (page, graphics): CachedPage =
+                    decode(&raw).map_err(|_| rusqlite::Error::InvalidQuery)?;
                 page.validate(id)
                     .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                if page.text != r.get_ref(2)?.as_str()? {
+                if page.text != r.get_ref(2)?.as_str()?
+                    || graphics.len() > crate::wire::MAX_GRAPHICS * 2
+                    || graphics
+                        .iter()
+                        .any(|&r| pdfx_contracts::Rect::try_from(r).is_err())
+                {
                     return Err(rusqlite::Error::InvalidQuery);
                 }
-                Ok(page)
+                Ok((page, graphics))
             },
         )
     }
@@ -163,6 +173,7 @@ impl Cache<'_> {
     pub fn stage(
         &mut self,
         pages: &[std::sync::Arc<PageText>],
+        layouts: &BTreeMap<u32, Layout>,
         academic: Option<&AcademicIndex>,
     ) -> Result<Transaction<'_>> {
         let tx = self
@@ -186,7 +197,8 @@ impl Cache<'_> {
         let mut insert =
             tx.prepare("INSERT OR REPLACE INTO text_page VALUES (?1,?2,?3,?4,?5,?6,unixepoch())")?;
         for page in pages {
-            let raw = encode(page.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let raw = encode(&(page.as_ref(), &layouts[&page.page_index].graphics))
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
             let data = lz4_flex::compress_prepend_size(&raw);
             if data.len() > MAX_BYTES {
                 return Err(rusqlite::Error::InvalidQuery);

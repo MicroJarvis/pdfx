@@ -66,6 +66,7 @@ async fn mixed_page_graphics() {
     let before = sha256(&bytes);
     let doc = open(&h, 1, path.clone()).await.unwrap();
     let mut violations = vec![];
+    let mut cold_limits = Vec::new();
     for i in 0..4 {
         wait(&h, &doc, i + 1, i, true).await;
         let page = h.text_page(1, &doc.doc_handle, i).unwrap();
@@ -81,6 +82,12 @@ async fn mixed_page_graphics() {
         let blocks = h
             .translation_blocks(1, &doc.doc_handle, doc.doc_id.as_str(), i)
             .unwrap();
+        cold_limits.push(
+            blocks
+                .iter()
+                .flat_map(|b| b.limits.iter().copied())
+                .collect::<Vec<_>>(),
+        );
         let info = &doc.pages[i as usize];
         let mut chart = [40. / 440., 145. / 560., 400. / 440., 415. / 560.];
         for _ in 0..i {
@@ -142,7 +149,7 @@ async fn mixed_page_graphics() {
             let data: Vec<_> = blocks
                 .iter()
                 .map(|b| {
-                    json!({"source":b.source, "bbox":b.bbox, "lines":b.lines,
+                    json!({"source":b.source, "bbox":b.bbox, "lines":b.lines,"limits":b.limits,
                     "turn":b.turn, "heading":b.heading})
                 })
                 .collect();
@@ -161,15 +168,118 @@ async fn mixed_page_graphics() {
             .translation_blocks(2, &warm.doc_handle, warm.doc_id.as_str(), i)
             .unwrap();
         assert_eq!(blocks.len(), 3);
+        assert_eq!(
+            blocks
+                .iter()
+                .flat_map(|b| b.limits.iter().copied())
+                .collect::<Vec<_>>(),
+            cold_limits[i as usize]
+        );
         assert!(blocks.iter().all(|b| {
             ["Measuring model", "We compare", "Figure 1."]
                 .iter()
                 .any(|prefix| b.source.starts_with(prefix))
         }));
     }
+    // Simulate a complete pre-hotfix key. Its stale pages cannot be reused.
+    let db = rusqlite::Connection::open(dir.join("cache.sqlite")).unwrap();
+    for table in ["text_page", "academic_index"] {
+        db.execute(
+            &format!("UPDATE {table} SET cache_key=replace(cache_key,'/mask-1/','/')"),
+            [],
+        )
+        .unwrap();
+    }
+    let reopened = open(&h, 3, path.clone()).await.unwrap();
+    assert!(!wait(&h, &reopened, 1, 0, true).await.cached);
     let after = sha256(&fs::read(path).unwrap());
     println!("mixed.pdf before={before} after={after}");
     assert_eq!(before, after);
     assert_eq!(violations, [0; 4]);
     h.reset();
+}
+
+// Inputs are isolated pages named <paper>-<page>-<turn>.pdf. Repeating a
+// page in one document would flag its footnotes as running headers.
+// No translation service, JS-side layout or filtering of native candidates.
+#[tokio::test]
+#[ignore = "requires PDFX_ROTATED_PAGES and PDFX_RASTER_DIR"]
+async fn export_rotated_papers() {
+    let input = PathBuf::from(std::env::var_os("PDFX_ROTATED_PAGES").unwrap());
+    let output = PathBuf::from(std::env::var_os("PDFX_RASTER_DIR").unwrap());
+    for file in fs::read_dir(input).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "pdf") {
+            continue;
+        }
+        let (sample, turn) = path
+            .file_stem()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .rsplit_once('-')
+            .unwrap();
+        let out = output.join(sample);
+        fs::create_dir_all(&out).unwrap();
+        let (h, _) = host();
+        let doc = open(&h, 1, path.clone()).await.unwrap();
+        assert_eq!(doc.page_count, 1);
+        let i = 0;
+        assert_eq!(doc.pages[0].pdf_rotate, turn.parse::<u16>().unwrap() * 90);
+        {
+            wait(&h, &doc, i + 1, i, true).await;
+            let page = h.text_page(1, &doc.doc_handle, i).unwrap();
+            page.validate(i).unwrap();
+            let blocks = h
+                .translation_blocks(1, &doc.doc_handle, doc.doc_id.as_str(), i)
+                .unwrap();
+            let data: Vec<_> = blocks.iter().map(|b| json!({"source":b.source,"bbox":b.bbox,"lines":b.lines,"limits":b.limits,"turn":b.turn,"heading":b.heading})).collect();
+            let args = Render {
+                page_index: i,
+                view_rev: 1,
+                zoom: 0.75,
+                dpr: 1.,
+                tile_origin: [0, 0],
+            };
+            let Output::Rendered(bitmap, rgba) = h
+                .execute(
+                    key(1, i + 1),
+                    Action::Render {
+                        doc_handle: doc.doc_handle.clone(),
+                        args,
+                    },
+                    Duration::from_secs(10),
+                )
+                .await
+                .unwrap()
+                .result
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(bitmap.full_size, [bitmap.width, bitmap.height]);
+            fs::write(
+                out.join(format!("{turn}.json")),
+                json!({"page":doc.pages[i as usize],"blocks":data,"raster":bitmap.full_size})
+                    .to_string(),
+            )
+            .unwrap();
+            fs::write(
+                out.join(format!("{turn}.raw.json")),
+                serde_json::to_vec(&*page).unwrap(),
+            )
+            .unwrap();
+            fs::write(out.join(format!("{turn}.rgba")), rgba).unwrap();
+        }
+        let warm = open(&h, 2, path.clone()).await.unwrap();
+        {
+            assert!(wait(&h, &warm, i + 1, i, true).await.cached);
+            let page = h.text_page(2, &warm.doc_handle, i).unwrap();
+            assert_eq!(
+                serde_json::to_vec(&*page).unwrap(),
+                fs::read(out.join(format!("{turn}.raw.json"))).unwrap()
+            );
+        }
+        h.reset();
+    }
 }

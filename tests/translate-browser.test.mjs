@@ -1,3 +1,4 @@
+import { regions } from "./mask-regions.js";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
@@ -46,23 +47,55 @@ it.runIf(chrome)("keeps tabs isolated, resizes the left dock and preserves trans
   }), 60000);
 
 it.runIf(chrome)("uses one accessible sidebar switch and four dock views", () =>
-  withFixture((dir, page) => withPointerPage(dir, page, async ({ evaluate, pointer }) => {
-    expect(await evaluate(`Boolean(document.querySelector('[role="tablist"][aria-label="侧栏视图"]'))`)).toBe(true);
-    expect(await evaluate(`document.querySelectorAll('.agent-dock-tab').length`)).toBe(4);
-    expect(await evaluate(`document.querySelectorAll('.sidebar-modes').length`)).toBe(0);
-    await pointer('.agent-dock-tab:nth-child(2)');
-    expect(await evaluate(`document.querySelector('.agent-dock-tab:nth-child(2)').ariaSelected`)).toBe("true");
-    expect(await evaluate(`document.querySelector('#reader-sidebar-panel').ariaLabel`)).toBe("目录");
-    await evaluate(`document.querySelector('.agent-dock-tab:nth-child(1)').focus()`);
-    await evaluate(`document.querySelector('.agent-dock-tab:nth-child(1)').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
-    expect(await evaluate(`document.querySelector('.agent-dock-tab:nth-child(2)').ariaSelected`)).toBe("true");
-    await pointer('[aria-label="收起侧栏"]');
-    expect(await evaluate(`Boolean(document.querySelector('.agent-dock'))`)).toBe(false);
-    expect(await evaluate(`document.querySelector('nav button[aria-expanded]').ariaPressed`)).toBe("false");
-    await pointer('nav button[aria-expanded]');
-    expect(await evaluate(`document.querySelector('.agent-dock').getAttribute('aria-label')`)).toBe(null);
-    expect(await evaluate(`document.querySelector('nav button[aria-expanded]').ariaPressed`)).toBe("true");
-  })));
+  withFixture(async (dir, page) => {
+    for (const width of [1360,640]) await withPointerPage(dir,page,async ({evaluate,resize,pointer,press}) => {
+      await resize(width,960);
+      const toggle="nav button[aria-expanded]";
+      const tab = i => ".agent-dock-tab:nth-child("+i+")";
+      const state = () => evaluate(`(() => {
+        const toolbar=document.querySelector("nav button[aria-expanded]");
+        const dock=document.querySelector(".agent-dock");
+        return { name:toolbar.textContent, open:[toolbar.ariaPressed,toolbar.ariaExpanded,!!dock],
+          toggles:document.querySelectorAll("nav button[aria-expanded]").length,
+          modes:document.querySelectorAll(".sidebar-modes button").length,
+          tabs:document.querySelectorAll('.agent-dock [role=tab]').length,
+          close:[...document.querySelectorAll(".agent-dock button")].filter(b=>b.textContent==="收起").length,
+          active:document.querySelector('.agent-dock [aria-selected=true]')?.textContent,
+          panel:document.querySelector('#reader-sidebar-panel')?.ariaLabel,
+          draft:document.querySelector(".annotation-editor textarea")?.value,
+          agent:!!document.querySelector("#agent-message-reply"),
+          stacked:dock?.getBoundingClientRect().top>=document.querySelector(".viewport").getBoundingClientRect().bottom };
+      })()`);
+      const opened={name:"侧栏",open:["true","true",true],toggles:1,modes:0,tabs:4,close:1,stacked:width<=900};
+      const closed={open:["false","false",false],tabs:0,close:0};
+      console.log("sidebar",width,JSON.stringify(await state()));
+      expect(await state()).toMatchObject(opened);
+      const labels=["AI 问答","目录","图表与公式","批注"];
+      for (const [i,label] of labels.entries()) {
+        await pointer(tab(i+1));
+        expect(await state()).toMatchObject({...opened,active:label,panel:label});
+      }
+      for (const [key,index] of [["ArrowRight",0],["ArrowLeft",3],["Home",0],["ArrowRight",1],["End",3]]) {
+        await press(key);
+        expect(await state()).toMatchObject({active:labels[index],panel:labels[index]});
+      }
+      await pointer('[aria-label="收起侧栏"]');
+      expect(await state()).toMatchObject(closed);
+      await pointer(toggle);
+      expect(await state()).toMatchObject({...opened,active:"批注"});
+      await pointer(toggle);
+      expect(await state()).toMatchObject(closed);
+      await evaluate('document.querySelector(".page-backlink").scrollIntoView({block:"center"})');
+      await pointer(".page-backlink");
+      expect(await state()).toMatchObject({...opened,active:"AI 问答",agent:true});
+      await pointer(".annotate-answer");
+      expect(await state()).toMatchObject({...opened,active:"批注",draft:"Reply"});
+      console.log("sidebar routes",width,JSON.stringify(await state()));
+      await evaluate('document.querySelector(".page-backlink").scrollIntoView({block:"center"})');
+      await pointer(".page-backlink");
+      expect(await state()).toMatchObject({...opened,active:"AI 问答",agent:true});
+    },"?sidebar");
+  }),30000);
 
 // A private pipe lets Chrome generate trusted pointerdown/up/click and capture
 // events in browser order without a network listener or a driver dependency.
@@ -113,8 +146,7 @@ async function withPointerPage(dir, page, run, query = "?pointer") {
     await mouse("mouseReleased", endX ?? x, 0);
     await settle();
   };
-  const arrow = async key => {
-    await evaluate('document.querySelector(".pane-resizer").focus()');
+  const press = async key => {
     for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key });
     await settle();
   };
@@ -129,7 +161,11 @@ async function withPointerPage(dir, page, run, query = "?pointer") {
       if (process.env.PDFX_TEST_SCREENSHOTS) await writeFile(join(process.env.PDFX_TEST_SCREENSHOTS, name + ".png"), Buffer.from(data, "base64"));
       return data;
     };
-    await run({ evaluate, resize, pointer, arrow, screenshot });
+    const arrow = async key => {
+      await evaluate('document.querySelector(".pane-resizer").focus()');
+      await press(key);
+    };
+    await run({ evaluate, resize, pointer, arrow, press, screenshot });
   } finally {
     child.kill();
     await exited;
@@ -429,34 +465,52 @@ it.runIf(chrome)("leaves a run spanning two background colors uncovered even wit
 it.runIf(chrome && process.platform === "darwin" && process.arch === "arm64")(
   "preserves real PDFium chart pixels in both translation modes at all four rotations", () =>
   withFixture(async (dir,page) => {
-    const source = join(dir,"mixed");
-    await promisify(execFile)("cargo", ["test","--offline","--locked","-p","pdfx-pdf-worker","--test","index",
-      "mixed_page_graphics","--","--nocapture"], { env:{...process.env,PDFX_MIXED_DIR:source} });
-    await withPointerPage(dir,page,async ({evaluate,resize,pointer,screenshot}) => {
-      const pause=()=>evaluate("new Promise(resolve => setTimeout(resolve, 250))");
-      for (let turn=0;turn<4;turn++) {
-        const metadata = await readFile(join(source,turn+".json"),"utf8");
-        const rgba = (await readFile(join(source,turn+".rgba"))).toString("base64");
-        await resize(turn%2 ? 1139 : 989, 1000);
-        await evaluate('fixture.loadMixed('+metadata+',"'+rgba+'")');
-        for (const mode of [2,3]) {
-          if (mode===3) await resize(1420, 1000);
-          await pointer(".translation-modes button:nth-child("+mode+")");
-          await pause();
-          await evaluate('(()=>{const main=document.querySelector("main");main.scrollTop=(main.scrollHeight-main.clientHeight)/2})()');
-          await pause();
-          expect(await evaluate('!!document.querySelector(\'[aria-label="PDF 原址译文"] canvas[data-view]\')')).toBe(true);
-          const name="mixed-"+(90*turn)+(mode===2 ? "-inplace" : "-dual");
-          const painted=await screenshot(name);
-          await evaluate('document.querySelectorAll(".page-paragraph").forEach(el => el.style.visibility="hidden")');
-          const original=await screenshot(name+"-original");
-          await evaluate('document.querySelectorAll(".page-paragraph").forEach(el => el.style.visibility="")');
-          const metrics=await evaluate('fixture.compare("'+original+'","'+painted+'")');
-          console.log(name, JSON.stringify(metrics));
-          expect.soft(metrics).toMatchObject({visible:true,angle:turn*90,chartMasks:0,changed:0,translated:[true,true,true]});
-          expect.soft(metrics.area).toBeGreaterThan(40000);
-          expect.soft(metrics.exterior).toBeGreaterThan(200);
+    const exported = process.env.PDFX_RASTER_DIR;
+    const root = exported ?? dir;
+    if (!exported) await promisify(execFile)("cargo", ["test","--offline","--locked","-p","pdfx-pdf-worker","--test","index",
+      "mixed_page_graphics","--","--nocapture"], { env:{...process.env,PDFX_MIXED_DIR:join(root,"mixed")} });
+    for (const sample of exported ? Object.keys(regions) : ["mixed"]) {
+      const source=join(root,sample);
+      await withPointerPage(dir,page,async ({evaluate,resize,pointer,screenshot}) => {
+        const pause=()=>evaluate("new Promise(resolve => setTimeout(resolve, 160))");
+        for (let turn=0;turn<4;turn++) {
+          const metadata = JSON.parse(await readFile(join(source,turn+".json"),"utf8"));
+          const rgba = (await readFile(join(source,turn+".rgba"))).toString("base64");
+          const real=sample!=="mixed";
+          await resize(real ? (turn%2 ? 1261 : 1073) : (turn%2 ? 1139 : 989), real ? 1320 : 1000);
+          await evaluate('fixture.loadMixed('+JSON.stringify({...metadata,regions:regions[sample]})+',"'+rgba+'")');
+          for (const mode of [2,3]) {
+            if (mode===3) await resize(real ? 1650 : 1420, real ? 1320 : 1000);
+            await pointer(".translation-modes button:nth-child("+mode+")");
+            await pause();
+            await evaluate('(()=>{const main=document.querySelector("main");main.scrollTop=(main.scrollHeight-main.clientHeight)/2})()');
+            await pause();
+            const name=sample+"-"+(90*turn)+(mode===2 ? "-inplace" : "-dual");
+            const painted=await screenshot(name);
+            await evaluate(`document.head.appendChild(document.createElement("style")).textContent =
+              ".page-ink { overflow:visible !important }"`);
+            const unclipped=await screenshot(name+"-unclipped");
+            await evaluate(`document.head.lastElementChild.textContent =
+              ".page-ink span,.page-ink::after { visibility:hidden }"`);
+            const masked=await screenshot(name+"-mask");
+            await evaluate('document.querySelectorAll(".page-paragraph").forEach(el => el.style.visibility="hidden")');
+            const original=await screenshot(name+"-original");
+            await evaluate('document.head.lastElementChild.remove();document.querySelectorAll(".page-paragraph").forEach(el => el.style.visibility="")');
+            const metrics=await evaluate('fixture.compare("'+original+'","'+masked+'","'+painted+'","'+unclipped+'")');
+            console.log(name, JSON.stringify(metrics));
+            if (exported) await writeFile(join(root,name+".json"), JSON.stringify(metrics));
+            expect.soft(metrics,name).toMatchObject({visible:true,angle:turn*90,chartMasks:0,changed:0,clipped:0,ruleDamage:0,residual:0,orphan:0});
+            if (regions[sample].rules) expect.soft(metrics.ruleInk,name).toBeGreaterThan(60);
+            expect.soft(metrics.rendered,name).toBe(metrics.candidates);
+            expect.soft(metrics.lines,name).toBe(metrics.expected);
+            expect.soft(metrics.translatedInk,name).toBeGreaterThan(100);
+            expect.soft(metrics.source,name).toBeGreaterThan(500);
+            if (!real) {
+              expect.soft(metrics.translated).toEqual([true,true,true]);
+              expect.soft(metrics.area).toBeGreaterThan(40000);
+            }
+          }
         }
-      }
-    });
-  }), 120000);
+      });
+    }
+  }), 240000);

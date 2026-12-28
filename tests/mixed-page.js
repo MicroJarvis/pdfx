@@ -1,13 +1,13 @@
 // PDFium supplied both the painted tile and every candidate, including any
 // false positives. Translate every candidate (no test-side graphics filter).
-export function mixedPage({ page, chart, blocks }, rgba, route, packet) {
+export function mixedPage({ page, blocks, raster, regions }, rgba, route, packet) {
   const image = document.createElement("canvas");
-  image.width = page.width;
-  image.height = page.height;
-  image.getContext("2d").putImageData(new ImageData(Uint8ClampedArray.from(atob(rgba), c => c.charCodeAt(0)), page.width), 0, 0);
+  image.width = raster?.[0] ?? page.width;
+  image.height = raster?.[1] ?? page.height;
+  image.getContext("2d").putImageData(new ImageData(Uint8ClampedArray.from(atob(rgba), c => c.charCodeAt(0)), image.width), 0, 0);
   const translations = ["衡量模型性能", "我们比较三组实验结果。", "图一：三组实验的得分。"];
   const translated = blocks.map(({ source, ...block }, i) => ({ ...block, hash: String(i), terms: "",
-    cached: translations[["Measuring", "We compare", "Figure"].findIndex(prefix => source.startsWith(prefix))] ?? "误盖图表" }));
+    cached: raster ? "研究表明该方法提高了模型精度。".repeat(Math.ceil(source.length / 42)).slice(0,Math.max(2,Math.floor(source.length / 3))) : translations[["Measuring", "We compare", "Figure"].findIndex(prefix => source.startsWith(prefix))] ?? "误盖图表" }));
   return {
     // Present each native orientation as an isolated one-page paper.
     doc: { docId: "sha256:" + String(page.pageIndex+1).repeat(64), pageCount: 1,
@@ -22,14 +22,20 @@ export function mixedPage({ page, chart, blocks }, rgba, route, packet) {
       g.drawImage(image,-tileOrigin[0],-tileOrigin[1],...fullSize);
       return packet(key, { pageIndex: 0, viewRev, tileOrigin, fullSize, width, height },g.getImageData(0,0,width,height).data);
     },
-    async compare(original, painted) {
+    async compare(original, masked, painted, unclipped) {
       const section = document.querySelector('[aria-label="PDF 原址译文"] section');
       const r = section.getBoundingClientRect();
-      const [l,t,u,b] = chart.map((n,i) => i%2 ? r.top+n*r.height : r.left+n*r.width);
+      const project = ([l,t,u,b]) => {
+        for (let i=0; i<page.pdfRotate; i+=90) [l,t,u,b]=[1000-b,l,1000-t,u];
+        return [r.left+l*r.width/1000, r.top+t*r.height/1000, r.left+u*r.width/1000, r.top+b*r.height/1000];
+      };
+      const labels = regions.text.map(project);
+      const charts = (regions.protected ?? []).map(project);
+      const markers = (regions.markers ?? []).map(([x,y]) => project([x-1,y-1,x+6,y+7]));
       const masks = [...section.querySelectorAll(".page-ink")];
       const inside = masks.filter(el => {
         const a = el.getBoundingClientRect();
-        return a.left<u && a.right>l && a.top<b && a.bottom>t;
+        return charts.some(([l,t,u,b]) => a.left<u && a.right>l && a.top<b && a.bottom>t);
       });
       const pixels = async data => {
         const img=new Image();
@@ -41,17 +47,67 @@ export function mixedPage({ page, chart, blocks }, rgba, route, packet) {
         g.drawImage(img,0,0);
         return new Uint32Array(g.getImageData(0,0,img.width,img.height).data.buffer);
       };
-      const [a,c] = await Promise.all([pixels(original),pixels(painted)]);
-      let area=0,changed=0,exterior=0;
+      const [a,m,c,free] = await Promise.all([pixels(original),pixels(masked),pixels(painted),pixels(unclipped)]);
+      const reference = boxes => {
+        if (!boxes) return null;
+        const paper = document.createElement("canvas");
+        paper.width=image.width; paper.height=image.height;
+        const ctx=paper.getContext("2d");
+        ctx.fillStyle="white"; ctx.fillRect(0,0,paper.width,paper.height);
+        for (let [l,t,u,b] of boxes) {
+          for (let i=0;i<page.pdfRotate;i+=90) {
+            const height=i%180===0 ? 792 : 612;
+            [l,t,u,b]=[height-b,l,height-t,u];
+          }
+          ctx.drawImage(image,l,t,u-l,b-t,l,t,u-l,b-t);
+        }
+        const canvas=document.createElement("canvas");
+        canvas.width=innerWidth; canvas.height=innerHeight;
+        const g=canvas.getContext("2d");
+        g.fillStyle="white"; g.fillRect(0,0,innerWidth,innerHeight);
+        g.drawImage(paper,Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height));
+        return new Uint32Array(g.getImageData(0,0,innerWidth,innerHeight).data.buffer);
+      };
+      const rules=reference(regions.rules);
+      const email=reference(page.pdfRotate===270 ? regions.email270 ?? regions.email : regions.email);
+      let ruleInk=0,ruleDamage=0,unrelated=0,clipped=0;
+      const orphan = new Set();
+      let area=0,changed=0,exterior=0,erased=0,newInk=0,source=0,residual=0,translatedInk=0;
+      const examples=[];
       for (let y=Math.floor(r.top);y<r.bottom;y++) for (let x=Math.floor(r.left);x<r.right;x++) {
         const idx=y*innerWidth+x;
-        if (x>=l && x<u && y>=t && y<b) {
+        const contains = ([l,t,u,b]) => x>=l && x<u && y>=t && y<b;
+        if (charts.some(contains)) {
           area++;
-          if (a[idx]!==c[idx]) changed++;
-        } else if (a[idx]!==c[idx]) exterior++;
+          if (a[idx]!==c[idx] || a[idx]!==m[idx]) changed++;
+        } else if (a[idx]!==c[idx]) {
+          exterior++;
+          if (m[idx]===c[idx]) erased++; else newInk++;
+        }
+        if (c[idx]!==free[idx]) clipped++;
+        const rule = rules && rules[idx]!==0xffffffff && a[idx]!==0xffffffff;
+        if (rule) {
+          ruleInk++;
+          if (m[idx]!==a[idx] || c[idx]!==a[idx]) ruleDamage++;
+        }
+        if (!labels.some(contains)) continue;
+        if (m[idx]!==c[idx]) translatedInk++;
+        // These annotated prose regions have white paper. Count even 254 gray.
+        if (a[idx]===0xffffffff) continue;
+        if (rule || email?.[idx]===a[idx]) { unrelated++; continue; }
+        source++;
+        if (m[idx]!==0xffffffff) {
+          residual++;
+          markers.forEach((box,i) => { if (contains(box)) orphan.add(i); });
+          if (examples.length<4) examples.push([x,y]);
+        }
       }
-      return { angle:page.pdfRotate, zoom:Number(section.closest(".viewport").dataset.zoom), chartMasks:inside.length,
-        area,changed,exterior, translated:translations.map(text => masks.some(el => el.textContent===text)),
+      const rendered = [...section.querySelectorAll(".page-paragraph")].filter(p =>
+        [...p.querySelectorAll(".page-ink span")].some(span => span.textContent.trim())).length;
+      return { rendered, candidates:blocks.length, angle:page.pdfRotate, zoom:Number(section.closest(".viewport").dataset.zoom), chartMasks:inside.length,
+        ruleInk,ruleDamage,unrelated,clipped,rect:[r.left,r.top,r.width,r.height], area,changed,exterior,erased,newInk,source,residual,translatedInk,
+        markers:markers.length,orphan:orphan.size,examples,lines:masks.length,expected:blocks.flatMap(b=>b.lines).length,
+        translated:raster ? undefined : translations.map(text => masks.some(el => el.textContent===text)),
         visible:r.top>=0 && r.bottom<=innerHeight && r.left>=0 && r.right<=innerWidth };
     },
   };

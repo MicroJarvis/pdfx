@@ -7,7 +7,7 @@ import { cancelTranslation, initialTranslation, streamPackets, updateTranslation
 import type { Bounds, visible } from "./layout";
 
 export type Block = {
-  bbox: Rect; lines: Rect[]; turn: number; heading: boolean;
+  bbox: Rect; lines: Rect[]; limits?: Rect[]; turn: number; heading: boolean;
   hash: string; terms: string; cached: string | null;
 };
 type Plan = { geometryVersion: string; pageIndex: number; route: Route; blocks: Block[] };

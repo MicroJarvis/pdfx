@@ -47,7 +47,6 @@ interface AgentSidebarProps {
   pills: EvidencePill[];
   removePill: (id: string) => void;
   onError: (error: unknown) => void;
-  onClose?: () => void;
   onCitation: (citation: GroundedCitation, messageId: string) => void;
   onAnnotate?: ((message: AgentStoredMessage) => void) | undefined;
   onBacklinks: (backlinks: Record<number, string[]>) => void;

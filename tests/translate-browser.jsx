@@ -60,6 +60,7 @@ window.__TAURI_INTERNALS__ = {
       if (["magpie_probe", "magpie_models"].includes(cmd)) full.probe();
     }
     switch (cmd) {
+      case "annotations": return { data:{ docId:opened.at(-1).docId, revision:0, annotations:[] }, recovered:false, backupFailed:false };
       case "document_epoch": return epoch;
       case "open_document": {
         const record = papers.find(p => p.docId === (args.docId ?? pick));
@@ -340,6 +341,7 @@ async function tabs() {
 // The separate pointer fixture drives the actual close buttons and splitter
 // via Chromium input. Only document loading and translation IPC are mocked.
 async function pointerFixture() {
+  if (location.search === "?sidebar") saveAgentMessages(docId, [{ id:"reply",role:"assistant",text:"Reply",createdAt:1 }]);
   await act(async () => createRoot(find("#root")).render(<Reader />));
   await click(".open");
   const closeEvents = [];
@@ -354,7 +356,7 @@ async function pointerFixture() {
       mixed = mixedPage(data, rgba, route, packet);
       await click(".open");
     },
-    compare: (original, painted) => mixed.compare(original,painted),
+    compare: (...images) => mixed.compare(...images),
     typeQuestion: value => type("textarea", value),
     discovery(value) { discovery = value; },
     release() { releaseCatalogue(); },
@@ -524,4 +526,4 @@ async function run() {
   await tabs();
   document.body.dataset.result = "pass";
 }
-(full || location.search === "?pointer" ? pointerFixture() : run()).catch(error => { document.body.dataset.result = String(error); });
+(full || ["?pointer","?sidebar"].includes(location.search) ? pointerFixture() : run()).catch(error => { document.body.dataset.result = String(error); });

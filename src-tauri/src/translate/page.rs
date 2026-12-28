@@ -47,7 +47,7 @@ pub(super) fn plan(
                 budget -= text.len();
                 true
             });
-            json!({"bbox":p.bbox,"lines":p.lines,"turn":p.turn,"heading":p.heading,"hash":b.hash,
+            json!({"bbox":p.bbox,"lines":p.lines,"limits":p.limits,"turn":p.turn,"heading":p.heading,"hash":b.hash,
             "terms":sha256(json!(info.terms).to_string().as_bytes()),"cached":cached})
         })
         .collect();
