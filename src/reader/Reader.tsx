@@ -20,7 +20,7 @@ import { viewportPages } from "./pageQueue";
 import { TranslateBubble } from "./TranslateBubble";
 import { AGENT_PANE_RESIZER_WIDTH, clampAgentPaneWidth, loadAgentPaneWidth, maxAgentPaneWidth, MIN_AGENT_PANE_WIDTH, resetAgentPaneWidth, saveAgentPaneWidth } from "./agentPane";
 import { layout, pageAt, pointsToCss, project, readingPoint, visible, type Bounds, type Layout } from "./layout";
-import { DocumentTabs, openTab, type ReadingState, type PaperTab } from "./DocumentTabs";
+import { DocumentTabs, openTab, persistPosition, portalSource, useReopen, type ReadingState, type PaperTab } from "./DocumentTabs";
 import { PaperLibraryList } from "./PaperLibraryList";
 import { browseReaderMode, escapeReaderMode, isReaderModePressed, toggleReaderMode, type ReaderMode, type SelectableReaderMode } from "./selectionMode";
 import "./citation-portal.css";
@@ -308,6 +308,8 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const [citationRestore, setCitationRestore] = useState<{ point: ReturnType<typeof readingPoint>; manual: number | null; top: number; left: number }>();
   const citationRestoreLock = useRef<{ top: number; left: number } | undefined>(undefined);
   const portalRevision = useRef(0);
+  const reopened = useReopen(doc, initial, setManual, setPortal, portalRevision);
+  const applied = useRef(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [preferredWidth, setPreferredWidth] = useState(() => loadAgentPaneWidth());
   const [workspaceWidth, setWorkspaceWidth] = useState(window.innerWidth);
@@ -349,7 +351,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     const el = ref.current!;
     remember({ ...box, top: el.scrollTop, left: el.scrollLeft });
     const point = saved.current?.point ?? readingPoint(pages, box);
-    return { point, manual, mode, translationMode, sidebarMode, agentOpen, draft: draft.current, annotations: annotations.tab, ...(portal ? { portal } : {}) };
+    return { point, manual, mode, translationMode, sidebarMode, agentOpen, draft: draft.current, annotations: annotations.tab, ...(portal ? { portal: portalSource(portal) } : {}) };
   });
   const changeZoom = (value: React.SetStateAction<number | null>) => {
     // Include even a scroll that hasn't delivered its scroll event yet.
@@ -408,7 +410,8 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     const el = ref.current!;
     // The DOM now has the new height and WebKit may have clamped scrollTop.
     // Restore from the last pre-mutation center, then measure actual travel.
-    const point = saved.current?.point ?? initial?.point;
+    const point = (!applied.current && reopened?.point) || saved.current?.point || initial?.point;
+    if (reopened?.point) applied.current = true;
     if (point) {
       const { top, left } = project(pages, box, point);
       el.scrollTo({ top: Math.round(top), left: Math.round(left), behavior: "instant" });
@@ -429,7 +432,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     saved.current = { pages, box: next, point: actual };
     setBox(next);
     setRestored(true);
-  }, [pages]);
+  }, [pages, reopened?.point]);
 
   useEffect(() => {
     if (!box.width) return;
@@ -541,6 +544,16 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     if (opening || !restored) return;
     void updatePaperProgress(doc.docId, current).catch(onLibraryError);
   }, [doc.docId, current, opening, restored, onLibraryError]);
+  useEffect(() => {
+    if (opening || !restored || !reopened) return;
+    const save = () => {
+      const point = saved.current?.point;
+      if (point) persistPosition(doc.docId, { point, manual, ...(portal ? { portal } : {}) }, onLibraryError);
+    };
+    const timer = window.setTimeout(save, 180);
+    window.addEventListener("pagehide", save);
+    return () => { window.clearTimeout(timer); window.removeEventListener("pagehide", save); };
+  }, [doc.docId, current, manual, portal, opening, restored, reopened, onLibraryError]);
   const onCitation = async (citation: GroundedCitation, messageId: string) => {
     setAgentOpen(true);
     setFocusMessageId(messageId);
@@ -807,7 +820,10 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
           }} />
       </>}
       <div className="reading-split" ref={splitRef}>
-        <div className="pdf-pane">
+        <div className="pdf-pane" onPointerDownCapture={event => {
+          // The draggable Portal header must not capture its close button.
+          if ((event.target as Element).closest(".entity-portal header button")) event.stopPropagation();
+        }}>
           <div className={pair ? "page-pair" : "page-single"}>
             <main ref={ref} className="viewport" data-view={view.viewRev} data-zoom={zoom} data-render-zoom={view.zoom} data-height={pages.height} tabIndex={0} aria-label={translating && !pair ? "PDF 原址译文" : "PDF 原版页面"}>
               {strip(false, translating && !pair)}
@@ -877,9 +893,14 @@ export function Reader() {
   useEffect(() => {
     if (!desktop) return;
     let stop: (() => void) | undefined;
-    void listen("paper-library-changed", () => { void refreshPapers(); }).then(unlisten => { stop = unlisten; });
-    return () => { stop?.(); };
-  }, [desktop, refreshPapers]);
+    let active = true;
+    void listWatchedDirectories().then(roots => { if (active) setDirectories(roots); }).catch(reportLibraryError);
+    void listen("paper-library-changed", () => { void refreshPapers(); }).then(unlisten => {
+      if (active) stop = unlisten;
+      else unlisten();
+    }).catch(reportLibraryError);
+    return () => { active = false; stop?.(); };
+  }, [desktop, refreshPapers, reportLibraryError]);
 
   useEffect(() => {
     void refreshPapers();
@@ -899,6 +920,7 @@ export function Reader() {
     if (switching.current || (action === "tab" && id === doc?.docId)) return;
     switching.current = true;
     const reading = capture.current?.();
+    if (doc && reading) persistPosition(doc.docId, reading, reportLibraryError);
     // Run stream cleanups before invoking native open/close, even for a
     // same-document picker result that reuses the stored transcript.
     flushSync(() => setBusy(true));
@@ -990,7 +1012,7 @@ export function Reader() {
         capture={capture} initial={currentTab?.reading} opening={busy} revoke={revoke} onLibraryError={reportLibraryError} />
     </div> : <PaperLibraryList records={papers} directories={directories} desktop={desktop} busy={busy}
       onOpen={record => void activate(record?.docId, record ? "tab" : "picker")}
-      onRename={(record, title) => void editPaper(record, title)}
+      onMetadataSaved={refreshPapers} onRename={(record, title) => void editPaper(record, title)}
       onRemove={record => void editPaper(record)} onAddDirectory={() => void addDirectory()}
       onRemoveDirectory={id => void removeDirectory(id)} />}
   </div>;

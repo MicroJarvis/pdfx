@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { DocumentTabs, openTab, type PaperTab } from "../src/reader/DocumentTabs";
+import { DocumentTabs, openTab, parseSnapshot, snapshotOf, type PaperTab } from "../src/reader/DocumentTabs";
 import { expect, it } from "vitest";
 import type { Envelope } from "../contracts/bindings";
 import { geometryVersion, pageIndex } from "../src/ipc/region";
@@ -223,4 +223,27 @@ it("recovers an invalid persisted Agent width without poisoning layout storage",
   expect(loadAgentPaneWidth(storage)).toBe(390);
   values.set("pdfx.agent-pane.width.v1", "broken");
   expect(loadAgentPaneWidth(storage)).toBe(390);
+});
+
+it("round-trips fit and custom positions while excluding grant-bound Portal pixels and drafts", () => {
+  const point = { index: 3, x: -.12, y: .41 };
+  const source = { pageIndex: 1, bbox: [.1, .2, .3, .4] as [number, number, number, number], title: "Source" };
+  const portal = { ...source, image: { ...source, width: 12, height: 12, bytes: new Uint8Array([42]) } };
+  for (const manual of [null, 1.2]) {
+    const live = { point, manual, portal, draft: "not persisted", docHandle: "expired" };
+    const snapshot = snapshotOf(live);
+    expect(snapshot).toEqual({ version: 1, point, manual, zoomMode: manual === null ? "fit" : "custom", portal: source });
+    expect(parseSnapshot(snapshot, 5)).toEqual({ point, manual, portal: source });
+  }
+});
+
+it("isolates missing state and unsafe Portal coordinates from an otherwise usable page", () => {
+  const reading = { point: { index: 1, x: 0, y: .5 }, manual: 2 };
+  const state = snapshotOf(reading);
+  expect(parseSnapshot(null, 2)).toBeUndefined();
+  expect(parseSnapshot(state, 1)).toBeUndefined();
+  expect(parseSnapshot({ ...state, manual: Infinity }, 2)?.manual).toBeNull();
+  for (const bbox of [[0, 0, 2, 1], [.5, 0, .1, .2], [0, 0, 1, NaN]]) {
+    expect(parseSnapshot({ ...state, portal: { pageIndex: 0, bbox, title: "Old" } }, 2)).toEqual(reading);
+  }
 });

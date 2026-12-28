@@ -5,12 +5,13 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub mod import;
 pub mod reopen;
+mod search;
 pub mod translation;
 pub mod watch;
 
@@ -83,12 +84,16 @@ impl From<std::io::Error> for StoreError {
 #[derive(Clone)]
 pub struct PaperLibrary {
     path: Arc<PathBuf>,
+    scan_lock: Arc<Mutex<()>>,
+    checked: Arc<Mutex<bool>>,
 }
 
 impl PaperLibrary {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path: Arc::new(path),
+            scan_lock: Arc::default(),
+            checked: Arc::default(),
         }
     }
 
@@ -96,18 +101,22 @@ impl PaperLibrary {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }
-        match self.open_checked() {
+        let mut checked = self.checked.lock().unwrap();
+        match self.open_checked(&mut checked) {
             Ok(connection) => Ok(connection),
             Err(error) if is_corrupt_store(&error) => self.recover_corrupt(),
             Err(error) => Err(error),
         }
     }
 
-    fn open_checked(&self) -> Result<Connection, StoreError> {
+    fn open_checked(&self, checked: &mut bool) -> Result<Connection, StoreError> {
         let connection = Connection::open(&*self.path)?;
         connection.busy_timeout(Duration::from_millis(2500))?;
         migrate(&connection)?;
-        integrity_check(&connection)?;
+        if !*checked {
+            integrity_check(&connection)?;
+            *checked = true;
+        }
         Ok(connection)
     }
 
@@ -152,7 +161,8 @@ impl PaperLibrary {
             "INSERT INTO papers(doc_id,path,title,user_title,page_index,page_count,first_opened,last_opened)
              VALUES(?1,?2,?3,NULL,0,?4,?5,?5)
              ON CONFLICT(doc_id) DO UPDATE SET
-               path=excluded.path,
+               managed=CASE WHEN papers.path=excluded.path THEN papers.managed ELSE 0 END,
+               offline=0,path=excluded.path,
                page_count=excluded.page_count,
                last_opened=excluded.last_opened,
                title=CASE WHEN papers.user_title IS NULL THEN excluded.title ELSE papers.title END",
@@ -211,57 +221,42 @@ impl PaperLibrary {
         }
         let connection = self.connection()?;
         connection.execute(
-            "UPDATE papers SET author=?2 WHERE doc_id=?1",
+            "UPDATE papers SET author=?2,author_custom=1 WHERE doc_id=?1",
             params![doc_id, value],
         )?;
         Ok(())
     }
 
-    pub fn set_index_text(&self, doc_id: &str, text: &str) -> Result<(), StoreError> {
-        let compact = text.chars().filter(|c| !c.is_control()).collect::<String>();
-        let excerpt = compact.chars().take(512).collect::<String>();
-        let connection = self.connection()?;
-        connection.execute(
-            "UPDATE papers SET body_text=?2,body_excerpt=?3 WHERE doc_id=?1",
-            params![doc_id, compact, excerpt],
+    pub fn set_auto_author(&self, doc_id: &str, author: &str) -> Result<(), StoreError> {
+        self.connection()?.execute(
+            "UPDATE papers SET author=?2 WHERE doc_id=?1 AND author_custom=0 AND author<>?2",
+            params![doc_id, author],
         )?;
         Ok(())
     }
 
     pub fn set_tags(&self, doc_id: &str, tags: &[String]) -> Result<(), StoreError> {
-        let tags = tags
-            .iter()
-            .map(|tag| tag.trim())
-            .filter(|tag| !tag.is_empty())
-            .take(32)
-            .map(|tag| tag.chars().filter(|c| !c.is_control()).collect::<String>())
-            .filter(|tag| tag.len() <= 64)
-            .collect::<Vec<_>>();
+        let tags = tags.iter().map(|tag| tag.trim()).collect::<Vec<_>>();
+        if tags.len() > 32
+            || tags.iter().any(|tag| {
+                tag.is_empty() || tag.chars().count() > 64 || tag.chars().any(char::is_control)
+            })
+        {
+            return Err(StoreError::Sql(rusqlite::Error::InvalidParameterName(
+                "tags".into(),
+            )));
+        }
         let connection = self.connection()?;
+        let mut quote = connection.prepare("SELECT json_quote(?1)")?;
+        let encoded = tags
+            .iter()
+            .map(|tag| quote.query_row([tag], |row| row.get::<_, String>(0)))
+            .collect::<Result<Vec<_>, _>>()?;
         connection.execute(
             "UPDATE papers SET tags=?2 WHERE doc_id=?1",
-            params![doc_id, encode_tags(&tags)],
+            params![doc_id, format!("[{}]", encoded.join(","))],
         )?;
         Ok(())
-    }
-
-    pub fn search(&self, query: &str) -> Result<Vec<PaperRecord>, StoreError> {
-        let needle = query.trim().to_lowercase();
-        let mut records = self.list()?;
-        if needle.is_empty() {
-            return Ok(records);
-        }
-        records.retain(|record| {
-            let haystacks = [
-                record.title.to_lowercase(),
-                record.file_name.to_lowercase(),
-                record.author.to_lowercase(),
-                record.tags.join(" ").to_lowercase(),
-                record.excerpt().to_lowercase(),
-            ];
-            haystacks.iter().any(|value| value.contains(&needle))
-        });
-        Ok(records)
     }
 
     pub fn watched_directories(&self) -> Result<Vec<WatchedDirectory>, StoreError> {
@@ -284,17 +279,21 @@ impl PaperLibrary {
     }
 
     pub fn add_directory(&self, path: &Path) -> Result<WatchedDirectory, StoreError> {
-        let root = fs::canonicalize(path)?;
-        if !root.is_dir() {
-            return Err(StoreError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "directory required",
-            )));
+        let _guard = self.scan_lock.lock().unwrap();
+        if fs::symlink_metadata(path)?.file_type().is_symlink() {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
         }
+        let root = fs::canonicalize(path)?;
+        let identity = import::root_identity(&root)?;
         let connection = self.connection()?;
         connection.execute(
-            "INSERT OR IGNORE INTO watched_directories(path) VALUES(?1)",
-            [root.to_string_lossy().as_ref()],
+            "INSERT INTO watched_directories(path,identity) VALUES(?1,?2)
+             ON CONFLICT(path) DO UPDATE SET identity=excluded.identity",
+            params![
+                root.to_str()
+                    .ok_or(std::io::Error::from(std::io::ErrorKind::InvalidInput))?,
+                identity
+            ],
         )?;
         connection
             .query_row(
@@ -308,7 +307,7 @@ impl PaperLibrary {
                         name: Path::new(&path)
                             .file_name()
                             .map(|v| v.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| path),
+                            .unwrap_or_else(|| "文件夹".into()),
                     })
                 },
             )
@@ -316,6 +315,7 @@ impl PaperLibrary {
     }
 
     pub fn remove_directory(&self, id: i64) -> Result<(), StoreError> {
+        let _guard = self.scan_lock.lock().unwrap();
         let connection = self.connection()?;
         connection.execute("DELETE FROM watched_directories WHERE id=?1", [id])?;
         Ok(())
@@ -336,13 +336,15 @@ impl PaperLibrary {
             .query_row(
                 "SELECT reading_state FROM papers WHERE doc_id=?1",
                 [doc_id],
-                |row| row.get(0),
+                |row| row.get::<_, Option<String>>(0),
             )
-            .optional()?;
+            .optional()?
+            .flatten();
         Ok(raw)
     }
 
     pub fn scan_watched(&self) -> Result<LibraryChange, StoreError> {
+        let _guard = self.scan_lock.lock().unwrap();
         self.scan_watched_once()
     }
 
@@ -350,8 +352,7 @@ impl PaperLibrary {
         let connection = self.connection()?;
         connection
             .query_row(
-                "SELECT doc_id,path,title,user_title,page_index,page_count,first_opened,last_opened,author,tags,body_excerpt
-                 FROM papers WHERE doc_id=?1",
+                &format!("{RECORDS} WHERE doc_id=?1"),
                 params![doc_id],
                 record_from_row,
             )
@@ -372,10 +373,8 @@ impl PaperLibrary {
 
     fn list_once(&self) -> Result<Vec<PaperRecord>, StoreError> {
         let connection = self.connection()?;
-        let mut statement = connection.prepare(
-            "SELECT doc_id,path,title,user_title,page_index,page_count,first_opened,last_opened,author,tags,body_excerpt
-             FROM papers ORDER BY last_opened DESC, doc_id ASC",
-        )?;
+        let mut statement =
+            connection.prepare(&format!("{RECORDS} ORDER BY last_opened DESC, doc_id ASC"))?;
         let records = statement
             .query_map([], record_from_row)?
             .collect::<Result<Vec<_>, _>>()?;
@@ -383,13 +382,19 @@ impl PaperLibrary {
     }
 }
 
+// Tags cannot contain control characters, so the separator is unambiguous even
+// for quotes, commas and backslashes decoded by SQLite's JSON parser.
+const RECORDS: &str = "SELECT doc_id,path,title,user_title,page_index,page_count,first_opened,last_opened,author,
+    (SELECT group_concat(value,char(31)) FROM json_each(CASE WHEN json_valid(tags) THEN tags ELSE '[]' END) WHERE type='text'),
+    offline FROM papers";
+
 fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PaperRecord> {
     let path: String = row.get(1)?;
     let tags = row
         .get::<_, Option<String>>(9)?
-        .map(|raw| decode_tags(&raw))
-        .unwrap_or_default();
-    let excerpt = row.get::<_, Option<String>>(10)?;
+        .into_iter()
+        .flat_map(|raw| raw.split('\x1f').map(str::to_owned).collect::<Vec<_>>())
+        .collect();
     Ok(PaperRecord {
         doc_id: row.get(0)?,
         file_name: Path::new(&path)
@@ -402,47 +407,21 @@ fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PaperRecord> {
         page_count: row.get(5)?,
         first_opened: row.get(6)?,
         last_opened: row.get(7)?,
-        path_exists: Path::new(&path).is_file(),
+        path_exists: !row.get::<_, bool>(10)? && Path::new(&path).is_file(),
         path,
         author: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
         tags,
-        match_summary: excerpt
-            .as_ref()
-            .map(|text| text.chars().take(160).collect()),
-        match_source: excerpt.map(|_| "body".into()),
+        match_summary: None,
+        match_source: None,
     })
 }
 
-fn encode_tags(tags: &[String]) -> String {
-    format!(
-        "[{}]",
-        tags.iter()
-            .map(|tag| format!("\"{}\"", tag.replace('\\', "\\\\").replace('"', "\\\"")))
-            .collect::<Vec<_>>()
-            .join(",")
-    )
-}
-
-fn decode_tags(raw: &str) -> Vec<String> {
-    raw.trim_matches(['[', ']'])
-        .split(',')
-        .filter_map(|item| {
-            let value = item.trim().strip_prefix('"')?.strip_suffix('"')?;
-            Some(value.replace("\\\"", "\"").replace("\\\\", "\\"))
-        })
-        .collect()
-}
-
-impl PaperRecord {
-    fn excerpt(&self) -> String {
-        self.match_summary.clone().unwrap_or_default()
-    }
-}
-
 fn migrate(connection: &Connection) -> rusqlite::Result<()> {
-    connection.execute_batch(
-        "PRAGMA journal_mode=WAL;
-         PRAGMA synchronous=NORMAL;
+    connection.execute_batch("PRAGMA synchronous=NORMAL;")?;
+    if connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? >= 2 {
+        return Ok(());
+    }
+    connection.execute_batch("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;
          CREATE TABLE IF NOT EXISTS papers(
            doc_id TEXT PRIMARY KEY,
            path TEXT NOT NULL,
@@ -461,17 +440,50 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
          CREATE INDEX IF NOT EXISTS papers_recent ON papers(last_opened DESC, doc_id ASC);
          CREATE TABLE IF NOT EXISTS watched_directories(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE);",
     )?;
-    for statement in [
-        "ALTER TABLE papers ADD COLUMN author TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE papers ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'",
-        "ALTER TABLE papers ADD COLUMN body_text TEXT",
-        "ALTER TABLE papers ADD COLUMN body_excerpt TEXT",
-        "ALTER TABLE papers ADD COLUMN reading_state TEXT",
-        "ALTER TABLE papers ADD COLUMN managed INTEGER NOT NULL DEFAULT 0",
+    for (table, field, definition) in [
+        ("papers", "author", "TEXT NOT NULL DEFAULT ''"),
+        ("papers", "tags", "TEXT NOT NULL DEFAULT '[]'"),
+        ("papers", "body_text", "TEXT"),
+        ("papers", "body_excerpt", "TEXT"),
+        ("papers", "reading_state", "TEXT"),
+        ("papers", "managed", "INTEGER NOT NULL DEFAULT 0"),
+        ("papers", "offline", "INTEGER NOT NULL DEFAULT 0"),
+        ("papers", "author_custom", "INTEGER NOT NULL DEFAULT 0"),
+        ("watched_directories", "identity", "TEXT"),
     ] {
-        let _ = connection.execute(statement, []);
+        if !connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+            [table, field],
+            |row| row.get::<_, bool>(0),
+        )? {
+            connection.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN {field} {definition}"),
+                [],
+            )?;
+            if field == "author_custom" {
+                connection.execute("UPDATE papers SET author_custom=1 WHERE author<>''", [])?;
+            }
+        }
     }
-    Ok(())
+    // Legacy registrations have no inode. Only bind an unchanged canonical
+    // directory, never follow a redirected path during migration.
+    let roots = connection
+        .prepare("SELECT path FROM watched_directories WHERE identity IS NULL")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for root in roots {
+        if let Ok(identity) = import::root_identity(Path::new(&root)) {
+            connection.execute(
+                "UPDATE watched_directories SET identity=?1 WHERE path=?2",
+                params![identity, root],
+            )?;
+        }
+    }
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS watched_files(
+        path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, doc_id TEXT
+    ); PRAGMA user_version=2; COMMIT;",
+    )
 }
 
 fn integrity_check(connection: &Connection) -> Result<(), StoreError> {
@@ -559,12 +571,14 @@ pub fn extract_metadata_title(bytes: &[u8]) -> Option<String> {
 
 pub fn extract_metadata_author(bytes: &[u8]) -> Option<String> {
     let raw = String::from_utf8_lossy(bytes);
-    let start = raw.find("/Author")? + "/Author".len();
-    let tail = raw[start..].trim_start();
-    let value = tail
-        .strip_prefix('(')
-        .and_then(parse_literal_string)
-        .or_else(|| tail.strip_prefix('<').and_then(parse_hex_string))?;
+    let value = raw.split("/Author").skip(1).find_map(|part| {
+        let tail = part.trim_start();
+        if tail.starts_with('(') {
+            parse_literal_string(tail)
+        } else {
+            tail.strip_prefix('<').and_then(parse_hex_string)
+        }
+    })?;
     let value = value
         .chars()
         .filter(|character| !character.is_control())
@@ -975,7 +989,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("pdfx-library-watch-{}", now_millis()));
         fs::create_dir_all(root.join("nested")).unwrap();
         let pdf = root.join("nested/original.pdf");
-        fs::write(&pdf, b"%PDF immutable test").unwrap();
+        fs::write(&pdf, b"%PDF-1.7 immutable test").unwrap();
         let before = fs::read(&pdf).unwrap();
         let db = root.join("catalog.sqlite");
         let library = PaperLibrary::new(db);
@@ -1004,7 +1018,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         fs::create_dir_all(&outside).unwrap();
         let outside_pdf = outside.join("secret.pdf");
-        fs::write(&outside_pdf, b"secret").unwrap();
+        fs::write(&outside_pdf, b"%PDF-1.7 secret").unwrap();
         std::os::unix::fs::symlink(&outside_pdf, root.join("escape.pdf")).unwrap();
         let library = PaperLibrary::new(root.join("catalog.sqlite"));
         library.add_directory(&root).unwrap();

@@ -72,6 +72,10 @@ window.__TAURI_INTERNALS__ = {
         return packet(key, doc);
       }
       case "close_document": closed.push(args); epoch++; return;
+      case "plugin:event|listen": return 1;
+      case "paper_library_directories": return [];
+      case "paper_library_save_state": localStorage.setItem(args.docId, JSON.stringify(args.state)); return;
+      case "paper_library_load_state": return JSON.parse(localStorage.getItem(args.docId));
       case "paper_library_list": return structuredClone(papers);
       case "paper_library_set_title": papers.find(p => p.docId === args.docId).title = args.title; return;
       case "paper_library_remove": papers.splice(papers.findIndex(p => p.docId === args.docId), 1); return;

@@ -13,8 +13,8 @@ export interface PaperRecord {
   pathExists: boolean;
   author?: string;
   tags?: string[];
-  matchSummary?: string;
-  matchSource?: string;
+  matchSummary?: string | null;
+  matchSource?: string | null;
 }
 
 export interface WatchedDirectory { id: number; name: string }
@@ -40,8 +40,8 @@ export async function listWatchedDirectories(): Promise<WatchedDirectory[]> {
   return invoke<WatchedDirectory[]>("paper_library_directories");
 }
 
-export async function addWatchedDirectory(path: string): Promise<PaperRecord[]> {
-  return invoke<PaperRecord[]>("paper_library_add_directory", { path });
+export async function searchPapers(query: string): Promise<PaperRecord[]> {
+  return invoke<PaperRecord[]>("paper_library_search", { query });
 }
 
 export async function pickWatchedDirectory(): Promise<PaperRecord[]> {

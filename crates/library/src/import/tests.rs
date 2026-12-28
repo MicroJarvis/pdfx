@@ -1,0 +1,318 @@
+use super::*;
+use rusqlite::Connection;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
+
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "pdfx-r2-{}-{}-{}",
+            std::process::id(),
+            now_millis(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        fs::create_dir_all(path.join("a")).unwrap();
+        fs::create_dir_all(path.join("b")).unwrap();
+        Self(path.canonicalize().unwrap())
+    }
+
+    fn library(&self) -> PaperLibrary {
+        PaperLibrary::new(self.0.join("library.sqlite"))
+    }
+
+    fn watch(&self) -> PaperLibrary {
+        let library = self.library();
+        for name in ["a", "b"] {
+            library.add_directory(&self.0.join(name)).unwrap();
+        }
+        library
+    }
+
+    fn pdf(&self, name: &str) -> PathBuf {
+        let path = self.0.join(name);
+        fs::write(&path, b"%PDF-1.7\n/Author (Ada Lovelace)\n%%EOF").unwrap();
+        path
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn restart_move_offline_and_cross_root_rebind_preserve_history_hash_and_mtime() {
+    let f = Fixture::new();
+    let original = f.pdf("a/first.pdf");
+    let sha = sha256(&fs::read(&original).unwrap());
+    let modified = original.metadata().unwrap().modified().unwrap();
+    let id = format!("sha256:{sha}");
+    let library = f.watch();
+    assert_eq!(
+        library.scan_watched().unwrap().added,
+        std::slice::from_ref(&id)
+    );
+    assert_eq!(library.load_reopen_snapshot(&id).unwrap(), None);
+    assert_eq!(library.load_reopen_snapshot("unknown").unwrap(), None);
+    library
+        .upsert_open(&id, &original, 9, "Extracted title")
+        .unwrap();
+    library.set_title(&id, "Custom title").unwrap();
+    library.set_author(&id, "Manual author").unwrap();
+    library
+        .set_tags(&id, &["red,green".into(), r#"a"b\c"#.into()])
+        .unwrap();
+    library.update_progress(&id, 4).unwrap();
+    let state = r#"{"version":1,"point":{"index":4,"x":0,"y":0.5},"manual":1.7,"zoomMode":"custom","portal":{"pageIndex":2,"bbox":[0.2,0.3,0.6,0.9],"title":"Table"}}"#;
+    library.save_reopen_snapshot(&id, state).unwrap();
+    library.set_index_text(&id, "persistent body").unwrap();
+    let outside = f.0.join("away.pdf");
+    fs::rename(original, &outside).unwrap();
+    assert_eq!(
+        library.scan_watched().unwrap().removed,
+        std::slice::from_ref(&id)
+    );
+    assert!(library.scan_changed().unwrap().is_none());
+    assert!(!library.search("persistent").unwrap()[0].path_exists);
+    assert!(library.authorized_path(&id).unwrap().is_none());
+    drop(library);
+    let library = f.library();
+    assert_eq!(library.watched_directories().unwrap().len(), 2);
+    fs::create_dir_all(f.0.join("b/nested")).unwrap();
+    let moved = f.0.join("b/nested/rebound.PDF");
+    fs::rename(outside, &moved).unwrap();
+    assert_eq!(
+        library.scan_watched().unwrap().added,
+        std::slice::from_ref(&id)
+    );
+    assert_eq!(library.authorized_path(&id).unwrap(), Some(moved.clone()));
+    let record = library.upsert_open(&id, &moved, 9, "New title").unwrap();
+    assert!(record.path_exists && record.has_custom_title);
+    assert_eq!(record.page_index, 4);
+    assert_eq!(record.tags, ["red,green", r#"a"b\c"#]);
+    assert_eq!(
+        library.load_reopen_snapshot(&id).unwrap().as_deref(),
+        Some(state)
+    );
+    for (query, source) in [
+        ("CUSTOM", "title"),
+        ("rebound", "filename"),
+        ("manual", "author"),
+        ("red,green", "tag"),
+        ("persistent", "body"),
+    ] {
+        let hits = library.search(query).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].match_source.as_deref(), Some(source));
+    }
+    assert_eq!(modified, moved.metadata().unwrap().modified().unwrap());
+    assert_eq!(sha, sha256(&fs::read(&moved).unwrap()));
+}
+
+#[test]
+fn literal_hex_author_and_explicit_clear_survive_extraction_and_reimport() {
+    assert_eq!(
+        extract_metadata_author(br"/Author (Jo \(Lab\))").as_deref(),
+        Some("Jo (Lab)")
+    );
+    assert_eq!(
+        extract_metadata_author(b"/Author <FEFF004100640061>").as_deref(),
+        Some("Ada")
+    );
+    let f = Fixture::new();
+    let path = f.pdf("a/example.pdf");
+    let library = f.watch();
+    let id = library.scan_watched().unwrap().added.remove(0);
+    assert_eq!(library.get(&id).unwrap().unwrap().author, "Ada Lovelace");
+    library.set_author(&id, "Editor").unwrap();
+    library.set_auto_author(&id, "Original").unwrap();
+    assert_eq!(library.get(&id).unwrap().unwrap().author, "Editor");
+    library.set_author(&id, "").unwrap();
+    fs::rename(path, f.0.join("b/again.pdf")).unwrap();
+    let reopened = f.library();
+    reopened.scan_watched().unwrap();
+    reopened.set_auto_author(&id, "Ada").unwrap();
+    assert_eq!(reopened.get(&id).unwrap().unwrap().author, "");
+}
+
+#[test]
+fn stable_polls_and_restart_do_no_pdf_reads_hashes_or_sqlite_writes() {
+    let f = Fixture::new();
+    let path = f.pdf("a/example.pdf");
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    let start = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    file.set_modified(start).unwrap();
+    f.pdf("b/duplicate.pdf");
+    let library = f.watch();
+    assert_eq!(library.scan_watched().unwrap().added.len(), 1);
+    let db = library.connection().unwrap();
+    let version = || {
+        db.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    assert_eq!((READS.get(), HASHES.get()), (2, 2));
+    for store in [library, f.library()] {
+        assert!(store.scan_changed().unwrap().is_none());
+        assert_eq!((READS.get(), HASHES.get()), (2, 2));
+        assert_eq!(version(), before);
+    }
+    file.set_modified(start + Duration::from_nanos(234_500))
+        .unwrap();
+    assert!(f.library().scan_changed().unwrap().is_none());
+    assert_eq!((READS.get(), HASHES.get()), (3, 3));
+    assert_ne!(version(), before);
+}
+
+#[test]
+fn fake_oversize_missing_root_and_dangling_link_are_isolated_before_hashing() {
+    let f = Fixture::new();
+    let library = f.watch();
+    fs::remove_dir(f.0.join("a")).unwrap();
+    let oversized = f.0.join("b/large.pdf");
+    fs::File::create(&oversized)
+        .unwrap()
+        .set_len(MAX_PDF_BYTES + 1)
+        .unwrap();
+    assert!(library.import_pdf(&oversized).is_err());
+    fs::write(f.0.join("b/fake.pdf"), b"text %PDF-").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("absent", f.0.join("b/broken.pdf")).unwrap();
+    f.pdf("b/ignored.txt");
+    f.pdf("b/valid.pdf");
+    assert_eq!(library.scan_watched().unwrap().added.len(), 1);
+    assert!(library.scan_changed().unwrap().is_none());
+    assert_eq!((READS.get(), HASHES.get()), (2, 1));
+    assert_eq!(library.list().unwrap()[0].file_name, "valid.pdf");
+}
+
+#[cfg(unix)]
+#[test]
+fn replaced_root_symlinks_and_removed_authorization_fail_closed_on_scan_and_open() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    let a = f.0.join("a");
+    let other = f.0.join("other");
+    f.pdf("a/example.pdf");
+    let id = f.watch().scan_watched().unwrap().added.remove(0);
+    let library = f.library();
+    fs::rename(&a, &other).unwrap();
+    symlink(&other, &a).unwrap();
+    assert!(library.add_directory(&a).is_err());
+    assert!(library.authorized_path(&id).unwrap().is_none());
+    assert_eq!(
+        library.scan_watched().unwrap().removed,
+        std::slice::from_ref(&id)
+    );
+    fs::remove_file(&a).unwrap();
+    fs::create_dir(&a).unwrap();
+    f.pdf("a/example.pdf");
+    assert!(library.scan_changed().unwrap().is_none());
+    assert!(library.authorized_path(&id).unwrap().is_none());
+    let root = library.add_directory(&a).unwrap();
+    assert_eq!(library.scan_watched().unwrap().added.len(), 1);
+    fs::remove_file(a.join("example.pdf")).unwrap();
+    symlink(other.join("example.pdf"), a.join("example.pdf")).unwrap();
+    assert!(library.authorized_path(&id).unwrap().is_none());
+    library.remove_directory(root.id).unwrap();
+    assert_eq!(library.scan_watched().unwrap().removed, [id]);
+    assert_eq!(f.library().watched_directories().unwrap().len(), 1);
+}
+
+#[test]
+fn depth_and_file_limits_are_deterministic() {
+    let f = Fixture::new();
+    let root = f.0.join("a");
+    let deep = root.join("sub/".repeat(MAX_DEPTH));
+    fs::create_dir_all(deep.join("extra")).unwrap();
+    fs::write(deep.join("extra/too-deep.pdf"), b"%PDF-1.7").unwrap();
+    fs::write(deep.join("allowed.pdf"), b"%PDF-1.7").unwrap();
+    f.pdf("a/first.pdf");
+    let root = Root {
+        identity: root_identity(&root).unwrap(),
+        path: root,
+    };
+    let mut paths = Vec::new();
+    walk(&root, &root.path, 0, &mut paths);
+    assert_eq!(paths.len(), 2);
+    assert!(paths[1].ends_with("allowed.pdf"));
+    let mut limited = vec![PathBuf::new(); MAX_FILES - 1];
+    walk(&root, &root.path, 0, &mut limited);
+    assert_eq!(limited.len(), MAX_FILES);
+    assert!(limited.last().unwrap().ends_with("first.pdf"));
+}
+
+#[test]
+fn migrates_legacy_metadata_and_nullable_state_without_overwriting_authors() {
+    let f = Fixture::new();
+    let library = f.library();
+    let db = Connection::open(&*library.path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE papers(doc_id TEXT PRIMARY KEY,path TEXT,title TEXT,user_title TEXT,
+        page_index INTEGER,page_count INTEGER,first_opened INTEGER,last_opened INTEGER,author TEXT);
+        INSERT INTO papers VALUES('old','old.pdf','Legacy',NULL,2,3,1,2,'Existing');",
+    )
+    .unwrap();
+    library.set_auto_author("old", "New").unwrap();
+    let record = library.get("old").unwrap().unwrap();
+    assert_eq!(record.author, "Existing");
+    assert_eq!(record.page_index, 2);
+    assert!(record.tags.is_empty());
+    assert!(library.load_reopen_snapshot("old").unwrap().is_none());
+}
+
+#[test]
+fn persisted_multi_page_cache_search_uses_late_snippet_and_utf8_cap() {
+    let f = Fixture::new();
+    let library = f.library();
+    library
+        .upsert_open("book", Path::new("paper.pdf"), 3, "Book title")
+        .unwrap();
+    let cache = f.0.join("cache.sqlite");
+    let db = Connection::open(&cache).unwrap();
+    db.execute_batch("CREATE TABLE text_page(cache_key TEXT,geometry_version TEXT,page_index INTEGER,logical_text TEXT)").unwrap();
+    for (i, page) in [
+        "intro ".repeat(500),
+        "chapter two".into(),
+        format!(
+            "第三页 LaterNeedle {} out-of-bounds",
+            "读".repeat(1_400_000)
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        db.execute("INSERT INTO text_page VALUES('book/pdfium-8179/visual-normalized-v1/paper-4/3','visual-normalized-v1',?1,?2)",params![i,page]).unwrap();
+    }
+    library.backfill_text(&cache, "book", 3).unwrap();
+    let reopened = f.library();
+    let hits = reopened.search("laterneedle").unwrap();
+    assert_eq!(hits[0].match_source.as_deref(), Some("body"));
+    let summary = hits[0].match_summary.as_ref().unwrap();
+    assert!(summary.contains("第三页 LaterNeedle") && summary.chars().count() <= 160);
+    assert!(reopened.search("out-of-bounds").unwrap().is_empty());
+}
+
+#[test]
+fn real_pdf_full_digest_matches_pdfium_fixture_without_changing_original_or_copy() {
+    let f = Fixture::new();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/paper.pdf");
+    let destination = f.0.join("a/paper.pdf");
+    let digest = "6fc8d666de4f9bdb0461154b7d3b780465d845519f2de178df603d15b9c0909f";
+    let before = source.metadata().unwrap().modified().unwrap();
+    fs::copy(&source, &destination).unwrap();
+    let copy_before = destination.metadata().unwrap().modified().unwrap();
+    let library = f.watch();
+    assert_eq!(
+        library.scan_watched().unwrap().added,
+        [format!("sha256:{digest}")]
+    );
+    assert!(library.scan_changed().unwrap().is_none());
+    for (file, modified) in [(source, before), (destination, copy_before)] {
+        assert_eq!(file.metadata().unwrap().modified().unwrap(), modified);
+        assert_eq!(sha256(&fs::read(file).unwrap()), digest);
+    }
+}

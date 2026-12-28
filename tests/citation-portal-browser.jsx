@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { pageFixture } from "./page-fixture";
 import { geometryVersion } from "../src/ipc/region";
+import { saveAgentMessages } from "../src/ipc/agent";
 import { Reader } from "../src/reader/Reader";
 import "../src/reader/reader.css";
 
@@ -72,12 +73,31 @@ function cropPacket(key, input, docId) {
   return packet(key, { pageIndex: input.pageIndex, geometryVersion, binaryId, mime: "image/png", width: 120, height: 80,
     byteLength: bytes.length, pixelRect: [0, 0, 120, 80], bbox: input.bbox }, bytes);
 }
+const roots = [{ id: 1, name: "Reading" }, { id: 2, name: "Archive" }];
+const callbacks = [];
+let onChange;
+const storedName = localStorage.getItem("moved");
+if (storedName) records[0].fileName = storedName;
+let missing = false;
 window.isTauri = true;
 window.__TAURI_INTERNALS__ = {
-  transformCallback: () => 1,
+  transformCallback: callback => callbacks.push(callback) - 1,
   async invoke(command, args = {}) {
     switch (command) {
       case "document_epoch": return epoch;
+      case "plugin:event|listen": onChange = callbacks[args.handler]; return 1;
+      case "paper_library_directories": return structuredClone(roots);
+      case "paper_library_remove_directory":
+        roots.splice(roots.findIndex(root => root.id === args.id), 1);
+        return structuredClone(records);
+      case "paper_library_save_state": localStorage.setItem(args.docId, JSON.stringify(args.state)); return;
+      case "paper_library_load_state":
+        if (missing) return new Promise(() => {});
+        return JSON.parse(localStorage.getItem(args.docId));
+      case "paper_library_set_author": records.find(r => r.docId === args.docId).author = args.author; return;
+      case "paper_library_set_tags": records.find(r => r.docId === args.docId).tags = args.tags; return;
+      case "paper_library_search":
+        return args.query === "quasar" ? [{ ...records[0], matchSource: "body", matchSummary: "Late page quasar result" }] : [];
       case "paper_library_list": return structuredClone(records);
       case "paper_library_update_progress": return;
       case "paper_library_set_title": return;
@@ -89,6 +109,13 @@ window.__TAURI_INTERNALS__ = {
           pageCount: record.pageCount, lastPageIndex: record.pageIndex, pages: pages(record.pageCount) });
       }
       case "close_document": epoch++; return;
+      case "annotations": {
+        if (missing) throw new Error("NOT_FOUND");
+        const docId = args.docHandle.includes("doc-a") ? docA : docB;
+        const key = "notes-" + docId;
+        if (args.update) localStorage.setItem(key, JSON.stringify({ ...args.update, revision: args.update.revision + 1 }));
+        return { submission: args.submission, data: JSON.parse(localStorage.getItem(key)) ?? { docId, revision: 0, annotations: [] } };
+      }
       case "get_document_outline": return outline(args.docHandle.includes("doc-a") ? docA : docB);
       case "render_page": return raster.raster(args.key, args.args);
       case "index_viewport": return { ready: true, pages: args.last - args.first + 1, error: null };
@@ -109,6 +136,17 @@ window.__TAURI_INTERNALS__ = {
   },
 };
 window.fixture = {
+  seed() {
+    saveAgentMessages(docA, [{ id: "history", text: "Earlier answer", role: "assistant", createdAt: 1 }]);
+    localStorage.setItem("notes-" + docA, JSON.stringify({ docId: docA, revision: 1, annotations: [{
+      id: "note1", kind: "note", color: "mint", body: "Earlier annotation", excerpt: "",
+      anchors: [{ pageIndex: 1, bbox: [0, 0, 1, 1], quads: [] }],
+    }] }));
+  },
+  missing() { missing = true; },
+  move(name) { localStorage.setItem("moved", name); records[0].fileName = name; onChange({}); },
+  record() { return structuredClone(records[0]); },
+  state() { return JSON.parse(localStorage.getItem(docA)); },
   setPick(id) { pick = id; },
   holdCrop() { holdCrop = true; },
   releaseCrop() { holdCrop = false; const waiting = pendingCrop.splice(0); waiting.forEach(resolve => resolve()); },

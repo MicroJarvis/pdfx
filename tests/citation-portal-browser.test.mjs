@@ -287,10 +287,13 @@ it.runIf(chrome)("exercises citation popovers and one fixed Portal with real Chr
     expect(await evaluate("document.querySelector('.entity-portal').textContent")).toContain("Table 2");
     await key("Escape");
     await clickText("框选");
-    await waitFor(".page-overlay");
-    await evaluate("document.querySelector('.page-overlay').scrollIntoView({block: \"center\"})");
+    // Virtualization can change the first mounted section during the scroll.
+    const overlay = 'section[aria-label="第 1 页"] .page-overlay';
+    await waitFor(overlay);
+    await evaluate("document.querySelector('" + overlay + "').scrollIntoView({block: 'center'})");
     await settle();
-    await dragRegion(".page-overlay", "r.width * .22", "r.height * .35", "r.width * .42", "r.height * .5");
+    await dragRegion(overlay, "r.width * .22", "r.height * .42", "r.width * .42", "r.height * .5");
+    await waitFor(".context-pill .translate-pill");
     await click(".context-pill .translate-pill");
     await waitFor(".translate-bubble");
     await clickText("固定", ".translate-bubble");
@@ -332,3 +335,104 @@ it.runIf(chrome)("exercises citation popovers and one fixed Portal with real Chr
     evidence.isolation = { aToBDelayedCropRejected: true, betaPortalCount: 0, lateEvents: 0 };
     console.log("citation-portal evidence " + JSON.stringify(evidence));
   })), 120000);
+
+it.runIf(chrome)("restores page, zoom, source Portal, notes and Agent by digest after move and a Chrome restart", () =>
+  withFixture(async (dir, page) => {
+    await withPointerPage(dir, page, async ({ click, clickText, evaluate, waitFor, settle }) => {
+      await waitFor('[title="Alpha"]');
+      await evaluate("fixture.seed()");
+      await click('[title="Alpha"]');
+      await click(".zoom-percent");
+      await click('[aria-label="放大"]');
+      await clickText("图表与公式");
+      await waitFor(".academic-panel li:nth-child(2)");
+      await click('.academic-panel li:nth-child(2) button[title="固定到 Portal"]');
+      await waitFor(".entity-portal img");
+      await evaluate("document.querySelector('.viewport').scrollTop = 3500");
+      await settle();
+      expect(await evaluate("document.querySelector('nav span').textContent")).toBe("3 / 5");
+      await click('[aria-label="关闭 Alpha"]');
+      await waitFor(".paper-library");
+      const state = await evaluate("fixture.state()");
+      expect(state).toMatchObject({ point: { index: 2 }, manual: 1.2, zoomMode: "custom",
+        portal: { pageIndex: 1, bbox: [.15, .24, .7, .45] } });
+      expect(state.portal).not.toHaveProperty("image");
+      await evaluate("fixture.move('rebound.pdf')");
+      await waitFor('td[title="rebound.pdf"]');
+      await click('.paper-library-open[title="Alpha"]');
+      await waitFor(".entity-portal img");
+      expect(await evaluate("document.querySelector('.viewport').dataset.zoom")).toBe("1.2");
+      expect(await evaluate("fixture.cropRequests().at(-1).docHandle")).not.toBe(await evaluate("fixture.cropRequests()[0].docHandle"));
+      await click('[aria-label="关闭 Alpha"]');
+      await waitFor(".paper-library");
+    });
+    // Same profile and file URL, fresh Chrome process and fresh Reader instance.
+    await withPointerPage(dir, page, async ({ click, clickText, evaluate, waitFor, settle }) => {
+      await waitFor('td[title="rebound.pdf"]');
+      await click('[title="Alpha"]');
+      await waitFor(".entity-portal img");
+      expect(await evaluate("document.querySelector('nav span').textContent")).toBe("3 / 5");
+      expect(await evaluate("document.querySelector('.viewport').dataset.zoom")).toBe("1.2");
+      expect(await evaluate("fixture.cropRequests()[0].input")).toMatchObject({ pageIndex: 1, bbox: [.15, .24, .7, .45] });
+      expect(await evaluate("document.querySelector('.agent-messages').textContent")).toContain("Earlier answer");
+      await clickText("批注");
+      await waitFor(".annotations article");
+      expect(await evaluate("document.querySelector('.annotations').textContent")).toContain("Earlier annotation");
+      await clickText("适应页宽");
+      await click('[aria-label="关闭 Alpha"]');
+      expect(await evaluate("fixture.state().zoomMode")).toBe("fit");
+      await evaluate("fixture.holdCrop()");
+      await click('[title="Alpha"]');
+      await waitFor(".entity-portal");
+      expect(await evaluate("[...document.querySelectorAll('nav button')].find(b => b.textContent === '适应页宽').ariaPressed")).toBe("true");
+      await click('[aria-label="关闭固定 Portal"]');
+      expect(await evaluate("document.querySelectorAll('.entity-portal').length")).toBe(0);
+      await evaluate("fixture.releaseCrop()");
+      await settle();
+      expect(await evaluate("document.querySelectorAll('.entity-portal').length")).toBe(0);
+    });
+  }), 60000);
+
+it.runIf(chrome)("loads watched roots, stops one, edits author and comma tags, opens a later body match", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ click, clickText, waitFor, evaluate, settle }) => {
+    const type = async (selector, value) => {
+      await evaluate(`(() => { const el = document.querySelector('${selector}');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '${value}');
+        el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await settle();
+    };
+    await waitFor('[aria-label="移除文件夹 Reading"]');
+    await click('[aria-label="移除文件夹 Reading"]');
+    expect(await evaluate("document.querySelector('.library-directories').textContent")).toBe("Archive停止监视");
+    await click('[aria-label="编辑作者和标签 Alpha"]');
+    await type('input[aria-label="作者"]', "Ada");
+    await clickText("添加标签");
+    await type('input[aria-label="标签 1"]', "red,green");
+    await clickText("保存信息");
+    expect(await evaluate("fixture.record()")).toMatchObject({ author: "Ada", tags: ["red,green"] });
+    expect(await evaluate("document.querySelector('tbody').textContent")).toContain("#red,green");
+    await click('[aria-label="编辑作者和标签 Alpha"]');
+    await type('input[aria-label="标签 1"]', "edited");
+    await clickText("保存信息");
+    expect(await evaluate("fixture.record().tags")).toEqual(["edited"]);
+    await click('[aria-label="编辑作者和标签 Alpha"]');
+    await clickText("清除作者");
+    await click('[aria-label="删除标签 1"]');
+    await clickText("保存信息");
+    expect(await evaluate("fixture.record()")).toMatchObject({ author: "", tags: [] });
+    await type("input[type=search]", "quasar");
+    await waitFor(".paper-library-open");
+    expect(await evaluate("document.querySelector('tbody').textContent")).toContain("正文 · Late page quasar result");
+    await click(".paper-library-open");
+    await waitFor(".viewport");
+  })), 60000);
+
+it.runIf(chrome)("renders a PDF while state loading hangs and annotation data is missing", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ click, waitFor, evaluate }) => {
+    await waitFor('[title="Beta"]');
+    await evaluate("fixture.missing()");
+    await click('[title="Beta"]');
+    await waitFor('.viewport canvas');
+    expect(await evaluate("document.querySelector('nav span').textContent")).toBe("1 / 3");
+    expect(await evaluate("document.querySelectorAll('.entity-portal, .annotations article').length")).toBe(0);
+  })), 30000);

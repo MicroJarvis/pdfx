@@ -1,9 +1,11 @@
-import { useLayoutEffect, useRef } from "react";
-import type { PaperRecord } from "../ipc/library";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { loadReadingState, saveReadingState, type PaperRecord } from "../ipc/library";
 import type { Document } from "../ipc/pdf";
 import type { readingPoint } from "./layout";
 import type { ReaderMode } from "./selectionMode";
 import type { AnnotationTab } from "./annotations/useAnnotations";
+import { geometryVersion, parseRegion } from "../ipc/region";
+import { cropRegion } from "../ipc/selection";
 import type { PortalTarget } from "./EntityPortal";
 
 export interface AgentDraft {
@@ -23,6 +25,87 @@ export interface ReadingState {
   portal?: PortalTarget;
   agentOpen: boolean;
   draft: AgentDraft;
+}
+
+// Durable state contains only coordinates and scale. Crops must be requested
+// again under the active grant, even when returning to a live tab.
+export function portalSource({ pageIndex, bbox, title, subtitle }: PortalTarget): PortalTarget {
+  return { pageIndex, bbox, title, ...(subtitle ? { subtitle } : {}) };
+}
+
+type Position = Pick<ReadingState, "point" | "manual" | "portal">;
+
+export function snapshotOf({ point, manual, portal }: Position) {
+  return { version: 1, point, manual, zoomMode: manual === null ? "fit" : "custom",
+    ...(portal ? { portal: portalSource(portal) } : {}) };
+}
+
+export function parseSnapshot(value: unknown, count: number): Position | undefined {
+  if (!value || typeof value !== "object") return;
+  const { version, point, manual, zoomMode, portal } = value as ReturnType<typeof snapshotOf>;
+  if (version !== 1 || !point || !Number.isInteger(point.index) || point.index < 0 || point.index >= count ||
+      !Number.isFinite(point.x) || !Number.isFinite(point.y) || point.y < 0 || point.y > 1) return;
+  const position: Position = { point, manual: zoomMode === "custom" && typeof manual === "number" &&
+    manual >= .01 && manual <= 8 ? manual : null };
+  if (portal && typeof portal.title === "string") {
+    try {
+      const { pageIndex, bbox } = parseRegion({ geometryVersion, pageIndex: portal.pageIndex, bbox: portal.bbox }, count);
+      position.portal = { pageIndex, bbox: [...bbox], title: portal.title,
+        ...(typeof portal.subtitle === "string" ? { subtitle: portal.subtitle } : {}) };
+    } catch { /* A bad crop must not discard a valid position. */ }
+  }
+  return position;
+}
+
+const writes = new Map<Document["docId"], Promise<void>>();
+
+export function persistPosition(id: Document["docId"], position: Position, onError: () => void) {
+  const state = snapshotOf(position);
+  const next = (writes.get(id) ?? Promise.resolve()).then(() => saveReadingState(id, state)).catch(onError);
+  writes.set(id, next);
+  void next.finally(() => { if (writes.get(id) === next) writes.delete(id); });
+}
+
+export function useReopen(doc: Document, initial: ReadingState | undefined,
+  setManual: (value: number | null) => void, setPortal: (value: PortalTarget | undefined) => void,
+  revision: React.MutableRefObject<number>) {
+  const [loaded, setLoaded] = useState<{ point?: Position["point"] } | null>(initial ? {} : null);
+  useEffect(() => {
+    let active = true;
+    let touched = false;
+    const touch = () => { touched = true; };
+    const events = ["pointerdown", "keydown", "wheel"];
+    events.forEach(event => window.addEventListener(event, touch, true));
+    const restore = async () => {
+      let source = initial?.portal;
+      if (!initial) {
+        await writes.get(doc.docId);
+        const raw = await loadReadingState<unknown>(doc.docId).catch(() => null);
+        if (!active) return;
+        const state = parseSnapshot(raw, doc.pageCount);
+        if (state && !touched) {
+          setManual(state.manual);
+          setLoaded({ point: state.point });
+          source = state.portal;
+        } else setLoaded({});
+      }
+      if (!source || revision.current) return;
+      const target = portalSource(source);
+      setPortal(target);
+      try {
+        const image = await cropRegion(doc, target.pageIndex, target.bbox);
+        if (active && !revision.current) setPortal({ ...target, image });
+      } catch {
+        if (active && !revision.current) setPortal(undefined);
+      }
+    };
+    void restore();
+    return () => {
+      active = false;
+      events.forEach(event => window.removeEventListener(event, touch, true));
+    };
+  }, [doc]);
+  return loaded;
 }
 
 export interface PaperTab {

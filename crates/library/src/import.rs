@@ -1,10 +1,13 @@
 //! Deterministic, read-only local PDF directory importing.
 
-use super::{LibraryChange, PaperLibrary, StoreError, filename_title, normalized_path, now_millis};
+use super::{
+    LibraryChange, PaperLibrary, StoreError, extract_metadata_author, filename_title, now_millis,
+};
 use rusqlite::params;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -107,150 +110,292 @@ fn is_pdf(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
 }
 
-fn walk(
-    root: &Path,
-    current: &Path,
-    depth: usize,
-    out: &mut Vec<PathBuf>,
-) -> Result<(), StoreError> {
-    if depth > MAX_DEPTH {
-        return Ok(());
-    }
-    let mut entries = fs::read_dir(current)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let path = entry.path();
-        let metadata = fs::symlink_metadata(&path)?;
-        if metadata.file_type().is_symlink() {
-            let target = fs::canonicalize(&path)?;
-            if !target.starts_with(root) {
-                continue;
-            }
-            if target.is_dir() {
-                walk(root, &target, depth + 1, out)?;
-            } else if target.is_file() && is_pdf(&target) {
-                out.push(target);
-            }
-        } else if metadata.is_dir() {
-            walk(root, &path, depth + 1, out)?;
-        } else if metadata.is_file() && is_pdf(&path) {
-            let canonical = fs::canonicalize(&path)?;
-            if canonical.starts_with(root) {
-                out.push(canonical);
-            }
-        }
-        if out.len() > MAX_FILES {
-            return Err(StoreError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "directory file limit",
-            )));
-        }
-    }
-    Ok(())
+fn denied() -> io::Error {
+    io::ErrorKind::PermissionDenied.into()
 }
 
-fn modified(metadata: &fs::Metadata) -> i64 {
-    metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|value| value.as_millis() as i64)
-        .unwrap_or(0)
+pub(super) fn root_identity(path: &Path) -> io::Result<String> {
+    let meta = path.symlink_metadata()?;
+    if !meta.is_dir() || path.canonicalize()? != path {
+        return Err(denied());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(format!(
+            "{}:{}:{:?}",
+            meta.dev(),
+            meta.ino(),
+            meta.created().ok()
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(format!("{:?}", meta.created()?))
+    }
+}
+
+struct Root {
+    path: PathBuf,
+    identity: String,
+}
+
+impl Root {
+    fn valid(&self) -> bool {
+        root_identity(&self.path).is_ok_and(|actual| actual == self.identity)
+    }
+
+    fn contains(&self, path: &Path) -> bool {
+        path.starts_with(&self.path)
+            && self.valid()
+            && path.canonicalize().is_ok_and(|actual| actual == path)
+    }
+}
+
+fn roots(db: &rusqlite::Connection) -> Result<Vec<Root>, StoreError> {
+    Ok(db.prepare("SELECT path,identity FROM watched_directories WHERE identity IS NOT NULL ORDER BY path")?
+        .query_map([],|row| Ok(Root{ path:PathBuf::from(row.get::<_,String>(0)?),identity:row.get(1)? }))?
+        .collect::<Result<_,_>>()?)
+}
+
+fn walk(root: &Root, current: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > MAX_DEPTH || !root.contains(current) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(current) else {
+        return;
+    };
+    let mut entries = entries.flatten().collect::<Vec<_>>();
+    entries.sort_by_cached_key(|entry| entry.file_name());
+    for entry in entries {
+        if out.len() >= MAX_FILES {
+            break;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            walk(root, &path, depth + 1, out);
+        } else if kind.is_file() && is_pdf(&path) && path.to_str().is_some() {
+            out.push(path);
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Stamp {
+    size: u64,
+    modified: i64,
+}
+
+fn stamp(meta: &fs::Metadata) -> io::Result<Stamp> {
+    if !meta.is_file() || meta.len() > MAX_PDF_BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let modified = meta
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|t| t.as_nanos() as i64)
+        .unwrap_or_else(|e| -(e.duration().as_nanos() as i64));
+    Ok(Stamp {
+        size: meta.len(),
+        modified,
+    })
+}
+
+#[derive(PartialEq, Eq)]
+struct Snapshot {
+    stamp: Stamp,
+    id: Option<String>,
+}
+
+// Count actual PDF I/O, including rejected inputs, independently in each test.
+#[cfg(test)]
+thread_local! {
+    static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn inspect(
+    path: &Path,
+    expected: &Stamp,
+    root: Option<&Root>,
+) -> io::Result<Option<(String, String)>> {
+    let file = fs::File::open(path)?;
+    if stamp(&file.metadata()?)? != *expected || root.is_some_and(|r| !r.contains(path)) {
+        return Err(denied());
+    }
+    #[cfg(test)]
+    READS.set(READS.get() + 1);
+    let mut bytes = Vec::new();
+    let mut reader = file.take(MAX_PDF_BYTES + 1);
+    reader.by_ref().take(5).read_to_end(&mut bytes)?;
+    if bytes != b"%PDF-" {
+        return Ok(None);
+    }
+    reader.read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != expected.size || stamp(&path.symlink_metadata()?)? != *expected {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    #[cfg(test)]
+    HASHES.set(HASHES.get() + 1);
+    Ok(Some((
+        format!("sha256:{}", sha256(&bytes)),
+        extract_metadata_author(&bytes).unwrap_or_default(),
+    )))
 }
 
 impl PaperLibrary {
+    pub fn authorized_path(&self, doc_id: &str) -> Result<Option<PathBuf>, StoreError> {
+        use rusqlite::OptionalExtension;
+        let db = self.connection()?;
+        let record = db
+            .query_row(
+                "SELECT path,managed FROM papers WHERE doc_id=?1 AND offline=0",
+                [doc_id],
+                |row| {
+                    Ok((
+                        PathBuf::from(row.get::<_, String>(0)?),
+                        row.get::<_, bool>(1)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((path, managed)) = record else {
+            return Ok(None);
+        };
+        if managed && !roots(&db)?.iter().any(|root| root.contains(&path)) {
+            return Ok(None);
+        }
+        Ok(path.is_file().then_some(path))
+    }
+
     pub fn import_pdf(&self, path: &Path) -> Result<ImportedPdf, StoreError> {
-        let path = fs::canonicalize(path)?;
-        let metadata = fs::metadata(&path)?;
-        if !metadata.is_file() || !is_pdf(&path) || metadata.len() > MAX_PDF_BYTES {
-            return Err(StoreError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "PDF limit",
-            )));
+        let path = path.canonicalize()?;
+        if !is_pdf(&path) {
+            return Err(denied().into());
         }
-        let bytes = fs::read(&path)?;
-        if bytes.len() as u64 > MAX_PDF_BYTES {
-            return Err(StoreError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "PDF limit",
-            )));
-        }
-        let doc_id = format!("sha256:{}", sha256(&bytes));
-        let connection = self.connection()?;
-        let tx = connection.unchecked_transaction()?;
-        let title = filename_title(&path);
-        tx.execute(
-            "INSERT INTO papers(doc_id,path,title,user_title,page_index,page_count,first_opened,last_opened,author,tags) VALUES(?1,?2,?3,NULL,0,1,?4,?4,'','[]') ON CONFLICT(doc_id) DO UPDATE SET path=excluded.path",
-            params![doc_id, normalized_path(&path), title, now_millis()],
-        )?;
-        tx.commit()?;
+        let info = stamp(&path.symlink_metadata()?)?;
+        let (doc_id, author) = inspect(&path, &info, None)?.ok_or_else(denied)?;
+        self.connection()?.execute(
+            "INSERT INTO papers(doc_id,path,title,page_index,page_count,first_opened,last_opened,author)
+             VALUES(?1,?2,?3,0,1,?4,?4,?5) ON CONFLICT(doc_id) DO UPDATE SET path=excluded.path,offline=0,
+             author=CASE WHEN author_custom THEN papers.author ELSE excluded.author END",
+            params![doc_id,path.to_string_lossy(),filename_title(&path),now_millis(),author])?;
         Ok(ImportedPdf {
             doc_id,
             path,
-            size: metadata.len(),
-            modified: modified(&metadata),
+            size: info.size,
+            modified: info.modified,
         })
     }
 
     pub(super) fn scan_watched_once(&self) -> Result<LibraryChange, StoreError> {
-        let connection = self.connection()?;
-        let mut roots = connection
-            .prepare("SELECT path FROM watched_directories ORDER BY id")?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        roots.sort();
-        let mut found = BTreeMap::<String, PathBuf>::new();
-        for root in roots {
-            let root = PathBuf::from(root);
-            if !root.is_dir() {
-                continue;
-            }
-            let canonical = fs::canonicalize(root)?;
+        let db = self.connection()?;
+        let old = db
+            .prepare("SELECT path,size,mtime_ns,doc_id FROM watched_files")?
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    Snapshot {
+                        stamp: Stamp {
+                            size: row.get(1)?,
+                            modified: row.get(2)?,
+                        },
+                        id: row.get(3)?,
+                    },
+                ))
+            })?
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
+        let mut seen = BTreeMap::new();
+        let mut authors = BTreeMap::new();
+        for root in roots(&db)? {
             let mut paths = Vec::new();
-            walk(&canonical, &canonical, 0, &mut paths)?;
-            paths.sort();
+            walk(&root, &root.path, 0, &mut paths);
             for path in paths {
-                let bytes = fs::read(&path)?;
-                if bytes.len() as u64 > MAX_PDF_BYTES {
+                let Some(name) = path.to_str() else { continue };
+                if seen.contains_key(name) || !root.contains(&path) {
                     continue;
                 }
-                let id = format!("sha256:{}", sha256(&bytes));
+                let Ok(info) = path.symlink_metadata().and_then(|m| stamp(&m)) else {
+                    continue;
+                };
+                let id = if let Some(previous) = old.get(name).filter(|f| f.stamp == info) {
+                    previous.id.clone()
+                } else {
+                    match inspect(&path, &info, Some(&root)) {
+                        Ok(Some((id, author))) => {
+                            authors.insert(id.clone(), author);
+                            Some(id)
+                        }
+                        Ok(None) => None,
+                        Err(_) => continue,
+                    }
+                };
+                seen.insert(name.to_owned(), Snapshot { stamp: info, id });
+            }
+        }
+
+        let mut found = BTreeMap::new();
+        for (path, file) in &seen {
+            if let Some(id) = &file.id {
                 found.entry(id).or_insert(path);
             }
         }
-        let existing = connection
-            .prepare("SELECT doc_id,path FROM papers WHERE managed=1")?
+        let existing = db
+            .prepare("SELECT doc_id,path FROM papers WHERE managed=1 AND offline=0")?
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?
             .collect::<Result<BTreeMap<_, _>, _>>()?;
-        let mut added = Vec::new();
-        let mut changed = Vec::new();
-        for (doc_id, path) in &found {
-            let normalized = normalized_path(path);
-            let title = filename_title(path);
-            let now = now_millis();
-            let count = connection.execute("INSERT INTO papers(doc_id,path,title,user_title,page_index,page_count,first_opened,last_opened,author,tags,managed) VALUES(?1,?2,?3,NULL,0,1,?4,?4,'','[]',1) ON CONFLICT(doc_id) DO UPDATE SET path=excluded.path,managed=1", params![doc_id, normalized, title, now])?;
-            if !existing.contains_key(doc_id) {
-                added.push(doc_id.clone());
-            } else if existing.get(doc_id).is_some_and(|old| old != &normalized) {
-                changed.push(doc_id.clone());
+        let mut change = LibraryChange {
+            added: vec![],
+            changed: vec![],
+            removed: vec![],
+        };
+        if old == seen
+            && found.len() == existing.len()
+            && found
+                .iter()
+                .all(|(id, path)| existing.get(*id) == Some(*path))
+        {
+            return Ok(change);
+        }
+        // Only hold a write transaction for the delta, never while reading PDFs.
+        let tx = db.unchecked_transaction()?;
+        for path in old.keys().filter(|path| !seen.contains_key(*path)) {
+            tx.execute("DELETE FROM watched_files WHERE path=?1", [path])?;
+        }
+        for (path, file) in &seen {
+            if old.get(path) != Some(file) {
+                tx.execute("INSERT OR REPLACE INTO watched_files(path,size,mtime_ns,doc_id) VALUES(?1,?2,?3,?4)",
+                    params![path,file.stamp.size,file.stamp.modified,file.id])?;
             }
-            let _ = count;
         }
-        let keep = found.keys().collect::<BTreeSet<_>>();
-        let removed = existing
-            .keys()
-            .filter(|id| !keep.contains(id))
-            .cloned()
-            .collect::<Vec<_>>();
-        for id in &removed {
-            connection.execute("DELETE FROM papers WHERE doc_id=?1 AND managed=1", [id])?;
+        for (id, path) in &found {
+            match existing.get(*id) {
+                Some(previous) if previous == *path => continue,
+                Some(_) => change.changed.push((*id).clone()),
+                None => change.added.push((*id).clone()),
+            }
+            tx.execute("INSERT INTO papers(doc_id,path,title,page_index,page_count,first_opened,last_opened,author,managed)
+                 VALUES(?1,?2,?3,0,1,?4,?4,COALESCE(?5,''),1)
+                 ON CONFLICT(doc_id) DO UPDATE SET path=excluded.path,managed=1,offline=0,
+                 author=CASE WHEN author_custom OR ?5 IS NULL THEN papers.author ELSE excluded.author END",
+                 params![id,path,filename_title(Path::new(path)),now_millis(),authors.get(*id)])?;
         }
-        Ok(LibraryChange {
-            added,
-            changed,
-            removed,
-        })
+        for id in existing.keys().filter(|id| !found.contains_key(*id)) {
+            tx.execute(
+                "UPDATE papers SET offline=1 WHERE doc_id=?1 AND managed=1",
+                [id],
+            )?;
+            change.removed.push(id.clone());
+        }
+        tx.commit()?;
+        Ok(change)
     }
 }
+
+#[cfg(test)]
+mod tests;
