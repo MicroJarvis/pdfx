@@ -1,4 +1,6 @@
-//! Translation is a single, tool-free turn bound to registered selection evidence.
+//! Translation is a single, tool-free turn bound to registered evidence or indexed text.
+mod page;
+pub(super) use page::*;
 mod shield;
 mod streams;
 pub(super) use streams::{StreamKey, Streams};
@@ -356,6 +358,25 @@ fn accepts_crop(modalities: Option<&Value>, probe: AssistantCapability) -> bool 
             .is_some_and(|values| values.iter().any(image))
 }
 
+fn cache_block<'a>(
+    doc: &'a str,
+    target: Target,
+    route: &Route,
+    source: &str,
+    shield: &Shield,
+) -> Block<'a> {
+    Block {
+        doc,
+        target: match target {
+            Target::Chinese => "zh",
+            Target::English => "en",
+        },
+        model_key: json!(["translation-v2", route]).to_string(),
+        hash: shield.block_hash(),
+        source: normalize(source),
+    }
+}
+
 // All outcomes, including preflight errors, converge on one terminal publication.
 fn run(
     endpoint: &MagpieEndpoint,
@@ -392,16 +413,7 @@ fn run(
                 if input.image_png.is_some() || input.confirm_image {
                     return Err(ErrorCode::Denied);
                 }
-                let block = Block {
-                    doc,
-                    target: match input.target {
-                        Target::Chinese => "zh",
-                        Target::English => "en",
-                    },
-                    model_key: json!(["translation-v2", route]).to_string(),
-                    hash: shield.block_hash(),
-                    source: normalize(&input.preview.source),
-                };
+                let block = cache_block(doc, input.target, route, &input.preview.source, &shield);
                 let lookup = library.lookup(&block, input.force)?;
                 if control.is_cancelled() || !current() {
                     return Err(ErrorCode::Cancelled);
@@ -564,13 +576,29 @@ pub(super) async fn translate_stream(
     if input.preview != preview {
         return Err(ErrorCode::Conflict);
     }
+    publish(host, runtime, library, (endpoint, input, doc_id), on_event).await
+}
+
+async fn publish(
+    host: State<'_, Supervisor>,
+    runtime: State<'_, GatewayRuntime>,
+    library: PaperLibrary,
+    (endpoint, input, doc_id): (MagpieEndpoint, Input, String),
+    on_event: Channel<Value>,
+) -> Result<(), ErrorCode> {
     let probes = runtime.synthetic_vision_probes.clone();
     let key = input.key.clone();
-    let control = runtime
-        .translation_streams
-        .lock()
-        .map_err(|_| ErrorCode::Busy)?
-        .register(&key, host.epoch())?;
+    let control = {
+        let mut streams = runtime
+            .translation_streams
+            .lock()
+            .map_err(|_| ErrorCode::Busy)?;
+        if input.selection.anchors.is_empty() {
+            streams.admit(&key, host.epoch(), true)?
+        } else {
+            streams.register(&key, host.epoch())?
+        }
+    };
     let host = host.inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         run(

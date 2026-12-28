@@ -3,6 +3,8 @@ use pdfx_contracts::{ErrorCode, Rect};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+mod blocks;
+pub use blocks::Paragraph;
 mod excerpt;
 mod layout;
 pub use layout::Layout;
@@ -293,6 +295,48 @@ mod tests {
             }
         }
         Layout::new(0, glyphs, [600., 800.])
+    }
+
+    #[test]
+    fn paragraphs_stop_at_gutters_figures_formulas_and_table_cells() {
+        let indexed = layout(&[
+            ("A spanning scientific title", 220, 35),
+            ("First column starts", 40, 80),
+            ("Second column starts", 330, 80),
+            ("with another line.", 40, 94),
+            ("with its own text.", 330, 94),
+            ("x = ∑ y + 1", 40, 108),
+            ("Mean score", 330, 108),
+            ("12.7", 440, 108),
+            ("More scientific prose.", 40, 122),
+            ("Model error", 330, 122),
+            ("10.2", 440, 122),
+            ("Figure 1. New results.", 40, 310),
+        ])
+        .finish(&Context::default());
+        let blocks = indexed.translation_blocks([600., 800.]);
+        assert_eq!(
+            blocks.iter().map(|p| p.source.as_str()).collect::<Vec<_>>(),
+            [
+                "A spanning scientific title",
+                "First column starts with another line.",
+                "More scientific prose.",
+                "Figure 1. New results.",
+                "Second column starts with its own text."
+            ]
+        );
+        assert_eq!(blocks[1].lines.len(), 2);
+        for b in blocks.iter().skip(1) {
+            assert!(b.bbox[2] < 0.5 || b.bbox[0] > 0.5);
+            assert!(b.bbox[3] <= 122. / 800. || b.bbox[1] >= 302. / 800.);
+            assert!(b.bbox[3] <= 94. / 800. || b.bbox[1] >= 114. / 800.);
+        }
+        assert!(
+            layout(&[])
+                .finish(&Context::default())
+                .translation_blocks([600., 800.])
+                .is_empty()
+        );
     }
 
     #[test]

@@ -94,6 +94,43 @@ async fn paper_order_location_and_reopen() {
         let p = h.text_page(1, &d.doc_handle, i).unwrap();
         p.validate(i).unwrap();
         assert_eq!(p.text, expected);
+        let blocks = h
+            .translation_blocks(1, &d.doc_handle, d.doc_id.as_str(), i)
+            .unwrap();
+        assert_eq!(blocks[0].source, expected.lines().next().unwrap());
+        assert!(
+            blocks[1]
+                .source
+                .starts_with("We start this comparison with self-attention")
+        );
+        assert!(
+            blocks
+                .iter()
+                .any(|b| b.source.contains("compact representation"))
+        );
+        for b in &blocks {
+            assert_eq!(b.turn, (i % 4) as u8);
+            pdfx_contracts::Rect::try_from(b.bbox).unwrap();
+            assert!(!b.lines.is_empty());
+            for line in &b.lines {
+                pdfx_contracts::Rect::try_from(*line).unwrap();
+                assert!(
+                    line[0] >= b.bbox[0]
+                        && line[1] >= b.bbox[1]
+                        && line[2] <= b.bbox[2]
+                        && line[3] <= b.bbox[3]
+                );
+            }
+        }
+        if i == 0 {
+            println!(
+                "translation layout: {:?}",
+                blocks
+                    .iter()
+                    .map(|b| (b.bbox, b.lines.len()))
+                    .collect::<Vec<_>>()
+            );
+        }
         chars += p.source.len();
         let margins = p
             .lines
@@ -174,6 +211,17 @@ async fn paper_order_location_and_reopen() {
         ErrorCode::StaleHandle
     );
     assert_eq!(h.text_page(2, &d2.doc_handle, 0).unwrap().text, expected);
+    assert_eq!(
+        h.translation_blocks(1, &d.doc_handle, d.doc_id.as_str(), 0)
+            .unwrap_err(),
+        ErrorCode::StaleHandle
+    );
+    assert_eq!(
+        h.translation_blocks(2, &d2.doc_handle, "unrelated", 0)
+            .unwrap_err(),
+        ErrorCode::StaleHandle
+    );
+    assert_eq!(sha256(&std::fs::read(paper()).unwrap()), HASH);
     assert_eq!(before, std::fs::read(paper()).unwrap());
     h.reset();
 }
@@ -185,6 +233,12 @@ async fn viewport_priority_switch_reset_and_access_revocation() {
     let status = wait(&h, &first, 2, 9, false).await;
     assert_eq!(status.pages, 0, "foreground must publish before commit");
     for i in 7..=11 {
+        // All five pages are indexed but only page 9 is in the viewport.
+        let blocks = h.translation_blocks(1, &first.doc_handle, first.doc_id.as_str(), i);
+        assert_eq!(blocks.is_ok(), i == 9);
+        if i != 9 {
+            assert_eq!(blocks.unwrap_err(), ErrorCode::Busy);
+        }
         assert_eq!(
             h.text_page(1, &first.doc_handle, i).unwrap().text,
             expected()

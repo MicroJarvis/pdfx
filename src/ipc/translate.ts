@@ -4,7 +4,7 @@ import type { EvidencePill } from "./selection";
 import type { Document } from "./pdf";
 
 type Selection = Pick<Document, "epoch" | "docHandle"> & { anchors: string[] };
-type Route = { slot: "primary" | "translation"; modelId: string; protocol: Protocol; origin: string };
+export type Route = { slot: "primary" | "translation"; modelId: string; protocol: Protocol; origin: string };
 export type Preview = { source: string; context: string; imageDigest: string | null; route: Route };
 export type Target = "zh" | "en";
 export type Rule = { sourceTerm: string; targetTerm: string; caseSensitive: boolean; wholeWord: boolean };
@@ -110,13 +110,19 @@ export async function streamTranslation(
     key, selection, preview, target, confirmImage, ...(force ? { force } : {}),
     imagePng: preview.imageDigest && crop ? Array.from(crop) : null,
   };
+  await streamPackets("translate_stream", input, key, dispatch);
+}
+
+export async function streamPackets(command: "translate_stream" | "translate_block", input: object,
+  key: StreamKey, dispatch: (action: Action) => void, retired = () => false) {
   let ended = false;
   const onEvent = new Channel<Packet>(event => {
-    if (ended || !event || !sameStream(event, key)) return;
+    if (ended || retired() || !event || !sameStream(event, key)) return;
     ended = event.type === "terminal";
     dispatch({ type: "event", event });
   });
-  await invoke("translate_stream", { input, onEvent });
+  await invoke(command, { input, onEvent });
+  if (retired()) return;
   // A large final message can arrive via Tauri's asynchronous channel fetch.
   if (!ended) await new Promise(resolve => setTimeout(resolve, 1000));
   if (!ended) throw new Error("STREAM_BROKEN");

@@ -7,6 +7,8 @@ import { cropRegion, selectText, type EvidencePill, type TextSelectionRequest } 
 import { geometryVersion } from "../ipc/region";
 import { resolveAnchor, type GroundedCitation } from "../ipc/grounding";
 import { AgentSidebar } from "./AgentSidebar";
+import { PageTranslation, TranslationStatus, usePageTranslation, views, type TranslationMode } from "./PageTranslation";
+import { viewportPages } from "./pageQueue";
 import { TranslateBubble } from "./TranslateBubble";
 import { AGENT_PANE_RESIZER_WIDTH, clampAgentPaneWidth, loadAgentPaneWidth, maxAgentPaneWidth, MIN_AGENT_PANE_WIDTH, resetAgentPaneWidth, saveAgentPaneWidth } from "./agentPane";
 import { layout, pageAt, pointsToCss, project, readingPoint, visible, type Bounds, type Layout } from "./layout";
@@ -253,6 +255,9 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   onLibraryError: () => void;
 }) {
   const ref = useRef<HTMLElement>(null);
+  const mirror = useRef<HTMLDivElement>(null);
+  const [translationMode, setTranslationMode] = useState<TranslationMode>(initial?.translationMode ?? "original");
+  const dual = translationMode === "dual";
   const splitRef = useRef<HTMLDivElement>(null);
   const [fitWidth, setFitWidth] = useState(0);
   // Opening invalidates the old epoch before the new handle arrives. Abort
@@ -281,7 +286,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const [preferredWidth, setPreferredWidth] = useState(() => loadAgentPaneWidth());
   const [workspaceWidth, setWorkspaceWidth] = useState(window.innerWidth);
   const [panelOpen, setPanelOpen] = useState(false);
-  const comparing = panelOpen && workspaceWidth > 900;
+  const comparing = (panelOpen || dual) && workspaceWidth > 900;
   const agentMax = maxAgentPaneWidth(workspaceWidth, comparing);
   const agentWidth = clampAgentPaneWidth(preferredWidth, workspaceWidth, comparing);
   const draggedWidth = useRef<number | undefined>(undefined);
@@ -297,11 +302,12 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   }, [revoke]);
   const [retry, setRetry] = useState(0);
   const widest = useMemo(() => Math.max(...doc.pages.map(p => p.width)), [doc]);
-  // Comparison changes the viewing window only. Keep the page scale tied
-  // to the unsplit reader width and project the existing reading point.
+  // Local selection comparison keeps the previous scale. A full-page
+  // pair fits two identical columns with a one-pixel separator.
   const unsplitWidth = agentOpen && workspaceWidth > 900
-    ? workspaceWidth - clampAgentPaneWidth(preferredWidth, workspaceWidth) - AGENT_PANE_RESIZER_WIDTH : fitWidth;
-  const zoom = manual ?? clamp((unsplitWidth - 40) / (widest * pointsToCss));
+    ? workspaceWidth - clampAgentPaneWidth(preferredWidth, workspaceWidth, dual) - AGENT_PANE_RESIZER_WIDTH : fitWidth;
+  const fit = dual ? (unsplitWidth - 1) / 2 : unsplitWidth;
+  const zoom = manual ?? clamp((fit - 40) / (widest * pointsToCss));
   const pages = useMemo(() => layout(doc.pages, zoom, box.width, box.height), [doc, zoom, box.width, box.height]);
   const saved = useRef<{ pages: typeof pages; box: Bounds; point: ReturnType<typeof readingPoint> } | null>(null);
   function remember(box: Bounds) {
@@ -317,7 +323,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     const el = ref.current!;
     remember({ ...box, top: el.scrollTop, left: el.scrollLeft });
     const point = saved.current?.point ?? readingPoint(pages, box);
-    return { point, manual, mode, agentOpen, draft: draft.current };
+    return { point, manual, mode, translationMode, agentOpen, draft: draft.current };
   });
   const changeZoom = (value: React.SetStateAction<number | null>) => {
     // Include even a scroll that hasn't delivered its scroll event yet.
@@ -411,7 +417,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   }, [zoom, dpr, box.width]);
 
   useEffect(() => {
-    const el = ref.current!;
+    const el = ref.current!.parentElement!;
     const wheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
@@ -483,7 +489,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   };
   const adjustAgentResize = (delta: number) => resizeAgent(agentWidth + delta);
   useLayoutEffect(() => {
-    if (!agentOpen || !workspaceRef.current) return;
+    if (!workspaceRef.current) return;
     const workspace = workspaceRef.current;
     const fit = () => setWorkspaceWidth(workspace.clientWidth);
     const observer = new ResizeObserver(fit);
@@ -563,6 +569,29 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   }, [doc, first, last, box.height, opening, restored, revoke]);
 
   const rows = view.viewRev ? visible(pages, { ...box, top: logicalTop }, view) : [];
+  const translating = translationMode !== "original" && restored && !opening;
+  const queue = usePageTranslation(doc, translating ? viewportPages(rows, { ...box, top: logicalTop }) : [], translationMode);
+  const pair = dual && !panelOpen;
+  // Both panes share one layout, zoom and logical track. Only the primary
+  // drives projection. A scroll on the right feeds the same primary viewport.
+  useLayoutEffect(() => {
+    const other = mirror.current;
+    const primary = ref.current!;
+    if (!other) return;
+    const copy = (from: HTMLElement, to: HTMLElement) => {
+      if (from.scrollTop !== to.scrollTop) to.scrollTop = from.scrollTop;
+      if (from.scrollLeft !== to.scrollLeft) to.scrollLeft = from.scrollLeft;
+    };
+    const forward = () => copy(primary, other);
+    const reverse = () => copy(other, primary);
+    forward();
+    primary.addEventListener("scroll", forward);
+    other.addEventListener("scroll", reverse);
+    return () => {
+      primary.removeEventListener("scroll", forward);
+      other.removeEventListener("scroll", reverse);
+    };
+  }, [pair, pages]);
   const addSelection = useCallback(async (pending: Promise<EvidencePill[]>) => {
     const revision = ++selectionRevision.current;
     setTranslation(undefined);
@@ -580,6 +609,29 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   useEffect(() => { if (opening) dismissTranslation(); }, [opening, dismissTranslation]);
   const changeMode = (requested: SelectableReaderMode) => setMode(old => toggleReaderMode(old, requested));
   const browse = () => setMode(browseReaderMode());
+  const strip = (right: boolean, translated: boolean) => (
+    <div className="strip" style={{ width: pages.width, height: pages.track }}>
+      {rows.map(({ page, top, left, width, height, tiles }) =>
+        <section key={page.pageIndex} aria-label={`第 ${page.pageIndex + 1} 页`} style={{ top: top - logicalTop + box.top, left, width, height }}>
+          {tiles.map(tile => <PageTile key={tile.tileOrigin.join("-")} {...{ tile, doc, view, schedule, retry, fail }} />)}
+          {translated && <PageTranslation queue={queue} pageIndex={page.pageIndex} width={width} height={height} />}
+          <SelectionOverlay doc={doc} pageIndex={page.pageIndex} pills={pills} onSelection={addSelection}
+            interactive={!right && mode === "region"} />
+          {activeCitation?.snapshot?.pageIndex === page.pageIndex && <div
+            className="grounding-highlight"
+            style={{ left: `${activeCitation.snapshot.bbox[0] * 100}%`, top: `${activeCitation.snapshot.bbox[1] * 100}%`, width: `${(activeCitation.snapshot.bbox[2] - activeCitation.snapshot.bbox[0]) * 100}%`, height: `${(activeCitation.snapshot.bbox[3] - activeCitation.snapshot.bbox[1]) * 100}%` }}
+            aria-label="引用定位高亮"
+          />}
+          {backlinks[page.pageIndex]?.length && <button type="button" className="page-backlink"
+            style={{ right: 8 + Math.max(0, left + width - box.left - box.width) }}
+            onClick={() => onBacklink(page.pageIndex)}>
+            {backlinks[page.pageIndex]!.length} 条 Agent 反查
+          </button>}
+        </section>)}
+      {!right && mode === "text" && <TextSelectionOverlay doc={doc} pages={pages} logicalTop={logicalTop} box={box}
+        onSelection={addSelection} dismissOnTap={Boolean(translation)} />}
+    </div>
+  );
   return <>
     <nav aria-label="阅读工具">
       <button disabled={!current} onClick={() => jump(current - 1)} aria-label="上一页">↑</button>
@@ -594,6 +646,10 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
       <button aria-pressed={isReaderModePressed(mode, "text")} onClick={() => changeMode("text")}>划词</button>
       <button aria-pressed={isReaderModePressed(mode, "region")} onClick={() => changeMode("region")}>框选</button>
       <button aria-pressed={agentOpen} aria-expanded={agentOpen} onClick={() => setAgentOpen(open => !open)}>Agent</button>
+      <div className="translation-modes" role="group" aria-label="翻译视图">
+        {(Object.keys(views) as TranslationMode[]).map(value => <button key={value}
+          aria-pressed={translationMode === value} onClick={() => setTranslationMode(value)}>{views[value]}</button>)}
+      </div>
     </nav>
     <div ref={workspaceRef} className={`viewer-workspace${resizingAgent ? " resizing-agent" : ""}`}>
       {agentOpen && <>
@@ -615,28 +671,14 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
       </>}
       <div className="reading-split" ref={splitRef}>
         <div className="pdf-pane">
-          <main ref={ref} className="viewport" data-view={view.viewRev} data-zoom={zoom} data-render-zoom={view.zoom} data-height={pages.height} tabIndex={0} aria-label="PDF 原版页面">
-            <div className="strip" style={{ width: pages.width, height: pages.track }}>
-              {rows.map(({ page, top, left, width, height, tiles }) =>
-                <section key={page.pageIndex} aria-label={`第 ${page.pageIndex + 1} 页`} style={{ top: top - logicalTop + box.top, left, width, height }}>
-                  {tiles.map(tile => <PageTile key={tile.tileOrigin.join("-")} {...{ tile, doc, view, schedule, retry, fail }} />)}
-                  <SelectionOverlay doc={doc} pageIndex={page.pageIndex} pills={pills} onSelection={addSelection}
-                    interactive={mode === "region"} />
-                  {activeCitation?.snapshot?.pageIndex === page.pageIndex && <div
-                    className="grounding-highlight"
-                    style={{ left: `${activeCitation.snapshot.bbox[0] * 100}%`, top: `${activeCitation.snapshot.bbox[1] * 100}%`, width: `${(activeCitation.snapshot.bbox[2] - activeCitation.snapshot.bbox[0]) * 100}%`, height: `${(activeCitation.snapshot.bbox[3] - activeCitation.snapshot.bbox[1]) * 100}%` }}
-                    aria-label="引用定位高亮"
-                  />}
-                  {backlinks[page.pageIndex]?.length && <button type="button" className="page-backlink"
-                    style={{ right: 8 + Math.max(0, left + width - box.left - box.width) }}
-                    onClick={() => onBacklink(page.pageIndex)}>
-                    {backlinks[page.pageIndex]!.length} 条 Agent 反查
-                  </button>}
-                </section>)}
-              {mode === "text" && <TextSelectionOverlay doc={doc} pages={pages} logicalTop={logicalTop} box={box}
-                onSelection={addSelection} dismissOnTap={Boolean(translation)} />}
-            </div>
-          </main>
+          <div className={pair ? "page-pair" : "page-single"}>
+            <main ref={ref} className="viewport" data-view={view.viewRev} data-zoom={zoom} data-render-zoom={view.zoom} data-height={pages.height} tabIndex={0} aria-label={translating && !pair ? "PDF 原址译文" : "PDF 原版页面"}>
+              {strip(false, translating && !pair)}
+            </main>
+            {pair && <div ref={mirror} className="viewport" data-zoom={zoom} tabIndex={0} aria-label="PDF 原址译文">
+              {strip(true, translating)}
+            </div>}
+          </div>
           {error && <aside role="alert">{error}<button onClick={() => { setError(""); setRetry(retry + 1); }}>重试</button></aside>}
           {pills.length > 0 && <aside className="context-tray" aria-label="Context Pills">
             <header><strong>Context Pills</strong><button onClick={() => { setPills([]); dismissTranslation(); }}>清空</button></header>
@@ -649,7 +691,8 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
           close={dismissTranslation} onPanelChange={setPanelOpen} />}
       </div>
     </div>
-    <footer><span>只读 · {dpr}×</span><span data-index={index}>{index}</span><code title={doc.docId}>SHA-256　{shortDigest(doc.docId)}…</code></footer>
+    <footer>{translating ? <TranslationStatus queue={queue} doc={doc} cancel={() => setTranslationMode("original")} />
+      : <><span>只读 · {dpr}×</span><span data-index={index}>{index}</span><code title={doc.docId}>SHA-256　{shortDigest(doc.docId)}…</code></>}</footer>
   </>;
 }
 

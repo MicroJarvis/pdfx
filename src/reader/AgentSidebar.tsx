@@ -475,8 +475,22 @@ export function AgentSidebar({
   }
 
   useEffect(() => {
-    void refresh();
+    // Reading a paper (including cached translations) is fully local. Defer
+    // service discovery to opening settings. Sending still verifies Magpie.
+    let active = true;
+    void loadMagpieSettings().then(local => {
+      if (!active) return;
+      setSettings(local);
+      setSettingsReady(true);
+      setModelId(local.primary.modelId ?? "");
+      setProtocol(local.primary.protocol ?? "anthropic-messages");
+    }).catch(() => { if (active) setMagpieAvailable(false); });
+    return () => { active = false; };
   }, [doc.docId]);
+
+  useEffect(() => {
+    if (view === "settings" && magpieAvailable === undefined) void refresh();
+  }, [view]);
 
   function switchSlot(next: SlotKey) {
     setSlot(next);
@@ -494,7 +508,7 @@ export function AgentSidebar({
       [slot]: { ...settings[slot], ...patch },
     };
     setSettings(next);
-    void saveMagpieSettings(next).catch(onError);
+    void saveMagpieSettings(next).then(() => window.dispatchEvent(new Event("pdfx-translation-change"))).catch(onError);
   }
 
   function setVisionForModel(nextModelId: string) {

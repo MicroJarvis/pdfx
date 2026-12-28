@@ -1,3 +1,4 @@
+import { pageFixture } from "./page-fixture";
 import { loadAgentMessages, saveAgentMessages } from "../src/ipc/agent";
 import { geometryVersion } from "../src/ipc/region";
 import { Reader } from "../src/reader/Reader";
@@ -34,12 +35,22 @@ function packet(key, data, bytes = []) {
   return result.buffer;
 }
 
+const full = location.search === "?pages" ? pageFixture(packet, geometryVersion, route) : undefined;
+if (full) papers[0].pageCount = 73;
 window.IS_REACT_ACT_ENVIRONMENT = true;
 window.isTauri = true;
 window.__TAURI_INTERNALS__ = {
   transformCallback: () => 1,
   async invoke(cmd, args = {}) {
     const { key, input, selection, onEvent } = args;
+    if (full) {
+      if (cmd === "render_page") return full.raster(key, args.args);
+      if (cmd === "document_glossary") return full.glossary(args);
+      if (cmd === "translation_page") return full.plan(args);
+      if (cmd === "translate_block") return full.stream(args);
+      if (cmd === "cancel_translation") return full.cancel(key);
+      if (["magpie_probe", "magpie_models"].includes(cmd)) full.probe();
+    }
     switch (cmd) {
       case "document_epoch": return epoch;
       case "open_document": {
@@ -323,7 +334,16 @@ async function pointerFixture() {
     }, true);
   }
   window.fixture = {
-    closeEvents,
+    closeEvents, ...full?.controls,
+    async editTerm() {
+      await click("术语表");
+      await click(".page-dialog[open] summary");
+      fill("原词", "Learning");
+      fill("译法", "学习");
+      await wait();
+      await click("添加术语");
+      await click(".page-dialog[open] form button");
+    },
     async openPair() {
       pick = otherId;
       await click(".open");
@@ -474,4 +494,4 @@ async function run() {
   await tabs();
   document.body.dataset.result = "pass";
 }
-(location.search === "?pointer" ? pointerFixture() : run()).catch(error => { document.body.dataset.result = String(error); });
+(full || location.search === "?pointer" ? pointerFixture() : run()).catch(error => { document.body.dataset.result = String(error); });

@@ -332,44 +332,63 @@ pub struct Lookup {
 
 impl PaperLibrary {
     pub fn lookup(&self, block: &Block<'_>, force: bool) -> Result<Lookup, ErrorCode> {
+        self.lookup_many(block.doc, std::slice::from_ref(block), force)?
+            .pop()
+            .ok_or(ErrorCode::IoFailed)
+    }
+
+    /// Read a page against a single glossary snapshot and SQLite transaction.
+    pub fn lookup_many(
+        &self,
+        doc: &str,
+        blocks: &[Block<'_>],
+        force: bool,
+    ) -> Result<Vec<Lookup>, ErrorCode> {
         let mut db = self.translation_db()?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(io)?;
-        let book = snapshot(&tx, block.doc).map_err(io)?;
-        let terms = book.matching(&block.source);
-        // An older version remains effective until a matching edit deletes the row.
-        let cached = if force {
-            None
-        } else {
-            tx.query_row(
-                "SELECT translation FROM translations
+        let book = snapshot(&tx, doc).map_err(io)?;
+        let mut results = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            if block.doc != doc {
+                return Err(ErrorCode::Denied);
+            }
+            let terms = book.matching(&block.source);
+            // An older version remains effective until a matching edit deletes the row.
+            let cached = if force {
+                None
+            } else {
+                tx.query_row(
+                    "SELECT translation FROM translations
                 WHERE doc_sha256=?1 AND target_lang=?2 AND model_key=?3 AND block_hash=?4
                 AND glossary_version<=?5 AND normalized_source=?6 AND matched_terms=?7
                 ORDER BY glossary_version DESC LIMIT 1",
-                params![
-                    block.doc,
-                    block.target,
-                    block.model_key,
-                    block.hash,
-                    book.glossary_version,
-                    block.source,
-                    summary(&terms)
-                ],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(io)?
-        };
+                    params![
+                        block.doc,
+                        block.target,
+                        block.model_key,
+                        block.hash,
+                        book.glossary_version,
+                        block.source,
+                        summary(&terms)
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(io)?
+            };
+            results.push(Lookup {
+                version: book.glossary_version,
+                terms: terms
+                    .into_iter()
+                    .map(|(s, t)| (s.into(), t.into()))
+                    .collect(),
+                cached,
+            });
+        }
         tx.commit().map_err(io)?;
-        Ok(Lookup {
-            version: book.glossary_version,
-            terms: terms
-                .into_iter()
-                .map(|(s, t)| (s.into(), t.into()))
-                .collect(),
-            cached,
-        })
+        Ok(results)
     }
 
     pub fn store_translation(

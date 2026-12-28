@@ -15,6 +15,7 @@ export interface ReadingState {
   point: ReturnType<typeof readingPoint>;
   manual: number | null;
   mode: ReaderMode;
+  translationMode?: "original" | "inplace" | "dual";
   agentOpen: boolean;
   draft: AgentDraft;
 }

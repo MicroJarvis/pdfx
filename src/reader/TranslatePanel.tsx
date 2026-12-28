@@ -60,6 +60,7 @@ export function DocumentGlossary({ doc, block, streaming, onBusy, onInvalidate }
       const next = await documentGlossary(doc, change && book
         ? { ...change, expectedVersion: book.glossaryVersion, visibleBlock: block } : null);
       setBook(next);
+      if (change) window.dispatchEvent(new Event("pdfx-translation-change"));
       setSaved(Boolean(change));
       if (next.visibleInvalidated) onInvalidate();
       reset();

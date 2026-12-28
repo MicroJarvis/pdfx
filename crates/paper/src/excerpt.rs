@@ -59,7 +59,7 @@ impl PageText {
     }
 }
 
-fn sentences(page: &str, first: usize, last: usize) -> &str {
+pub(super) fn sentences(page: &str, first: usize, last: usize) -> &str {
     let mut start = 0;
     for (byte, c) in page.char_indices() {
         let end = byte + c.len_utf8();

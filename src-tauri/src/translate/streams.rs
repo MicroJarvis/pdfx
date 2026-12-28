@@ -12,7 +12,7 @@ pub(crate) struct StreamKey {
 
 enum Phase {
     CancelPending,
-    Active(StreamControl),
+    Active(StreamControl, bool),
     Finished,
 }
 
@@ -27,7 +27,7 @@ pub(crate) struct Streams {
 impl Streams {
     fn active_collision(&self, key: &StreamKey) -> bool {
         self.entries.iter().any(|(other, phase)| {
-            matches!(phase, Phase::Active(_))
+            matches!(phase, Phase::Active(..))
                 && (other.stream_id == key.stream_id || other.request_id == key.request_id)
         })
     }
@@ -41,7 +41,7 @@ impl Streams {
         }
         if current > self.epoch {
             for phase in self.entries.values() {
-                if let Phase::Active(control) = phase {
+                if let Phase::Active(control, _) = phase {
                     control.cancel();
                 }
             }
@@ -52,7 +52,28 @@ impl Streams {
     }
 
     pub fn register(&mut self, key: &StreamKey, current: u32) -> Result<StreamControl, ErrorCode> {
+        self.admit(key, current, false)
+    }
+
+    pub fn admit(
+        &mut self,
+        key: &StreamKey,
+        current: u32,
+        page_block: bool,
+    ) -> Result<StreamControl, ErrorCode> {
         self.check(key, current)?;
+        if page_block
+            && self
+                .entries
+                .values()
+                .filter(
+                    |phase| matches!(phase,Phase::Active(control,true) if !control.is_cancelled()),
+                )
+                .count()
+                >= 2
+        {
+            return Err(ErrorCode::Busy);
+        }
         let control = StreamControl::new();
         match self.entries.get(key) {
             Some(Phase::CancelPending) => control.cancel(),
@@ -63,14 +84,14 @@ impl Streams {
             return Err(ErrorCode::Conflict);
         }
         self.entries
-            .insert(key.clone(), Phase::Active(control.clone()));
+            .insert(key.clone(), Phase::Active(control.clone(), page_block));
         Ok(control)
     }
 
     pub fn cancel(&mut self, key: StreamKey, current: u32) -> Result<bool, ErrorCode> {
         self.check(&key, current)?;
         match self.entries.get(&key) {
-            Some(Phase::Active(control)) => control.cancel(),
+            Some(Phase::Active(control, _)) => control.cancel(),
             Some(_) => return Ok(false),
             None => {
                 if self.active_collision(&key) {
@@ -92,7 +113,7 @@ impl Streams {
     }
 
     pub fn finish(&mut self, key: &StreamKey) {
-        if let Some(phase @ Phase::Active(_)) = self.entries.get_mut(key) {
+        if let Some(phase @ Phase::Active(..)) = self.entries.get_mut(key) {
             *phase = Phase::Finished;
         }
     }
@@ -107,6 +128,26 @@ mod tests {
             stream_id: "shared".into(),
             epoch,
         }
+    }
+
+    #[test]
+    fn two_page_slots_leave_selection_available_and_release_on_cancel() {
+        let mut streams = Streams::default();
+        let id = |name: &str| StreamKey {
+            request_id: name.into(),
+            stream_id: name.into(),
+            epoch: 5,
+        };
+        let a = streams.admit(&id("a"), 5, true).unwrap();
+        let b = streams.admit(&id("b"), 5, true).unwrap();
+        assert!(matches!(
+            streams.admit(&id("c"), 5, true),
+            Err(ErrorCode::Busy)
+        ));
+        let selection = streams.register(&id("selection"), 5).unwrap();
+        streams.cancel(id("a"), 5).unwrap();
+        assert!(a.is_cancelled() && !b.is_cancelled() && !selection.is_cancelled());
+        assert!(streams.admit(&id("c"), 5, true).is_ok());
     }
 
     #[test]

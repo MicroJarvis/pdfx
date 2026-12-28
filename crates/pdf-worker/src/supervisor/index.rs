@@ -77,6 +77,42 @@ impl Supervisor {
         Ok(job.status.clone())
     }
 
+    /// The index may retain two neighbours on either side. Automatic
+    /// translation is restricted to the current viewport, including on IPC.
+    pub fn translation_blocks(
+        &self,
+        epoch: u32,
+        handle: &str,
+        doc_id: &str,
+        index: u32,
+    ) -> Result<Vec<pdfx_paper::Paragraph>, ErrorCode> {
+        let (page, size) = {
+            let session = self.session.lock().unwrap();
+            PageIndex::new(index, session.authorize(epoch, handle)?)?;
+            let doc = &session
+                .snapshot
+                .as_ref()
+                .ok_or(ErrorCode::StaleHandle)?
+                .data;
+            if doc.doc_id.as_str() != doc_id {
+                return Err(ErrorCode::StaleHandle);
+            }
+            let job = session.index.as_ref().ok_or(ErrorCode::NotFound)?;
+            if let Some(error) = job.status.error {
+                return Err(error);
+            }
+            let window = job.window.borrow();
+            if !(window.first..=window.last).contains(&index) {
+                return Err(ErrorCode::Busy);
+            }
+            (
+                job.visible.get(&index).cloned().ok_or(ErrorCode::Busy)?,
+                doc.pages[index as usize].visual_points(),
+            )
+        };
+        Ok(page.translation_blocks(size))
+    }
+
     pub fn text_page(
         &self,
         epoch: u32,

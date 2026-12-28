@@ -13,4 +13,5 @@ pub fn sha256(bytes: &[u8]) -> String {
 }
 
 mod process;
+pub use pdfx_paper::Paragraph;
 pub use supervisor::{Action, Document, IndexStatus, Outcome, Output, Supervisor};

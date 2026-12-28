@@ -407,7 +407,10 @@ fn live_academic_translation() {
         load_gateway_settings(&pdfx_settings_path()).unwrap(),
     )
     .unwrap();
-    let input = sample(route);
+    let source = "The energy is $E=mc^2$ [1].";
+    let input = address(&route, 0, source, 7)
+        .prepare(vec![paragraph(source, 0.1)], route)
+        .unwrap();
     let mut events = vec![];
     run(
         &endpoint,
@@ -548,4 +551,199 @@ fn persistent_hits_and_unrelated_edits_skip_every_http_request() {
     assert!(prompts[2].contains("基准") && prompts[3].contains("基准"));
     assert!(prompts.iter().all(|body| !body.contains("神经网络")));
     std::fs::remove_file(path).unwrap();
+}
+
+fn paragraph(text: &str, top: f64) -> pdfx_pdf_worker::Paragraph {
+    let bbox = [0.1, top, 0.8, top + 0.025];
+    pdfx_pdf_worker::Paragraph {
+        source: text.into(),
+        context: String::new(),
+        bbox,
+        lines: vec![bbox],
+        turn: 0,
+        heading: false,
+    }
+}
+
+fn address(route: &Route, ordinal: usize, text: &str, epoch: u32) -> Address {
+    serde_json::from_value(
+        json!({"binding":{"docHandle":"test","docId":"paper","epoch":7},
+        "pageIndex":0,"ordinal":ordinal,"hash":Shield::new(text,"PX").block_hash(),"route":route,
+        "key":{"requestId":"req","streamId":"s","epoch":epoch}}),
+    )
+    .unwrap()
+}
+
+#[test]
+fn indexed_page_reopens_and_retranslates_only_edited_matches() {
+    use pdfx_library::translation::Rule;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let endpoint = MagpieEndpoint::parse(&addr.to_string()).unwrap();
+    let protocol = Protocol::OpenAiResponses;
+    let route = || Route::resolve(&endpoint, settings(protocol)).unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "pdfx-page-{}-{}.sqlite",
+        std::process::id(),
+        addr.port()
+    ));
+    let library = || PaperLibrary::new(path.clone());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let requests = calls.clone();
+    let server = thread::spawn(move || {
+        ["甲", "乙", "丙", "丁", "戊"].map(|answer| {
+            serve(
+                &listener,
+                protocol,
+                Some(frames(protocol, answer, true)),
+                &requests,
+            )
+        })
+    });
+    let sources = ["We measure turbulence.", "We report the result."];
+    let page = || vec![paragraph(sources[0], 0.1), paragraph(sources[1], 0.3)];
+    let plan = || page::plan(&library(), "paper", 0, &route(), page()).unwrap();
+    assert!(matches!(
+        address(&route(), 0, sources[0], 6).prepare(page(), route()),
+        Err(ErrorCode::StaleHandle)
+    ));
+    assert!(matches!(
+        address(&route(), 1, sources[0], 7).prepare(page(), route()),
+        Err(ErrorCode::Conflict)
+    ));
+    let translate = |misses: &[usize]| {
+        let before = calls.load(Ordering::SeqCst);
+        let snapshot = plan();
+        assert_eq!(snapshot["geometryVersion"], "visual-normalized-v1");
+        assert_eq!(snapshot["pageIndex"], 0);
+        for (i, source) in sources.iter().enumerate() {
+            let entry = &snapshot["blocks"][i];
+            assert_eq!(entry["hash"], Shield::new(source, "PX").block_hash());
+            assert_eq!(entry["cached"].is_null(), misses.contains(&i));
+            if !misses.contains(&i) {
+                continue;
+            }
+            let input = address(&route(), i, source, 7)
+                .prepare(page(), route())
+                .unwrap();
+            let mut events = Vec::new();
+            run(
+                &endpoint,
+                &input,
+                &StreamControl::new(),
+                &SyntheticVisionProbes::default(),
+                Some((&library(), "paper")),
+                || true,
+                |event| events.push(event),
+            );
+            assert_eq!(events.last().unwrap()["data"]["state"], "completed");
+        }
+        let reopened = plan();
+        assert!(
+            reopened["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|b| b["cached"].is_string())
+        );
+        let delta = calls.load(Ordering::SeqCst) - before;
+        println!("misses={misses:?} HTTP={delta}");
+        assert_eq!(delta, 4 * misses.len());
+    };
+    translate(&[0, 1]);
+    translate(&[]);
+    for (version, target) in [Some("湍流"), Some("紊流"), None].into_iter().enumerate() {
+        let result = library()
+            .glossary(
+                "paper",
+                Some(Edit {
+                    expected_version: version as i64,
+                    previous: (version > 0).then(|| "turbulence".into()),
+                    visible_block: None,
+                    replacement: target.map(|t| Rule {
+                        source_term: "turbulence".into(),
+                        target_term: t.into(),
+                        whole_word: true,
+                        case_sensitive: false,
+                    }),
+                }),
+            )
+            .unwrap();
+        assert_eq!(result.invalidated, 1);
+        translate(&[0]);
+        translate(&[]);
+    }
+    let prompts = server.join().unwrap();
+    assert!(
+        prompts[2].contains("湍流") && prompts[3].contains("紊流") && !prompts[4].contains("紊流")
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn two_live_loopback_blocks_stop_after_departure_and_epoch_change() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let mut streams = Streams::default();
+    let mut running = vec![];
+    let (arrived, deltas) = mpsc::channel();
+    let protocol = Protocol::OpenAiResponses;
+    for id in ["first", "second"] {
+        let (endpoint, server) = mock(protocol, Some(frames(protocol, "迟到", true)));
+        let route = Route::resolve(&endpoint, settings(protocol)).unwrap();
+        let source = "The results improve.";
+        let mut input = address(&route, 0, source, 7)
+            .prepare(vec![paragraph(source, 0.1)], route)
+            .unwrap();
+        input.key.request_id = format!("request-{id}");
+        input.key.stream_id = format!("stream-{id}");
+        let key = input.key.clone();
+        let control = streams.admit(&key, 7, true).unwrap();
+        let (resume, paused) = mpsc::channel();
+        let arrived = arrived.clone();
+        let handle = thread::spawn(move || {
+            let mut events = Vec::new();
+            run(
+                &endpoint,
+                &input,
+                &control,
+                &SyntheticVisionProbes::default(),
+                None,
+                || true,
+                |event| {
+                    if event["type"] == "delta" && event["seq"] == 1 {
+                        arrived.send(id).unwrap();
+                        paused.recv_timeout(Duration::from_secs(10)).unwrap();
+                    }
+                    events.push(event);
+                },
+            );
+            server.join().unwrap();
+            events
+        });
+        running.push((key, resume, handle));
+    }
+    for _ in 0..2 {
+        deltas.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+    let mut third = StreamKey {
+        request_id: "third".into(),
+        stream_id: "third".into(),
+        epoch: 7,
+    };
+    assert!(matches!(
+        streams.admit(&third, 7, true),
+        Err(ErrorCode::Busy)
+    ));
+    assert!(streams.cancel(running[0].0.clone(), 7).unwrap());
+    third.epoch = 8;
+    let fresh = streams.admit(&third, 8, true).unwrap();
+    for (key, resume, handle) in running {
+        assert_eq!(streams.cancel(key, 8), Err(ErrorCode::StaleHandle));
+        resume.send(()).unwrap();
+        let events = handle.join().unwrap();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[2]["data"]["state"], "cancelled");
+        assert!(!fresh.is_cancelled());
+    }
 }
