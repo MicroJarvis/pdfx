@@ -469,6 +469,8 @@ nativeBrowser("protects a PDFium booktabs table and translates both outside colu
   () => checkPages("booktabs", "mixed::booktabs_graphics", "PDFX_BOOKTABS_DIR"), 30000);
 nativeBrowser("protects a tall PDFium booktabs table and translates both outside columns",
   () => checkPages("tall", "tall_booktabs_graphics", "PDFX_TALL_DIR"), 30000);
+nativeBrowser("protects a sparse PDFium booktabs table with whitespace below the last row",
+  () => checkPages("sparse", "sparse_booktabs_graphics", "PDFX_SPARSE_DIR"), 30000);
 nativeBrowser("translates prose between PDFium header and footer separators",
   () => checkPages("separators", "separators_graphics", "PDFX_SEPARATORS_DIR"), 30000);
 

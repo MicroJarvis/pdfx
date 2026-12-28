@@ -435,33 +435,54 @@ impl Layout {
         }
     }
 
-    // A tall body needs repeated rows of short cells spread down the
-    // interval. Two columns of continuous prose can also share baselines.
+    // Empty space below the last row says nothing about column structure.
+    // Look for repeated columns of short cells under the subdivided header.
     fn has_cell_rows(&self, axis: usize, rule: [f64; 4], start: f64, end: f64) -> bool {
         let cross = 1 - axis;
         let width = rule[axis + 2] - rule[axis];
-        let mut first: Option<f64> = None;
+        let mut previous = None;
+        let mut repeated = false;
         for row in self.lines.chunk_by(|a, b| a.row == b.row) {
-            let mut cells = row.iter().filter_map(|line| {
+            let mut first = None;
+            let mut last = None;
+            for line in row {
                 if line.artifact || usize::from(line.glyphs[0].turn) % 2 != axis {
-                    return None;
+                    continue;
                 }
                 let r = line.bounds();
-                (r[cross] > start
-                    && r[cross + 2] < end
-                    && r[axis] >= rule[axis]
-                    && r[axis + 2] <= rule[axis + 2]
-                    && r[axis + 2] - r[axis] < width / 3.)
-                    .then_some(r[cross])
-            });
-            if let Some(y) = cells.nth(1) {
-                // Row order is reversed on the opposite page rotation.
-                if (y - *first.get_or_insert(y)).abs() >= (end - start) / 3. {
-                    return true;
+                if r[cross] <= start
+                    || r[cross + 2] >= end
+                    || r[axis + 2] <= rule[axis]
+                    || r[axis] >= rule[axis + 2]
+                {
+                    continue;
+                }
+                // Check the whole interval, including any prose after an
+                // apparent cluster of cells. Do not cover long body lines.
+                if r[axis] < rule[axis]
+                    || r[axis + 2] > rule[axis + 2]
+                    || r[axis + 2] - r[axis] >= width / 3.
+                {
+                    return false;
+                }
+                if first.is_none() {
+                    first = Some(line);
+                } else {
+                    last = Some(line);
                 }
             }
+            // Overlapping extents allow left, right and centre alignment.
+            let overlaps = |a: &Segment, b: &Segment| {
+                a.glyphs[0].turn == b.glyphs[0].turn && a.left < b.right && b.left < a.right
+            };
+            if let (Some(left), Some(right)) = (first, last) {
+                if let Some((a, b)) = previous {
+                    repeated |= overlaps(a, left) && overlaps(b, right);
+                }
+                previous = Some((left, right));
+            }
         }
-        false
+        repeated
     }
 
     /// Compare each actual line (including inter-word spaces) to visual page

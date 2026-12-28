@@ -138,7 +138,7 @@ node tests/index-bench.mjs target/smoke/pdfx
 
 ### 逐行遮罩回归
 
-`paper-4/mask-3` 在正文缓存中另存图形边界，含按主横线两端分组识别的三线表。高表体还需紧凑的分组表头和多行短单元格。旧的 `paper-4`、`paper-4/mask-1` 和 `paper-4/mask-2` 键不会命中，首次重开按需重建正文和学术索引。新索引继续使用原字形坐标。译文计划中的 `lines` 是原文行框，`limits` 逐行限制遮罩外扩，选区和溯源不使用外扩后的框。
+`paper-4/mask-4` 在正文缓存中另存图形边界，含按主横线两端分组识别的三线表。高表体还需紧凑的分组表头和跨行对齐的短单元格。末行下方可以留白，若表体区内出现长正文行则不将整块区域视为表格。旧的 `paper-4`、`paper-4/mask-1`、`paper-4/mask-2` 和 `paper-4/mask-3` 键不会命中，首次重开按需重建正文和学术索引。新索引继续使用原字形坐标。译文计划中的 `lines` 是原文行框，`limits` 逐行限制遮罩外扩，选区和溯源不使用外扩后的框。
 
 默认浏览器测试会在 Apple Silicon 上调用本地 PDFium 生成混排和三线表夹具。真实论文回归另需按 `docs/07-academic-labels.json` 核对五篇 PDF 的哈希。取 Transformer 第 1、3、4、6 页和其余四篇的第 1 页。每个页面分别导出四个单页副本，设置固有旋转 0、90、180、270 度，保留原始内容流和裁剪框。文件名使用 `<样本名>-<从 1 开始的页码>-<0 至 3 的转数>.pdf`。样本名见 `tests/mask-regions.js`，例如 `1706.03762-1-0.pdf` 和 `alexnet-1-3.pdf`。不要在同一文档重复插入四个相同页面，否则重复边缘检测会将相同的脚注判作页眉页脚。
 
@@ -146,8 +146,9 @@ node tests/index-bench.mjs target/smoke/pdfx
 export PDFX_ROTATED_PAGES=/path/to/isolated/single-pages
 export PDFX_RASTER_DIR="$(mktemp -d)"
 export PDFX_BOOKTABS_DIR="$PDFX_RASTER_DIR/booktabs" PDFX_TALL_DIR="$PDFX_RASTER_DIR/tall"
+export PDFX_SPARSE_DIR="$PDFX_RASTER_DIR/sparse"
 export PDFX_MIXED_DIR="$PDFX_RASTER_DIR/mixed" PDFX_SEPARATORS_DIR="$PDFX_RASTER_DIR/separators"
-cargo test --offline --locked -p pdfx-pdf-worker --test index _graphics
+cargo test --offline --locked -p pdfx-pdf-worker --test index -- _graphics sparse_span
 cargo test --offline --locked -p pdfx-pdf-worker --test index export_rotated_papers -- --ignored
 PDFX_TEST_SCREENSHOTS="$PDFX_RASTER_DIR" node_modules/.bin/vitest run tests/translate-browser.test.mjs -t 'preserves real PDFium|protects a .*PDFium booktabs|translates prose between PDFium'
 ```

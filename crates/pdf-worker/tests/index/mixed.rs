@@ -195,10 +195,10 @@ async fn mixed_page_graphics() {
     }
     // Older paper-4 entries may have incomplete table bounds.
     let db = rusqlite::Connection::open(dir.join("cache.sqlite")).unwrap();
-    for (epoch, old) in [(3, "/"), (4, "/mask-1/"), (5, "/mask-2/")] {
+    for (epoch, old) in [(3, "/"), (4, "/mask-1/"), (5, "/mask-2/"), (6, "/mask-3/")] {
         for table in ["text_page", "academic_index"] {
             db.execute(
-                &format!("UPDATE {table} SET cache_key=replace(cache_key,'/mask-3/',?1)"),
+                &format!("UPDATE {table} SET cache_key=replace(cache_key,'/mask-4/',?1)"),
                 [old],
             )
             .unwrap();
@@ -206,6 +206,8 @@ async fn mixed_page_graphics() {
         let reopened = open(&h, epoch, path.clone()).await.unwrap();
         assert!(!wait(&h, &reopened, 1, 0, true).await.cached);
     }
+    let rebuilt = open(&h, 7, path.clone()).await.unwrap();
+    assert!(wait(&h, &rebuilt, 1, 0, true).await.cached);
     let after = sha256(&fs::read(path).unwrap());
     println!("mixed.pdf before={before} after={after}");
     assert_eq!(before, after);
@@ -278,44 +280,84 @@ async fn export_rotated_papers() {
 // expose all ten cell labels even though none may enter a translation plan.
 #[tokio::test]
 async fn booktabs_graphics() {
-    booktabs(false).await;
+    booktabs("booktabs", 542, 399, 350, [580, 552, 512, 468, 424]).await;
 }
 
 #[tokio::test]
 async fn tall_booktabs_graphics() {
-    booktabs(true).await;
+    booktabs("tall", 540, 320, 270, [580, 552, 505, 435, 365]).await;
 }
 
-async fn booktabs(tall: bool) {
-    let labels = [
-        ["Model family", "Evaluation tasks"],
-        ["Language model", "Task group"],
-        ["Base LM", "Word prediction"],
-        ["Large LM", "Text completion"],
-        ["Fine tuning", "Question answering"],
-    ];
-    let (name, mid, bottom, below, rows) = if tall {
-        ("tall", 540, 320, 270, [580, 552, 505, 435, 365])
-    } else {
-        ("booktabs", 542, 399, 350, [580, 552, 512, 468, 424])
-    };
+#[tokio::test]
+async fn sparse_booktabs_graphics() {
+    sparse_table("sparse", 70).await;
+}
+
+#[tokio::test]
+async fn sparse_span_71() {
+    sparse_table("span71", 71).await;
+}
+
+#[tokio::test]
+async fn sparse_span_72() {
+    sparse_table("span72", 72).await;
+}
+
+#[tokio::test]
+async fn sparse_span_73() {
+    sparse_table("span73", 73).await;
+}
+
+// Move only the last row across the former one-third coverage cutoff.
+async fn sparse_table(name: &str, span: u32) {
+    let mut content = String::from(
+        "BT /F 11 Tf 80 660 Td (We evaluate language models.) Tj ET
+BT /F 11 Tf 325 270 Td (Both models improve accuracy.) Tj ET
+",
+    );
+    append_table(&mut content, 540, 320, [580, 550, 500, 465, 500 - span]);
+    check_ruled_page(name, &content, &LABELS, &["We evaluate", "Both models"]).await;
+}
+
+async fn booktabs(name: &str, mid: u32, bottom: u32, below: u32, rows: [u32; 5]) {
     let mut content = format!(
         "BT /F 11 Tf 80 660 Td (We evaluate language models.) Tj ET
 BT /F 11 Tf 325 660 Td (The scores are shown below.) Tj ET
 BT /F 11 Tf 80 {below} Td (We repeat each experiment.) Tj ET
 BT /F 11 Tf 325 {below} Td (Both models improve accuracy.) Tj ET
-1 w 80 600 m 532 600 l S
+",
+    );
+    append_table(&mut content, mid, bottom, rows);
+    check_ruled_page(
+        name,
+        &content,
+        &LABELS,
+        &["We evaluate", "The scores", "We repeat", "Both models"],
+    )
+    .await;
+}
+
+const LABELS: [[&str; 2]; 5] = [
+    ["Model family", "Evaluation tasks"],
+    ["Language model", "Task group"],
+    ["Base LM", "Word prediction"],
+    ["Large LM", "Text completion"],
+    ["Fine tuning", "Question answering"],
+];
+
+fn append_table(content: &mut String, mid: u32, bottom: u32, rows: [u32; 5]) {
+    content.push_str(&format!(
+        "1 w 80 600 m 532 600 l S
 0.5 w 280 570 m 532 570 l S
 0.7 w 80 {mid} m 532 {mid} l S
 1 w 80 {bottom} m 532 {bottom} l S
 ",
-    );
-    for (row, y) in labels.iter().zip(rows) {
+    ));
+    for (row, y) in LABELS.iter().zip(rows) {
         for (label, x) in row.iter().zip([92, 325]) {
             content.push_str(&format!("BT /F 12 Tf {x} {y} Td ({label}) Tj ET\n"));
         }
     }
-    check_ruled_page(name, &content, &labels).await;
 }
 
 // Page furniture with an extra short header rule, a compact double header
@@ -332,10 +374,23 @@ BT /F 11 Tf 80 420 Td (We repeat each experiment.) Tj ET
 BT /F 11 Tf 325 420 Td (Both models improve accuracy.) Tj ET
 BT /F 11 Tf 80 130 Td (The final comparison is consistent.) Tj ET
 BT /F 11 Tf 325 130 Td (All settings use the same corpus.) Tj ET\n";
-    check_ruled_page("separators", content, &[]).await;
+    check_ruled_page(
+        "separators",
+        content,
+        &[],
+        &[
+            "We evaluate",
+            "The scores",
+            "We repeat",
+            "Both models",
+            "The final",
+            "All settings",
+        ],
+    )
+    .await;
 }
 
-async fn check_ruled_page(name: &str, content: &str, labels: &[[&str; 2]]) {
+async fn check_ruled_page(name: &str, content: &str, labels: &[[&str; 2]], prose: &[&str]) {
     let (h, dir) = host();
     let out = std::env::var_os(format!("PDFX_{}_DIR", name.to_uppercase()))
         .map(PathBuf::from)
@@ -365,7 +420,7 @@ async fn check_ruled_page(name: &str, content: &str, labels: &[[&str; 2]]) {
             .translation_blocks(1, &doc.doc_handle, doc.doc_id.as_str(), i)
             .unwrap();
         let sources: Vec<_> = blocks.iter().map(|b| b.source.as_str()).collect();
-        for prefix in ["We evaluate", "The scores", "We repeat", "Both models"] {
+        for &prefix in prose {
             assert!(sources.iter().any(|s| s.starts_with(prefix)), "{sources:?}");
         }
         println!(
@@ -405,7 +460,7 @@ async fn check_ruled_page(name: &str, content: &str, labels: &[[&str; 2]]) {
         let blocks = h
             .translation_blocks(2, &warm.doc_handle, warm.doc_id.as_str(), i)
             .unwrap();
-        assert_eq!(blocks.len(), if labels.is_empty() { 6 } else { 4 });
+        assert_eq!(blocks.len(), prose.len());
     }
     h.reset();
     assert_eq!(fs::read(path).unwrap(), bytes);

@@ -661,6 +661,31 @@ mod tests {
     }
 
     #[test]
+    fn sparse_rows_need_matching_columns_and_no_intervening_prose() {
+        let rules = [
+            [0.05, 0.12, 0.95, 0.122],
+            [0.45, 0.15, 0.95, 0.152],
+            [0.05, 0.18, 0.95, 0.182],
+            [0.05, 0.78, 0.95, 0.782],
+        ];
+        let mut rows = vec![
+            ("Results", 330, 110),
+            ("Small model", 50, 170),
+            ("First run", 330, 170),
+            ("Large model", 50, 190),
+            ("Next run", 430, 190),
+        ];
+        assert_eq!(layout(&rows).with_graphics(&rules).graphics, rules);
+        rows[4].1 = 336;
+        assert_eq!(
+            layout(&rows).with_graphics(&rules).graphics.len(),
+            rules.len() + 1
+        );
+        rows.push(("We compare the models on another dataset.", 50, 470));
+        assert_eq!(layout(&rows).with_graphics(&rules).graphics, rules);
+    }
+
+    #[test]
     fn ruled_table_keeps_cell_labels_selectable_but_unmasked() {
         let rules = [0.11, 0.14, 0.19].map(|y| [0.05, y, 0.7, y + 0.002]);
         let page = layout(&[
