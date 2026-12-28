@@ -9,7 +9,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+pub mod import;
+pub mod reopen;
 pub mod translation;
+pub mod watch;
 
 pub mod pages {
     use pdfx_contracts::{ErrorCode, PageIndex};
@@ -37,6 +40,25 @@ pub struct PaperRecord {
     pub first_opened: i64,
     pub last_opened: i64,
     pub path_exists: bool,
+    pub author: String,
+    pub tags: Vec<String>,
+    pub match_summary: Option<String>,
+    pub match_source: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchedDirectory {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryChange {
+    pub added: Vec<String>,
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -180,11 +202,155 @@ impl PaperLibrary {
         Ok(())
     }
 
+    pub fn set_author(&self, doc_id: &str, author: &str) -> Result<(), StoreError> {
+        let value = author.trim();
+        if value.len() > 512 || value.chars().any(char::is_control) {
+            return Err(StoreError::Sql(rusqlite::Error::InvalidParameterName(
+                "author".into(),
+            )));
+        }
+        let connection = self.connection()?;
+        connection.execute(
+            "UPDATE papers SET author=?2 WHERE doc_id=?1",
+            params![doc_id, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_index_text(&self, doc_id: &str, text: &str) -> Result<(), StoreError> {
+        let compact = text.chars().filter(|c| !c.is_control()).collect::<String>();
+        let excerpt = compact.chars().take(512).collect::<String>();
+        let connection = self.connection()?;
+        connection.execute(
+            "UPDATE papers SET body_text=?2,body_excerpt=?3 WHERE doc_id=?1",
+            params![doc_id, compact, excerpt],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_tags(&self, doc_id: &str, tags: &[String]) -> Result<(), StoreError> {
+        let tags = tags
+            .iter()
+            .map(|tag| tag.trim())
+            .filter(|tag| !tag.is_empty())
+            .take(32)
+            .map(|tag| tag.chars().filter(|c| !c.is_control()).collect::<String>())
+            .filter(|tag| tag.len() <= 64)
+            .collect::<Vec<_>>();
+        let connection = self.connection()?;
+        connection.execute(
+            "UPDATE papers SET tags=?2 WHERE doc_id=?1",
+            params![doc_id, encode_tags(&tags)],
+        )?;
+        Ok(())
+    }
+
+    pub fn search(&self, query: &str) -> Result<Vec<PaperRecord>, StoreError> {
+        let needle = query.trim().to_lowercase();
+        let mut records = self.list()?;
+        if needle.is_empty() {
+            return Ok(records);
+        }
+        records.retain(|record| {
+            let haystacks = [
+                record.title.to_lowercase(),
+                record.file_name.to_lowercase(),
+                record.author.to_lowercase(),
+                record.tags.join(" ").to_lowercase(),
+                record.excerpt().to_lowercase(),
+            ];
+            haystacks.iter().any(|value| value.contains(&needle))
+        });
+        Ok(records)
+    }
+
+    pub fn watched_directories(&self) -> Result<Vec<WatchedDirectory>, StoreError> {
+        let connection = self.connection()?;
+        let mut statement =
+            connection.prepare("SELECT id,path FROM watched_directories ORDER BY id")?;
+        statement
+            .query_map([], |row| {
+                let path: String = row.get(1)?;
+                Ok(WatchedDirectory {
+                    id: row.get(0)?,
+                    name: Path::new(&path)
+                        .file_name()
+                        .map(|value| value.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "文件夹".into()),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StoreError::from)
+    }
+
+    pub fn add_directory(&self, path: &Path) -> Result<WatchedDirectory, StoreError> {
+        let root = fs::canonicalize(path)?;
+        if !root.is_dir() {
+            return Err(StoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "directory required",
+            )));
+        }
+        let connection = self.connection()?;
+        connection.execute(
+            "INSERT OR IGNORE INTO watched_directories(path) VALUES(?1)",
+            [root.to_string_lossy().as_ref()],
+        )?;
+        connection
+            .query_row(
+                "SELECT id,path FROM watched_directories WHERE path=?1",
+                [root.to_string_lossy().as_ref()],
+                |row| {
+                    let id: i64 = row.get(0)?;
+                    let path: String = row.get(1)?;
+                    Ok(WatchedDirectory {
+                        id,
+                        name: Path::new(&path)
+                            .file_name()
+                            .map(|v| v.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| path),
+                    })
+                },
+            )
+            .map_err(StoreError::from)
+    }
+
+    pub fn remove_directory(&self, id: i64) -> Result<(), StoreError> {
+        let connection = self.connection()?;
+        connection.execute("DELETE FROM watched_directories WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    pub fn save_reading_state(&self, doc_id: &str, state: &str) -> Result<(), StoreError> {
+        let connection = self.connection()?;
+        connection.execute(
+            "UPDATE papers SET reading_state=?2 WHERE doc_id=?1",
+            params![doc_id, state],
+        )?;
+        Ok(())
+    }
+
+    pub fn reading_state(&self, doc_id: &str) -> Result<Option<String>, StoreError> {
+        let connection = self.connection()?;
+        let raw: Option<String> = connection
+            .query_row(
+                "SELECT reading_state FROM papers WHERE doc_id=?1",
+                [doc_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw)
+    }
+
+    pub fn scan_watched(&self) -> Result<LibraryChange, StoreError> {
+        self.scan_watched_once()
+    }
+
     pub fn get(&self, doc_id: &str) -> Result<Option<PaperRecord>, StoreError> {
         let connection = self.connection()?;
         connection
             .query_row(
-                "SELECT doc_id,path,title,user_title,page_index,page_count,first_opened,last_opened
+                "SELECT doc_id,path,title,user_title,page_index,page_count,first_opened,last_opened,author,tags,body_excerpt
                  FROM papers WHERE doc_id=?1",
                 params![doc_id],
                 record_from_row,
@@ -207,7 +373,7 @@ impl PaperLibrary {
     fn list_once(&self) -> Result<Vec<PaperRecord>, StoreError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT doc_id,path,title,user_title,page_index,page_count,first_opened,last_opened
+            "SELECT doc_id,path,title,user_title,page_index,page_count,first_opened,last_opened,author,tags,body_excerpt
              FROM papers ORDER BY last_opened DESC, doc_id ASC",
         )?;
         let records = statement
@@ -219,6 +385,11 @@ impl PaperLibrary {
 
 fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PaperRecord> {
     let path: String = row.get(1)?;
+    let tags = row
+        .get::<_, Option<String>>(9)?
+        .map(|raw| decode_tags(&raw))
+        .unwrap_or_default();
+    let excerpt = row.get::<_, Option<String>>(10)?;
     Ok(PaperRecord {
         doc_id: row.get(0)?,
         file_name: Path::new(&path)
@@ -233,7 +404,39 @@ fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PaperRecord> {
         last_opened: row.get(7)?,
         path_exists: Path::new(&path).is_file(),
         path,
+        author: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
+        tags,
+        match_summary: excerpt
+            .as_ref()
+            .map(|text| text.chars().take(160).collect()),
+        match_source: excerpt.map(|_| "body".into()),
     })
+}
+
+fn encode_tags(tags: &[String]) -> String {
+    format!(
+        "[{}]",
+        tags.iter()
+            .map(|tag| format!("\"{}\"", tag.replace('\\', "\\\\").replace('"', "\\\"")))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}
+
+fn decode_tags(raw: &str) -> Vec<String> {
+    raw.trim_matches(['[', ']'])
+        .split(',')
+        .filter_map(|item| {
+            let value = item.trim().strip_prefix('"')?.strip_suffix('"')?;
+            Some(value.replace("\\\"", "\"").replace("\\\\", "\\"))
+        })
+        .collect()
+}
+
+impl PaperRecord {
+    fn excerpt(&self) -> String {
+        self.match_summary.clone().unwrap_or_default()
+    }
 }
 
 fn migrate(connection: &Connection) -> rusqlite::Result<()> {
@@ -248,10 +451,27 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
            page_index INTEGER NOT NULL CHECK(page_index >= 0),
            page_count INTEGER NOT NULL CHECK(page_count > 0),
            first_opened INTEGER NOT NULL,
-           last_opened INTEGER NOT NULL
+           last_opened INTEGER NOT NULL,
+           author TEXT NOT NULL DEFAULT '',
+           tags TEXT NOT NULL DEFAULT '[]',
+           body_text TEXT,
+           body_excerpt TEXT,
+           reading_state TEXT
          );
-         CREATE INDEX IF NOT EXISTS papers_recent ON papers(last_opened DESC, doc_id ASC);",
-    )
+         CREATE INDEX IF NOT EXISTS papers_recent ON papers(last_opened DESC, doc_id ASC);
+         CREATE TABLE IF NOT EXISTS watched_directories(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE);",
+    )?;
+    for statement in [
+        "ALTER TABLE papers ADD COLUMN author TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE papers ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE papers ADD COLUMN body_text TEXT",
+        "ALTER TABLE papers ADD COLUMN body_excerpt TEXT",
+        "ALTER TABLE papers ADD COLUMN reading_state TEXT",
+        "ALTER TABLE papers ADD COLUMN managed INTEGER NOT NULL DEFAULT 0",
+    ] {
+        let _ = connection.execute(statement, []);
+    }
+    Ok(())
 }
 
 fn integrity_check(connection: &Connection) -> Result<(), StoreError> {
@@ -335,6 +555,22 @@ pub fn extract_metadata_title(bytes: &[u8]) -> Option<String> {
         offset = start;
     }
     None
+}
+
+pub fn extract_metadata_author(bytes: &[u8]) -> Option<String> {
+    let raw = String::from_utf8_lossy(bytes);
+    let start = raw.find("/Author")? + "/Author".len();
+    let tail = raw[start..].trim_start();
+    let value = tail
+        .strip_prefix('(')
+        .and_then(parse_literal_string)
+        .or_else(|| tail.strip_prefix('<').and_then(parse_hex_string))?;
+    let value = value
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect::<String>();
+    let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!value.is_empty() && value.len() <= 512).then_some(value)
 }
 
 fn parse_literal_string(input: &str) -> Option<String> {
@@ -732,5 +968,48 @@ mod tests {
         let _ = fs::remove_file(db.with_extension("corrupt"));
         let _ = fs::remove_file(db.with_extension("sqlite-wal"));
         let _ = fs::remove_file(db.with_extension("sqlite-shm"));
+    }
+
+    #[test]
+    fn imports_watched_pdfs_by_full_sha_and_syncs_move_delete_without_writing_source() {
+        let root = std::env::temp_dir().join(format!("pdfx-library-watch-{}", now_millis()));
+        fs::create_dir_all(root.join("nested")).unwrap();
+        let pdf = root.join("nested/original.pdf");
+        fs::write(&pdf, b"%PDF immutable test").unwrap();
+        let before = fs::read(&pdf).unwrap();
+        let db = root.join("catalog.sqlite");
+        let library = PaperLibrary::new(db);
+        library.add_directory(&root).unwrap();
+        let first = library.scan_watched().unwrap();
+        assert_eq!(first.added.len(), 1);
+        let id = library.list().unwrap()[0].doc_id.clone();
+        assert_eq!(id, format!("sha256:{}", import::sha256(&before)));
+        let moved = root.join("renamed.pdf");
+        fs::rename(&pdf, &moved).unwrap();
+        let second = library.scan_watched().unwrap();
+        assert_eq!(second.changed, vec![id.clone()]);
+        assert_eq!(library.get(&id).unwrap().unwrap().file_name, "renamed.pdf");
+        fs::remove_file(&moved).unwrap();
+        let third = library.scan_watched().unwrap();
+        assert_eq!(third.removed, vec![id]);
+        assert!(!moved.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_escape_from_watched_root() {
+        let root = std::env::temp_dir().join(format!("pdfx-library-symlink-{}", now_millis()));
+        let outside = root.with_file_name(format!("pdfx-library-outside-{}", now_millis()));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let outside_pdf = outside.join("secret.pdf");
+        fs::write(&outside_pdf, b"secret").unwrap();
+        std::os::unix::fs::symlink(&outside_pdf, root.join("escape.pdf")).unwrap();
+        let library = PaperLibrary::new(root.join("catalog.sqlite"));
+        library.add_directory(&root).unwrap();
+        assert!(library.scan_watched().unwrap().added.is_empty());
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
     }
 }

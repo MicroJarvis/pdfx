@@ -11,7 +11,8 @@ use pdfx_contracts::{
     stream::{Cursor, Envelope},
 };
 use pdfx_library::{
-    PaperLibrary, PaperRecord, extract_metadata_title, extract_title, filename_title,
+    LibraryChange, PaperLibrary, PaperRecord, WatchedDirectory, extract_metadata_author,
+    extract_metadata_title, extract_title, filename_title,
 };
 use pdfx_pdf_worker::{AcademicIndex, Action, Outcome, Output, Supervisor, wire::Render};
 use serde_json::{Value, json};
@@ -27,7 +28,7 @@ use std::{
     time::Duration,
 };
 use tauri::{
-    Manager, State, WebviewWindow,
+    Emitter, Manager, State, WebviewWindow,
     ipc::{Channel, Response},
     webview::PageLoadEvent,
 };
@@ -2489,6 +2490,10 @@ mod agent_tests {
             first_opened: 1,
             last_opened: 1,
             path_exists: true,
+            author: String::new(),
+            tags: Vec::new(),
+            match_summary: None,
+            match_source: None,
         };
         let value = serde_json::to_value(record).unwrap();
         assert_eq!(value["fileName"], "paper.pdf");
@@ -3428,6 +3433,135 @@ fn paper_library_remove(
     library.remove(&doc_id).map_err(|_| ErrorCode::IoFailed)
 }
 
+#[tauri::command]
+fn paper_library_directories(
+    window: WebviewWindow,
+    library: State<'_, PaperLibrary>,
+) -> Result<Vec<WatchedDirectory>, ErrorCode> {
+    authorize(&window)?;
+    library
+        .watched_directories()
+        .map_err(|_| ErrorCode::IoFailed)
+}
+
+#[tauri::command]
+fn paper_library_add_directory(
+    window: WebviewWindow,
+    library: State<'_, PaperLibrary>,
+    path: String,
+) -> Result<Vec<PaperRecord>, ErrorCode> {
+    authorize(&window)?;
+    library
+        .add_directory(Path::new(&path))
+        .map_err(|_| ErrorCode::Denied)?;
+    library.scan_watched().map_err(|_| ErrorCode::IoFailed)?;
+    library.list().map_err(|_| ErrorCode::IoFailed)
+}
+
+#[tauri::command]
+async fn paper_library_pick_directory(
+    window: WebviewWindow,
+    library: State<'_, PaperLibrary>,
+) -> Result<Vec<PaperRecord>, ErrorCode> {
+    authorize(&window)?;
+    let path = rfd::AsyncFileDialog::new()
+        .pick_folder()
+        .await
+        .ok_or(ErrorCode::Cancelled)?
+        .path()
+        .to_owned();
+    library
+        .add_directory(&path)
+        .map_err(|_| ErrorCode::Denied)?;
+    library.scan_watched().map_err(|_| ErrorCode::IoFailed)?;
+    library.list().map_err(|_| ErrorCode::IoFailed)
+}
+
+#[tauri::command]
+fn paper_library_remove_directory(
+    window: WebviewWindow,
+    library: State<'_, PaperLibrary>,
+    id: i64,
+) -> Result<Vec<PaperRecord>, ErrorCode> {
+    authorize(&window)?;
+    library
+        .remove_directory(id)
+        .map_err(|_| ErrorCode::IoFailed)?;
+    library.scan_watched().map_err(|_| ErrorCode::IoFailed)?;
+    library.list().map_err(|_| ErrorCode::IoFailed)
+}
+
+#[tauri::command]
+fn paper_library_scan(
+    window: WebviewWindow,
+    library: State<'_, PaperLibrary>,
+) -> Result<LibraryChange, ErrorCode> {
+    authorize(&window)?;
+    library.scan_watched().map_err(|_| ErrorCode::IoFailed)
+}
+
+#[tauri::command]
+fn paper_library_set_tags(
+    window: WebviewWindow,
+    library: State<'_, PaperLibrary>,
+    doc_id: String,
+    tags: Vec<String>,
+) -> Result<(), ErrorCode> {
+    authorize(&window)?;
+    library
+        .set_tags(&doc_id, &tags)
+        .map_err(|_| ErrorCode::BadInput)
+}
+
+#[tauri::command]
+fn paper_library_set_author(
+    window: WebviewWindow,
+    library: State<'_, PaperLibrary>,
+    doc_id: String,
+    author: String,
+) -> Result<(), ErrorCode> {
+    authorize(&window)?;
+    library
+        .set_author(&doc_id, &author)
+        .map_err(|_| ErrorCode::BadInput)
+}
+
+#[tauri::command]
+fn paper_library_search(
+    window: WebviewWindow,
+    library: State<'_, PaperLibrary>,
+    query: String,
+) -> Result<Vec<PaperRecord>, ErrorCode> {
+    authorize(&window)?;
+    library.search(&query).map_err(|_| ErrorCode::IoFailed)
+}
+
+#[tauri::command]
+fn paper_library_save_state(
+    window: WebviewWindow,
+    library: State<'_, PaperLibrary>,
+    doc_id: String,
+    state: serde_json::Value,
+) -> Result<(), ErrorCode> {
+    authorize(&window)?;
+    library
+        .save_reopen_snapshot(&doc_id, &state.to_string())
+        .map_err(|_| ErrorCode::IoFailed)
+}
+
+#[tauri::command]
+fn paper_library_load_state(
+    window: WebviewWindow,
+    library: State<'_, PaperLibrary>,
+    doc_id: String,
+) -> Result<Option<serde_json::Value>, ErrorCode> {
+    authorize(&window)?;
+    library
+        .load_reopen_snapshot(&doc_id)
+        .map(|value| value.and_then(|raw| serde_json::from_str(&raw).ok()))
+        .map_err(|_| ErrorCode::IoFailed)
+}
+
 const PDF_FILE_LIMIT: u64 = 256 * 1024 * 1024;
 
 fn metadata_title(path: &Path) -> Result<Option<String>, ErrorCode> {
@@ -3444,6 +3578,22 @@ fn metadata_title(path: &Path) -> Result<Option<String>, ErrorCode> {
         return Err(ErrorCode::Limit);
     }
     Ok(extract_metadata_title(&bytes))
+}
+
+fn metadata_bytes(path: &Path) -> Result<Vec<u8>, ErrorCode> {
+    let file = fs::File::open(path).map_err(|_| ErrorCode::IoFailed)?;
+    let metadata = file.metadata().map_err(|_| ErrorCode::IoFailed)?;
+    if !metadata.is_file() || metadata.len() > PDF_FILE_LIMIT {
+        return Err(ErrorCode::Limit);
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(PDF_FILE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ErrorCode::IoFailed)?;
+    if bytes.len() as u64 > PDF_FILE_LIMIT {
+        return Err(ErrorCode::Limit);
+    }
+    Ok(bytes)
 }
 
 #[cfg(all(debug_assertions, feature = "reader-smoke"))]
@@ -3526,6 +3676,9 @@ async fn open_document(
         }
     };
     let metadata_title = metadata_title(&path)?;
+    let metadata_author = metadata_bytes(&path)
+        .ok()
+        .and_then(|bytes| extract_metadata_author(&bytes));
     let fallback_title = filename_title(&path);
     let epoch = key.epoch;
     let outcome = host
@@ -3557,11 +3710,16 @@ async fn open_document(
         let title_host = host.inner().clone();
         let doc_id = document.doc_id.as_str().to_owned();
         let doc_handle = document.doc_handle.clone();
+        let metadata_author = metadata_author.clone();
         tauri::async_runtime::spawn(async move {
             for _ in 0..40 {
                 if let Ok(page) = title_host.text_page(epoch, &doc_handle, 0) {
                     let title = extract_title(&page, metadata_title.as_deref(), &fallback_title);
                     let _ = title_library.set_auto_title(&doc_id, &title);
+                    if let Some(author) = metadata_author.as_deref() {
+                        let _ = title_library.set_author(&doc_id, author);
+                    }
+                    let _ = title_library.set_index_text(&doc_id, &page.text);
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -3944,6 +4102,16 @@ fn main() {
             let catalog = app.path().app_cache_dir()?.join("papers.sqlite");
             app.manage(engine.with_cache(cache));
             app.manage(PaperLibrary::new(catalog));
+            let app_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(750)).await;
+                    let library = app_handle.state::<PaperLibrary>();
+                    if let Ok(Some(change)) = library.scan_changed() {
+                        let _ = app_handle.emit("paper-library-changed", change);
+                    }
+                }
+            });
             Ok(())
         })
         .manage(GatewayRuntime::default())
@@ -4010,6 +4178,16 @@ fn main() {
         paper_library_set_title,
         paper_library_update_progress,
         paper_library_remove,
+        paper_library_directories,
+        paper_library_add_directory,
+        paper_library_pick_directory,
+        paper_library_remove_directory,
+        paper_library_scan,
+        paper_library_set_tags,
+        paper_library_set_author,
+        paper_library_search,
+        paper_library_save_state,
+        paper_library_load_state,
         open_document,
         close_document,
         render_page,
@@ -4047,6 +4225,16 @@ fn main() {
         paper_library_set_title,
         paper_library_update_progress,
         paper_library_remove,
+        paper_library_directories,
+        paper_library_add_directory,
+        paper_library_pick_directory,
+        paper_library_remove_directory,
+        paper_library_scan,
+        paper_library_set_tags,
+        paper_library_set_author,
+        paper_library_search,
+        paper_library_save_state,
+        paper_library_load_state,
         index_viewport,
         open_document,
         close_document,

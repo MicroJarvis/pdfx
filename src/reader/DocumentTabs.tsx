@@ -4,6 +4,7 @@ import type { Document } from "../ipc/pdf";
 import type { readingPoint } from "./layout";
 import type { ReaderMode } from "./selectionMode";
 import type { AnnotationTab } from "./annotations/useAnnotations";
+import type { PortalTarget } from "./EntityPortal";
 
 export interface AgentDraft {
   question: string;
@@ -19,6 +20,7 @@ export interface ReadingState {
   translationMode?: "original" | "inplace" | "dual";
   sidebarMode?: "agent" | "outline" | "entities" | "annotations";
   annotations?: AnnotationTab;
+  portal?: PortalTarget;
   agentOpen: boolean;
   draft: AgentDraft;
 }

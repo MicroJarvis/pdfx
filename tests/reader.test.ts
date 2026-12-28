@@ -105,13 +105,16 @@ it("deduplicates by digest while retaining only the paper's own reading state", 
 it("filters the paper list and formats the persisted physical page", () => {
   const records: PaperRecord[] = [{
     docId: vectors.docId as PaperRecord["docId"], fileName: "graph-neural-networks.pdf", title: "Graph Neural Networks", hasCustomTitle: false,
-    pageIndex: 4, pageCount: 12, firstOpened: 1, lastOpened: 2, pathExists: true,
+    pageIndex: 4, pageCount: 12, firstOpened: 1, lastOpened: 2, pathExists: true, author: "Ada Lovelace", tags: ["graphs"], matchSummary: "message passing body",
   }, {
     docId: `sha256:${"b".repeat(64)}` as PaperRecord["docId"], fileName: "other-paper.pdf", title: "Other Paper", hasCustomTitle: true,
     pageIndex: 0, pageCount: 3, firstOpened: 1, lastOpened: 1, pathExists: false,
   }];
   expect(filterPapers(records, "graph")).toEqual([records[0]]);
   expect(filterPapers(records, "other-paper.pdf")).toEqual([records[1]]);
+  expect(filterPapers(records, "lovelace")).toEqual([records[0]]);
+  expect(filterPapers(records, "graphs")).toEqual([records[0]]);
+  expect(filterPapers(records, "message passing")).toEqual([records[0]]);
   expect(filterPapers(records, "")).toEqual(records);
   expect(paperProgress(records[0]!)).toBe("第 5 / 12 页");
 });

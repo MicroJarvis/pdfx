@@ -1,8 +1,9 @@
 import { flushSync } from "react-dom";
 import { isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { closeDocument, indexViewport, openDocument, renderTile, shortDigest, type Document, type Tile, type View } from "../ipc/pdf";
-import { listPapers, removePaper, setPaperTitle, updatePaperProgress, type PaperRecord } from "../ipc/library";
+import { listPapers, listWatchedDirectories, pickWatchedDirectory, removeWatchedDirectory, removePaper, setPaperTitle, updatePaperProgress, type PaperRecord, type WatchedDirectory } from "../ipc/library";
 import { cropRegion, selectText, type EvidencePill, type TextSelectionRequest } from "../ipc/selection";
 import { geometryVersion } from "../ipc/region";
 import { resolveAnchor, type GroundedCitation } from "../ipc/grounding";
@@ -302,7 +303,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const citationHoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const citationHoverGeneration = useRef(0);
   const citationHover = useRef<{ mentionId: string; docId: string; docHandle: string } | undefined>(undefined);
-  const [portal, setPortal] = useState<PortalTarget>();
+  const [portal, setPortal] = useState<PortalTarget | undefined>(initial?.portal);
   const [citationReturn, setCitationReturn] = useState<{ point: ReturnType<typeof readingPoint>; manual: number | null; top: number; left: number }>();
   const [citationRestore, setCitationRestore] = useState<{ point: ReturnType<typeof readingPoint>; manual: number | null; top: number; left: number }>();
   const citationRestoreLock = useRef<{ top: number; left: number } | undefined>(undefined);
@@ -348,7 +349,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     const el = ref.current!;
     remember({ ...box, top: el.scrollTop, left: el.scrollLeft });
     const point = saved.current?.point ?? readingPoint(pages, box);
-    return { point, manual, mode, translationMode, sidebarMode, agentOpen, draft: draft.current, annotations: annotations.tab };
+    return { point, manual, mode, translationMode, sidebarMode, agentOpen, draft: draft.current, annotations: annotations.tab, ...(portal ? { portal } : {}) };
   });
   const changeZoom = (value: React.SetStateAction<number | null>) => {
     // Include even a scroll that hasn't delivered its scroll event yet.
@@ -852,6 +853,7 @@ export function Reader() {
   const [doc, setDoc] = useState<Document>();
   const capture = useRef<() => ReadingState>(null);
   const [papers, setPapers] = useState<PaperRecord[]>([]);
+  const [directories, setDirectories] = useState<WatchedDirectory[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const switching = useRef(false);
@@ -871,6 +873,13 @@ export function Reader() {
       if (revision === listRevision.current) reportLibraryError();
     }
   }, [desktop, reportLibraryError]);
+
+  useEffect(() => {
+    if (!desktop) return;
+    let stop: (() => void) | undefined;
+    void listen("paper-library-changed", () => { void refreshPapers(); }).then(unlisten => { stop = unlisten; });
+    return () => { stop?.(); };
+  }, [desktop, refreshPapers]);
 
   useEffect(() => {
     void refreshPapers();
@@ -910,7 +919,8 @@ export function Reader() {
         await closeDocument(opened);
         throw new Error("DOC_CHANGED");
       }
-      setTabs(openTab(saved, opened));
+      const nextTabs = openTab(saved, opened);
+      setTabs(nextTabs);
       setDoc(opened);
     } catch (reason) {
       if (errorCode(reason) !== "CANCELLED") {
@@ -927,6 +937,22 @@ export function Reader() {
   function close(id: Document["docId"]) {
     if (doc?.docId === id) void activate(undefined, "close");
     else setTabs(old => old.filter(tab => tab.docId !== id));
+  }
+
+  async function addDirectory() {
+    if (busy) return;
+    setBusy(true);
+    try { setPapers(await pickWatchedDirectory()); setDirectories(await listWatchedDirectories()); await refreshPapers(); }
+    catch (reason) { if (errorCode(reason) !== "CANCELLED") setError("无法添加文件夹，请重试。"); }
+    finally { setBusy(false); }
+  }
+
+  async function removeDirectory(id: number) {
+    if (busy) return;
+    setBusy(true);
+    try { setPapers(await removeWatchedDirectory(id)); setDirectories(await listWatchedDirectories()); await refreshPapers(); }
+    catch { setError("无法移除文件夹，请重试。"); }
+    finally { setBusy(false); }
   }
 
   async function editPaper(record: PaperRecord, title?: string) {
@@ -962,9 +988,10 @@ export function Reader() {
     {doc ? <div className="reader-center" inert={busy}>
       <Viewer key={doc.docHandle} doc={doc} documentTitle={currentPaper?.title ?? doc.name}
         capture={capture} initial={currentTab?.reading} opening={busy} revoke={revoke} onLibraryError={reportLibraryError} />
-    </div> : <PaperLibraryList records={papers} desktop={desktop} busy={busy}
+    </div> : <PaperLibraryList records={papers} directories={directories} desktop={desktop} busy={busy}
       onOpen={record => void activate(record?.docId, record ? "tab" : "picker")}
       onRename={(record, title) => void editPaper(record, title)}
-      onRemove={record => void editPaper(record)} />}
+      onRemove={record => void editPaper(record)} onAddDirectory={() => void addDirectory()}
+      onRemoveDirectory={id => void removeDirectory(id)} />}
   </div>;
 }

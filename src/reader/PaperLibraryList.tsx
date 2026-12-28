@@ -8,9 +8,12 @@ interface PaperLibraryListProps {
   onOpen: (record?: PaperRecord) => void;
   onRename: (record: PaperRecord, title: string) => void;
   onRemove: (record: PaperRecord) => void;
+  directories?: { id: number; name: string }[];
+  onAddDirectory?: () => void;
+  onRemoveDirectory?: (id: number) => void;
 }
 
-export function PaperLibraryList({ records, busy, desktop, onOpen, onRename, onRemove }: PaperLibraryListProps) {
+export function PaperLibraryList({ records, busy, desktop, onOpen, onRename, onRemove, directories = [], onAddDirectory, onRemoveDirectory }: PaperLibraryListProps) {
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<string>();
   const [draft, setDraft] = useState("");
@@ -25,9 +28,13 @@ export function PaperLibraryList({ records, busy, desktop, onOpen, onRename, onR
     <div className="library-tools">
       <span>共 {records.length} 篇文献</span>
       <small>{desktop ? "仅移除文献库记录，原 PDF 始终只读。" : "请在桌面应用中打开 PDF。"}</small>
+      {desktop && onAddDirectory && <button disabled={busy} onClick={onAddDirectory}>添加文件夹</button>}
       <input type="search" aria-label="搜索论文标题或文件名" value={query}
         onChange={event => { setQuery(event.target.value); setEditing(undefined); }} placeholder="搜索标题或文件名" />
     </div>
+    {directories.length > 0 && <div className="library-directories" aria-label="已管理文件夹">{directories.map(directory =>
+      <span key={directory.id}>{directory.name}<button disabled={busy} aria-label={`移除文件夹 ${directory.name}`} onClick={() => onRemoveDirectory?.(directory.id)}>×</button></span>)}
+    </div>}
     <div className="library-items">
       <table>
         <thead><tr><th>标题</th><th>文件名</th><th>阅读进度</th><th>操作</th></tr></thead>

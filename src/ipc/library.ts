@@ -11,7 +11,14 @@ export interface PaperRecord {
   firstOpened: number;
   lastOpened: number;
   pathExists: boolean;
+  author?: string;
+  tags?: string[];
+  matchSummary?: string;
+  matchSource?: string;
 }
+
+export interface WatchedDirectory { id: number; name: string }
+export interface LibraryChange { added: string[]; changed: string[]; removed: string[] }
 
 export async function listPapers(): Promise<PaperRecord[]> {
   return invoke<PaperRecord[]>("paper_library_list");
@@ -29,12 +36,47 @@ export async function removePaper(docId: DocId): Promise<void> {
   await invoke("paper_library_remove", { docId });
 }
 
+export async function listWatchedDirectories(): Promise<WatchedDirectory[]> {
+  return invoke<WatchedDirectory[]>("paper_library_directories");
+}
+
+export async function addWatchedDirectory(path: string): Promise<PaperRecord[]> {
+  return invoke<PaperRecord[]>("paper_library_add_directory", { path });
+}
+
+export async function pickWatchedDirectory(): Promise<PaperRecord[]> {
+  return invoke<PaperRecord[]>("paper_library_pick_directory");
+}
+
+export async function removeWatchedDirectory(id: number): Promise<PaperRecord[]> {
+  return invoke<PaperRecord[]>("paper_library_remove_directory", { id });
+}
+
+export async function setPaperTags(docId: DocId, tags: string[]): Promise<void> {
+  await invoke("paper_library_set_tags", { docId, tags });
+}
+
+export async function setPaperAuthor(docId: DocId, author: string): Promise<void> {
+  await invoke("paper_library_set_author", { docId, author });
+}
+
+export async function saveReadingState(docId: DocId, state: unknown): Promise<void> {
+  await invoke("paper_library_save_state", { docId, state });
+}
+
+export async function loadReadingState<T>(docId: DocId): Promise<T | null> {
+  return invoke<T | null>("paper_library_load_state", { docId });
+}
+
 export function filterPapers(records: PaperRecord[], query: string): PaperRecord[] {
   const needle = query.trim().toLocaleLowerCase();
   if (!needle) return records;
   return records.filter(record =>
     record.title.toLocaleLowerCase().includes(needle) ||
-    record.fileName.toLocaleLowerCase().includes(needle));
+    record.fileName.toLocaleLowerCase().includes(needle) ||
+    (record.author ?? "").toLocaleLowerCase().includes(needle) ||
+    (record.tags ?? []).some(tag => tag.toLocaleLowerCase().includes(needle)) ||
+    (record.matchSummary ?? "").toLocaleLowerCase().includes(needle));
 }
 
 export function paperProgress(record: Pick<PaperRecord, "pageIndex" | "pageCount">): string {
