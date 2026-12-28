@@ -485,3 +485,4 @@ mod tests {
         assert!(decode::<PageText>(&data).is_err());
     }
 }
+pub mod academic;

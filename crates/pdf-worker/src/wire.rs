@@ -12,7 +12,7 @@ pub const MAX_GRAPHICS: usize = 8192;
 #[derive(Serialize, Deserialize)]
 pub struct Extraction {
     pub glyphs: Vec<pdfx_paper::Glyph>,
-    pub graphics: Vec<[f64; 4]>,
+    pub features: pdfx_paper::academic::Features,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

@@ -6,6 +6,72 @@ use pdfx_geometry::Visible;
 use pdfx_paper::{Glyph, MAX_CHARS, encode};
 use pdfx_pdf_worker::wire::{Extraction, MAX_GRAPHICS, Reply, Response};
 
+use pdfx_paper::academic::{Bookmark, Features, Link, Target};
+
+fn target(doc: &Open<'_>, dest: PdfDestination<'_>) -> Option<Target> {
+    use PdfDestinationViewSettings::*;
+    let page = dest.page_index().ok()? as u32;
+    let p = doc.pages.get(page as usize)?;
+    let visible = Visible::new(p.media_box, p.crop_box, p.user_unit, p.pdf_rotate).ok()?;
+    let (x, y) = match dest.view_settings().ok()? {
+        SpecificCoordinatesAndZoom(x, y, _) => (x, y),
+        FitPageHorizontallyToWindow(y) | FitBoundsHorizontallyToWindow(y) => (None, y),
+        FitPageToRectangle(r) => (Some(r.left()), Some(r.top())),
+        _ => (None, None),
+    };
+    let point = y
+        .and_then(|y| {
+            visible
+                .point([
+                    x.map_or(p.media_box[0].max(p.crop_box[0]), |x| f64::from(x.value)),
+                    f64::from(y.value),
+                ])
+                .ok()
+        })
+        .map(|p| p.uv());
+    Some(Target {
+        page,
+        point,
+        has_x: x.is_some(),
+    })
+}
+
+fn destination(
+    doc: &Open<'_>,
+    direct: Option<PdfDestination<'_>>,
+    action: Option<PdfAction<'_>>,
+) -> Option<Target> {
+    match action {
+        Some(PdfAction::LocalDestination(a)) => target(doc, a.destination().ok()?),
+        None => target(doc, direct?),
+        _ => None,
+    }
+}
+
+fn bookmarks(doc: &Open<'_>) -> Vec<Bookmark> {
+    let mut path = Vec::new();
+    let mut result = Vec::new();
+    for item in doc.pdf.document().bookmarks().iter().take(512) {
+        let parent = item.parent();
+        while !path.is_empty() && path.last() != parent.as_ref() {
+            path.pop();
+        }
+        if let Some(title) = item
+            .title()
+            .filter(|s| !s.trim().is_empty() && s.len() <= 512)
+            && let Some(target) = destination(doc, item.destination(), item.action())
+        {
+            result.push(Bookmark {
+                title,
+                level: (path.len() + 1).min(12) as u8,
+                target,
+            });
+        }
+        path.push(item);
+    }
+    result
+}
+
 pub fn extract(doc: &Open<'_>, index: u32, payload: &mut Vec<u8>) -> Reply {
     doc.pdf.access.check()?;
     let id = PageIndex::new(index, doc.pages.len() as u32)?;
@@ -32,6 +98,32 @@ pub fn extract(doc: &Open<'_>, index: u32, payload: &mut Vec<u8>) -> Reply {
     }
     if count as usize > MAX_CHARS {
         return Err(ErrorCode::Limit);
+    }
+    let mut features = Features {
+        size: info.visual_points(),
+        ..Default::default()
+    };
+    if index == 0 {
+        features.bookmarks = bookmarks(doc);
+    }
+    for link in page.links().iter().take(512) {
+        if let Ok(r) = link.rect()
+            && let Some(target) = destination(doc, link.destination(), link.action())
+            && let Ok(Some(rect)) = visible.glyph(
+                [
+                    r.left().value,
+                    r.bottom().value,
+                    r.right().value,
+                    r.top().value,
+                ]
+                .map(f64::from),
+            )
+        {
+            features.links.push(Link {
+                bbox: rect.bounds(),
+                target,
+            });
+        }
     }
     let mut glyphs = Vec::with_capacity(count as usize);
     let [ml, mb, mr, mt] = info.media_box;
@@ -97,6 +189,29 @@ pub fn extract(doc: &Open<'_>, index: u32, payload: &mut Vec<u8>) -> Reply {
         if !g.valid() {
             return Err(GeometryUnsafe);
         }
+        if ch.is_uppercase() || ch.is_ascii_digit() {
+            let name = c.font_name().to_ascii_lowercase();
+            if name.contains("bold")
+                || name.contains("cmbx")
+                || matches!(
+                    c.font_weight(),
+                    Some(
+                        PdfFontWeight::Weight600
+                            | PdfFontWeight::Weight700Bold
+                            | PdfFontWeight::Weight800
+                            | PdfFontWeight::Weight900
+                    )
+                )
+            {
+                features.bold.push(g.raw);
+            }
+            if ["math", "cmmi", "cmsy", "cmex", "mtmi", "stix", "symbol"]
+                .iter()
+                .any(|f| name.contains(f))
+            {
+                features.math.push(g.raw);
+            }
+        }
         glyphs.push(g);
     }
     // Use the same crop, unit and intrinsic rotation as glyph extraction. No
@@ -140,7 +255,8 @@ pub fn extract(doc: &Open<'_>, index: u32, payload: &mut Vec<u8>) -> Reply {
             }
         }
     }
-    *payload = encode(&Extraction { glyphs, graphics })?;
+    features.graphics = graphics;
+    *payload = encode(&Extraction { glyphs, features })?;
     Ok(Response::Extracted {
         page_index: index,
         size: payload.len(),

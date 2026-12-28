@@ -810,3 +810,47 @@ mod margins;
 
 #[path = "index/mixed.rs"]
 mod mixed;
+
+#[tokio::test]
+#[ignore = "requires external public paper PDFs, see docs/07-academic.md"]
+async fn academic_papers() {
+    let root = PathBuf::from(std::env::var_os("PDFX_PAPERS").expect("PDFX_PAPERS"));
+    for name in ["1706.03762", "alexnet", "1512.03385", "1409.0473"] {
+        let file = root.join(format!("{name}.pdf"));
+        let hash = sha256(&std::fs::read(&file).unwrap());
+        let (h, _dir) = host();
+        h.prepare().await.unwrap();
+        for epoch in 1..=2 {
+            let d = open(&h, epoch, file.clone()).await.unwrap();
+            let s = wait(&h, &d, 0, 0, true).await;
+            let a = h.academic_index(epoch, &d.doc_handle).unwrap();
+            println!(
+                "{name} {hash} {s:?} sections={} entities={} refs={} mentions={} direct={}",
+                a.sections.len(),
+                a.entities.len(),
+                a.references.len(),
+                a.mentions.len(),
+                a.mentions
+                    .iter()
+                    .filter(|m| m.method == "pdf-link-goto")
+                    .count()
+            );
+            if epoch == 1 {
+                std::fs::write(
+                    root.join(format!("{name}.json")),
+                    serde_json::to_vec_pretty(&*a).unwrap(),
+                )
+                .unwrap();
+                for page in 0..d.page_count as u32 {
+                    wait(&h, &d, page + 1, page, true).await;
+                    let p = h.text_page(epoch, &d.doc_handle, page).unwrap();
+                    std::fs::write(root.join(format!("{name}.{page}.txt")), &p.text).unwrap();
+                }
+            } else {
+                assert!(s.cached);
+            }
+        }
+        assert_eq!(hash, sha256(&std::fs::read(&file).unwrap()));
+        h.reset();
+    }
+}

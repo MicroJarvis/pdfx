@@ -749,6 +749,7 @@ fn context_page_text(
     Ok(None)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_document_context_card(
     host: &Supervisor,
     library: &PaperLibrary,
@@ -3172,6 +3173,7 @@ mod agent_tests {
                 evidence_ids: vec![context_evidence_id(1), context_evidence_id(0)],
             },
             BTreeMap::new(),
+            None,
             None,
             None,
         )

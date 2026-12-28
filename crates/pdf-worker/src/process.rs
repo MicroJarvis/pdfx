@@ -145,8 +145,10 @@ impl Process {
                 let mut bytes = vec![0; size];
                 self.output.read_exact(&mut bytes).await.map_err(broken)?;
                 let extraction: Extraction = pdfx_paper::decode(&bytes)?;
-                let Extraction { glyphs, graphics } = &extraction;
-                if graphics.len() > MAX_GRAPHICS
+                let Extraction { glyphs, features } = &extraction;
+                let graphics = &features.graphics;
+                if !features.valid(pages.len())
+                    || graphics.len() > MAX_GRAPHICS
                     || graphics
                         .iter()
                         .any(|&b| pdfx_contracts::Rect::try_from(b).is_err())

@@ -34,6 +34,7 @@ impl Window {
 }
 
 pub(super) struct Job {
+    academic: Option<Arc<AcademicIndex>>,
     revision: u32,
     window: watch::Sender<Window>,
     _cancel: oneshot::Sender<()>,
@@ -128,54 +129,25 @@ impl Supervisor {
         job.visible.get(&index).cloned().ok_or(ErrorCode::Busy)
     }
 
-    /// Build or load the deterministic academic index only after the complete
-    /// text snapshot is durable. The derived result is keyed by docId,
-    /// geometry and parser version in the same private SQLite cache as pages.
+    /// All expensive work belongs to the cancellable snapshot job.
     pub fn academic_index(
         &self,
         epoch: u32,
         handle: &str,
-    ) -> Result<Arc<pdfx_academic::AcademicIndex>, ErrorCode> {
-        let (snapshot, cached) = {
-            let session = self.session.lock().unwrap();
-            session.authorize(epoch, handle)?;
-            if let Some(index) = session.academic.clone() {
-                return Ok(index);
-            }
-            (
-                session.snapshot.clone().ok_or(ErrorCode::StaleHandle)?,
-                self.cache.clone(),
-            )
-        };
-        let store = cached.ok_or(ErrorCode::Busy)?;
-        let index = store.with(&snapshot.data, |db| {
-            if !db
-                .complete(snapshot.data.page_count)
-                .map_err(|_| ErrorCode::Busy)?
-            {
-                return Err(ErrorCode::Busy);
-            }
-            if let Some(index) = db.read_academic().map_err(|_| ErrorCode::IoFailed)? {
-                return Ok(index);
-            }
-            let pages = (0..snapshot.data.page_count as u32)
-                .map(|page| db.read(page).map_err(|_| ErrorCode::IoFailed))
-                .collect::<Result<Vec<_>, _>>()?;
-            let index = pdfx_academic::AcademicIndex::parse(&pages, &snapshot.bytes);
-            db.write_academic(&index).map_err(|_| ErrorCode::IoFailed)?;
-            Ok(index)
-        })?;
-        let index = Arc::new(index);
-        let mut session = self.session.lock().unwrap();
-        if session.epoch == epoch
-            && session
-                .snapshot
-                .as_ref()
-                .is_some_and(|current| current.data.doc_handle == handle)
-        {
-            session.academic = Some(index.clone());
+    ) -> Result<Arc<AcademicIndex>, ErrorCode> {
+        let session = self.session.lock().unwrap();
+        session.authorize(epoch, handle)?;
+        let job = session.index.as_ref().ok_or(ErrorCode::NotFound)?;
+        if let Some(error) = job.status.error {
+            return Err(error);
         }
-        Ok(index)
+        job.academic
+            .clone()
+            .ok_or(if job.status.tier1_us.is_some() {
+                ErrorCode::Limit
+            } else {
+                ErrorCode::Busy
+            })
     }
 }
 
@@ -194,6 +166,7 @@ impl Session {
 const GLYPH_BUDGET: usize = 320_000;
 
 struct Run {
+    features: BTreeMap<u32, pdfx_paper::academic::Features>,
     host: Weak<Mutex<Session>>,
     pipe: Arc<AsyncMutex<Option<Process>>>,
     exe: PathBuf,
@@ -220,6 +193,7 @@ impl Job {
         });
         let (stop, cancel) = oneshot::channel();
         let mut run = Run {
+            features: BTreeMap::new(),
             host: Arc::downgrade(&host.session),
             pipe: host.process.clone(),
             exe: host.exe.clone(),
@@ -248,6 +222,7 @@ impl Job {
             }
         });
         Self {
+            academic: None,
             revision: 0,
             window: tx,
             _cancel: stop,
@@ -300,7 +275,7 @@ impl Run {
             }
             Ok(extraction)
         };
-        let Extraction { glyphs, graphics } = Handle::current().block_on(async {
+        let Extraction { glyphs, features } = Handle::current().block_on(async {
             tokio::select! {
                 biased;
                 _=&mut self.cancel=>Err(ErrorCode::Cancelled),
@@ -308,15 +283,30 @@ impl Run {
             }
         })?;
         let p = &doc.data.pages[id as usize];
-        Ok(Layout::new(id, glyphs, [p.width, p.height]).with_graphics(&graphics))
+        let layout = Layout::new(id, glyphs, [p.width, p.height]).with_graphics(&features.graphics);
+        if doc.data.page_count <= 100 {
+            self.features.insert(id, features);
+        }
+        Ok(layout)
     }
 
     fn work(&mut self, store: Store) -> Result<(), ErrorCode> {
         let n = self.snap.data.page_count as u32;
         // A new database needs durable schema writes. Do not put these
         // writes ahead of the first viewport on an empty cache.
+        let mut academic = None;
         let cached = store.exists()
-            && store.with(&self.snap.data, |db| db.complete(n as usize).map_err(io))?;
+            && store.with(&self.snap.data, |db| {
+                if !db.complete(n as usize).map_err(io)? {
+                    return Ok(false);
+                }
+                if n <= 100 {
+                    academic = db.read_academic().map_err(io)?.map(Arc::new);
+                    // Old text-only snapshots do not contain links or artwork.
+                    return Ok(academic.is_some());
+                }
+                Ok(true)
+            })?;
         let mut done = if cached { n } else { 0 };
         let mut pending = BTreeMap::<u32, Layout>::new();
         let mut shown = None;
@@ -417,6 +407,7 @@ impl Run {
                             job.status.tier0_us = Some(self.started.elapsed().as_micros() as u64);
                             start = Instant::now();
                             if cached {
+                                job.academic = academic.take();
                                 job.status.tier1_us = Some(0);
                             }
                         }
@@ -463,8 +454,15 @@ impl Run {
                 .map(|i| Arc::new(pending[&i].finish(&context)))
                 .collect();
             self.publish(|_| Ok(()))?;
+            // Only parse a complete, bounded batch. No synchronous scan from IPC.
+            let parsed = if done == 0 && end == n && n <= 100 && count <= GLYPH_BUDGET {
+                AcademicIndex::parse(&pages, &self.features).map(Arc::new)
+            } else {
+                None
+            };
+            self.features.clear();
             store.with(&self.snap.data, |db| {
-                let tx = db.stage(&pages).map_err(io)?;
+                let tx = db.stage(&pages, parsed.as_deref()).map_err(io)?;
                 // Invalidation and publication share a linearization point.
                 // A cancelled batch drops its transaction without a commit.
                 self.publish(|job| {
@@ -476,6 +474,7 @@ impl Run {
                     }
                     job.status.pages = end as usize;
                     if end == n {
+                        job.academic = parsed;
                         job.status.tier1_us = Some(start.elapsed().as_micros() as u64);
                     }
                     Ok(())

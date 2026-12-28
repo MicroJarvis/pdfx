@@ -7,6 +7,7 @@ import { cropRegion, selectText, type EvidencePill, type TextSelectionRequest } 
 import { geometryVersion } from "../ipc/region";
 import { resolveAnchor, type GroundedCitation } from "../ipc/grounding";
 import { AgentSidebar } from "./AgentSidebar";
+import { AcademicPanel } from "./AcademicPanel";
 import { PageTranslation, TranslationStatus, usePageTranslation, views, type TranslationMode } from "./PageTranslation";
 import { viewportPages } from "./pageQueue";
 import { TranslateBubble } from "./TranslateBubble";
@@ -277,6 +278,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     setTranslation(undefined);
   }, []);
   const [agentOpen, setAgentOpen] = useState(initial?.agentOpen ?? true);
+  const [sidebarMode, setSidebarMode] = useState<"agent"|"academic">("agent");
   const draft = useRef(initial?.draft ?? { question: "", autoTools: true });
   const [restored, setRestored] = useState(false);
   const [activeCitation, setActiveCitation] = useState<GroundedCitation>();
@@ -646,6 +648,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
       <button aria-pressed={isReaderModePressed(mode, "text")} onClick={() => changeMode("text")}>划词</button>
       <button aria-pressed={isReaderModePressed(mode, "region")} onClick={() => changeMode("region")}>框选</button>
       <button aria-pressed={agentOpen} aria-expanded={agentOpen} onClick={() => setAgentOpen(open => !open)}>Agent</button>
+      <button aria-pressed={sidebarMode === "academic"} onClick={() => setSidebarMode("academic")}>目录/图表公式</button>
       <div className="translation-modes" role="group" aria-label="翻译视图">
         {(Object.keys(views) as TranslationMode[]).map(value => <button key={value}
           aria-pressed={translationMode === value} onClick={() => setTranslationMode(value)}>{views[value]}</button>)}
@@ -654,10 +657,11 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     <div ref={workspaceRef} className={`viewer-workspace${resizingAgent ? " resizing-agent" : ""}`}>
       {agentOpen && <>
         <div className="agent-dock" style={{ width: agentWidth, flexBasis: agentWidth }}>
-          {restored && !opening && <AgentSidebar draft={draft} doc={doc} documentTitle={documentTitle} currentPage={current} pills={pills}
+          {restored && !opening && sidebarMode === "agent" && <AgentSidebar draft={draft} doc={doc} documentTitle={documentTitle} currentPage={current} pills={pills}
             removePill={removePill} onError={fail}
             onClose={() => setAgentOpen(false)} onCitation={onCitation}
             onBacklinks={updateBacklinks} focusMessageId={focusMessageId} />}
+          {restored && !opening && sidebarMode === "academic" && <AcademicPanel doc={doc} jump={jump} onClose={() => setSidebarMode("agent")} />}
         </div>
         <div className="pane-resizer" role="separator" aria-label="调整 PDF 与 Agent 分栏宽度"
           aria-orientation="vertical" aria-valuemin={Math.min(MIN_AGENT_PANE_WIDTH, agentMax)}

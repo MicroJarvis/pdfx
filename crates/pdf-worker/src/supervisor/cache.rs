@@ -1,8 +1,8 @@
 //! Disposable, app-private page cache. A chunk becomes visible at one COMMIT.
 //! Partial documents are rebuilt. No path or handle is stored in the database.
 use super::Document;
-use pdfx_academic::{AcademicIndex, PARSER_VERSION};
 use pdfx_contracts::ErrorCode;
+use pdfx_paper::academic::{AcademicIndex, PARSER_VERSION};
 use pdfx_paper::{MAX_BYTES, PageText, decode, encode};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Result, Transaction, TransactionBehavior, params,
@@ -160,7 +160,11 @@ impl Cache<'_> {
         )
     }
 
-    pub fn stage(&mut self, pages: &[std::sync::Arc<PageText>]) -> Result<Transaction<'_>> {
+    pub fn stage(
+        &mut self,
+        pages: &[std::sync::Arc<PageText>],
+        academic: Option<&AcademicIndex>,
+    ) -> Result<Transaction<'_>> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -172,6 +176,7 @@ impl Cache<'_> {
             |r| r.get(0),
         )?;
         if used > 900 << 20 {
+            tx.execute("DELETE FROM academic_index WHERE cache_key NOT IN (SELECT DISTINCT cache_key FROM text_page)",[])?;
             tx.execute(
                 "DELETE FROM text_page WHERE cache_key=(
                     SELECT cache_key FROM text_page WHERE cache_key<>?1 ORDER BY updated LIMIT 1)",
@@ -196,44 +201,30 @@ impl Cache<'_> {
             ])?;
         }
         drop(insert);
+        tx.execute("DELETE FROM academic_index WHERE cache_key=?1", [&self.key])?;
+        if let Some(index) = academic {
+            let body = serde_json::to_vec(index).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            if body.len() <= MAX_BYTES {
+                tx.execute(
+                    "INSERT OR REPLACE INTO academic_index VALUES (?1,?2,?3,?4,unixepoch())",
+                    params![
+                        self.key,
+                        PARSER_VERSION,
+                        body,
+                        digest_bytes(&self.key, &body)
+                    ],
+                )?;
+            }
+        }
         Ok(tx)
     }
 
     pub fn read_academic(&self) -> Result<Option<AcademicIndex>> {
-        let row = self
-            .db
-            .query_row(
-                "SELECT parser_version,body,digest FROM academic_index WHERE cache_key=?1",
-                [&self.key],
-                |row| {
-                    let version: String = row.get(0)?;
-                    let body = row.get_ref(1)?.as_blob()?.to_vec();
-                    let digest = row.get_ref(2)?.as_blob()?.to_vec();
-                    if version != PARSER_VERSION || digest != digest_bytes(&self.key, &body) {
-                        return Err(rusqlite::Error::InvalidQuery);
-                    }
-                    serde_json::from_slice(&body).map_err(|_| rusqlite::Error::InvalidQuery)
-                },
-            )
-            .optional()?;
-        Ok(row)
-    }
-
-    pub fn write_academic(&mut self, index: &AcademicIndex) -> Result<()> {
-        let body = serde_json::to_vec(index).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        if body.len() > 16 << 20 {
-            return Err(rusqlite::Error::InvalidQuery);
-        }
-        self.db.execute(
-            "INSERT OR REPLACE INTO academic_index VALUES (?1,?2,?3,?4,unixepoch())",
-            params![
-                self.key,
-                PARSER_VERSION,
-                body,
-                digest_bytes(&self.key, &body)
-            ],
-        )?;
-        Ok(())
+        self.db.query_row("SELECT body,digest FROM academic_index WHERE cache_key=?1 AND parser_version=?2 AND typeof(body)='blob' AND length(body)<=?3 AND typeof(digest)='blob' AND length(digest)=32",params![self.key,PARSER_VERSION,MAX_BYTES],|r|{
+            let body=r.get_ref(0)?.as_blob()?;
+            if digest_bytes(&self.key,body)!=r.get_ref(1)?.as_blob()? {return Ok(None)}
+            Ok(serde_json::from_slice::<AcademicIndex>(body).ok().filter(|a|a.parser_version==PARSER_VERSION && a.geometry_version==GEOMETRY))
+        }).optional().map(Option::flatten)
     }
 }
 

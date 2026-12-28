@@ -1,0 +1,493 @@
+//! Local structure over a bounded, immutable batch of PDFium primitives.
+use super::{PageText, Role, blocks::union};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, sync::Arc};
+mod citations;
+mod entities;
+
+type Bounds = [f64; 4];
+pub const CONFIRMED: f32 = 0.75;
+#[derive(Debug, Serialize, Deserialize, Default)]
+pub struct Features {
+    pub size: [f64; 2],
+    pub graphics: Vec<Bounds>,
+    pub links: Vec<Link>,
+    pub bookmarks: Vec<Bookmark>,
+    pub bold: Vec<u32>,
+    pub math: Vec<u32>,
+}
+#[derive(Debug, Serialize, Deserialize, Copy, Clone)]
+pub struct Target {
+    pub page: u32,
+    pub point: Option<[f64; 2]>,
+    pub has_x: bool,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Link {
+    pub bbox: Bounds,
+    pub target: Target,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Bookmark {
+    pub title: String,
+    pub level: u8,
+    pub target: Target,
+}
+impl Features {
+    pub fn valid(&self, count: usize) -> bool {
+        let valid = |t: Target| {
+            (t.page as usize) < count
+                && t.point
+                    .is_none_or(|p| p.iter().all(|v| (0.0..=1.0).contains(v)))
+        };
+        self.size.iter().all(|v| v.is_finite() && *v > 0.)
+            && self.links.len() <= 512
+            && self.bookmarks.len() <= 512
+            && self.bold.len() <= super::MAX_CHARS
+            && self.math.len() <= super::MAX_CHARS
+            && self
+                .links
+                .iter()
+                .all(|l| valid(l.target) && pdfx_contracts::Rect::try_from(l.bbox).is_ok())
+            && self
+                .bookmarks
+                .iter()
+                .all(|b| valid(b.target) && b.title.len() <= 512 && (1..=12).contains(&b.level))
+    }
+}
+pub const PARSER_VERSION: &str = "academic-structure-v1";
+pub const GEOMETRY_VERSION: &str = "visual-normalized-v1";
+const MAX_SECTIONS: usize = 512;
+const MAX_ENTITIES: usize = 512;
+const MAX_REFERENCES: usize = 4096;
+const MAX_MENTIONS: usize = 8192;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcademicIndex {
+    pub parser_version: String,
+    pub geometry_version: String,
+    pub sections: Vec<Section>,
+    pub entities: Vec<Entity>,
+    pub references: Vec<ReferenceEntry>,
+    pub mentions: Vec<CitationMention>,
+    pub blocks: Vec<Block>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Section {
+    pub id: String,
+    pub title: String,
+    pub level: u8,
+    pub start_page: u32,
+    pub end_page: u32,
+    pub estimated_tokens: u32,
+    pub bbox: [f64; 4],
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Entity {
+    pub id: String,
+    pub kind: EntityKind,
+    pub label: String,
+    pub number: String,
+    pub caption: String,
+    pub page_index: u32,
+    pub bbox: [f64; 4],
+    pub caption_bbox: [f64; 4],
+    pub mentions: Vec<String>,
+    pub confidence: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum EntityKind {
+    Figure,
+    Table,
+    Equation,
+    Algorithm,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceEntry {
+    pub id: String,
+    pub label: String,
+    pub text: String,
+    pub page_index: u32,
+    pub bbox: [f64; 4],
+    pub authors: Vec<String>,
+    pub year: Option<u16>,
+    pub mentions: Vec<String>,
+    pub confidence: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CitationMention {
+    pub id: String,
+    pub page_index: u32,
+    pub text: String,
+    pub bbox: [f64; 4],
+    pub reference_ids: Vec<String>,
+    pub confidence: f32,
+    pub confirmed: bool,
+    pub method: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Block {
+    pub id: String,
+    pub page_index: u32,
+    pub ordinal: u32,
+    pub text: String,
+    pub bbox: [f64; 4],
+}
+
+struct LineInfo {
+    page_index: u32,
+    ordinal: usize,
+    text: String,
+    bbox: Bounds,
+    em: f64,
+    turn: u8,
+    bold: bool,
+    math: bool,
+    baseline: f64,
+    art: bool,
+    ink: Vec<(usize, Bounds)>,
+}
+impl LineInfo {
+    fn local(&self) -> Bounds {
+        local(self.bbox, self.turn)
+    }
+    fn span(&self, start: usize, end: usize) -> Bounds {
+        self.ink
+            .iter()
+            .filter(|(i, _)| (start..end).contains(i))
+            .map(|(_, b)| *b)
+            .reduce(union)
+            .unwrap_or(self.bbox)
+    }
+    fn id(&self) -> String {
+        format!("p{}_b{}", self.page_index, self.ordinal)
+    }
+}
+fn local(mut r: Bounds, turn: u8) -> Bounds {
+    for _ in 0..turn {
+        r = [r[1], 1. - r[2], r[3], 1. - r[0]];
+    }
+    r
+}
+fn overlap(a: Bounds, b: Bounds) -> bool {
+    a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
+}
+fn page_lines(page: &PageText, f: &Features) -> Vec<LineInfo> {
+    page.lines
+        .iter()
+        .enumerate()
+        .filter_map(|(ordinal, l)| {
+            if l.role != Role::Body {
+                return None;
+            }
+            let g = &page.glyphs[l.glyphs.start as usize..l.glyphs.end as usize];
+            let turn = g.first()?.turn;
+            let width = f.size[turn as usize % 2];
+            let mut ink = vec![];
+            let mut text = String::new();
+            let mut right = 1.;
+            for c in g {
+                let r = local(c.bbox, turn);
+                if !text.is_empty()
+                    && !text.ends_with(' ')
+                    && !c.ch.is_whitespace()
+                    && (r[0] - right) * width > c.em * 0.19
+                {
+                    text.push(' ');
+                }
+                right = r[2];
+                if c.ch.is_whitespace() && text.is_empty() {
+                    continue;
+                }
+                ink.push((text.len(), c.bbox));
+                text.push(c.ch);
+            }
+            let text = text.trim_end().to_owned();
+            if text.is_empty() {
+                return None;
+            }
+            Some(LineInfo {
+                page_index: page.page_index,
+                ordinal,
+                text,
+                bbox: g.iter().map(|c| c.bbox).reduce(union)?,
+                em: g.iter().map(|c| c.em).sum::<f64>() / g.len() as f64,
+                turn,
+                baseline: g[0].baseline,
+                bold: g
+                    .iter()
+                    .take(10)
+                    .any(|c| f.bold.binary_search(&c.raw).is_ok()),
+                math: g.iter().any(|c| f.math.binary_search(&c.raw).is_ok()),
+                art: l.overlaps_graphic,
+                ink,
+            })
+        })
+        .collect()
+}
+impl AcademicIndex {
+    pub fn parse(pages: &[Arc<PageText>], features: &BTreeMap<u32, Features>) -> Option<Self> {
+        let mut lines = vec![];
+        let mut entities = vec![];
+        let mut blocks = vec![];
+        for p in pages {
+            let f = features.get(&p.page_index)?;
+            if p.lines.len() > 2048 {
+                return None;
+            }
+            let rows = page_lines(p, f);
+            if rows.iter().any(|l| l.text.len() > 8192) || lines.len() + rows.len() > 16384 {
+                return None;
+            }
+            entities::detect(&rows, f, &mut entities);
+            blocks.extend(p.translation_blocks(f.size).into_iter().enumerate().map(
+                |(ordinal, b)| Block {
+                    id: format!("p{}_para{}", p.page_index, ordinal),
+                    page_index: p.page_index,
+                    ordinal: ordinal as u32,
+                    text: b.source,
+                    bbox: b.bbox,
+                },
+            ));
+            lines.extend(rows);
+        }
+        let median_em = median(lines.iter().map(|l| l.em).collect());
+        let sections = sections(
+            &lines,
+            &features.get(&0)?.bookmarks,
+            pages.len() as u32,
+            median_em,
+        );
+        let (references, mentions, body) = citations::bind(&lines, features, median_em);
+        entities::bind(&mut entities, body);
+        Some(Self {
+            parser_version: PARSER_VERSION.into(),
+            geometry_version: GEOMETRY_VERSION.into(),
+            sections,
+            entities,
+            references,
+            mentions,
+            blocks,
+        })
+    }
+    pub fn compact_structure(&self, limit: usize) -> Vec<String> {
+        let mut values = self
+            .sections
+            .iter()
+            .take(limit.min(12))
+            .map(|section| {
+                format!(
+                    "{} · 第 {} 页 · {} tokens",
+                    section.title.chars().take(96).collect::<String>(),
+                    section.start_page + 1,
+                    section.estimated_tokens
+                )
+            })
+            .collect::<Vec<_>>();
+        values.extend(
+            self.entities
+                .iter()
+                .take(limit.saturating_sub(values.len()))
+                .map(|entity| {
+                    format!(
+                        "{} {} · 第 {} 页 · {}",
+                        entity.label,
+                        entity.number,
+                        entity.page_index + 1,
+                        entity.caption.chars().take(96).collect::<String>()
+                    )
+                }),
+        );
+        values
+    }
+
+    pub fn section(&self, id: &str) -> Option<&Section> {
+        self.sections.iter().find(|section| section.id == id)
+    }
+
+    pub fn entity(&self, id: &str) -> Option<&Entity> {
+        self.entities
+            .iter()
+            .find(|entity| entity.id == id && entity.confidence >= CONFIRMED)
+    }
+
+    pub fn blocks_for_section(&self, section: &Section, offset: usize, limit: usize) -> Vec<Block> {
+        self.blocks
+            .iter()
+            .filter(|block| {
+                block.page_index >= section.start_page && block.page_index <= section.end_page
+            })
+            .skip(offset)
+            .take(limit.min(12))
+            .cloned()
+            .collect()
+    }
+
+    pub fn references_for(
+        &self,
+        ids: &[String],
+        include_mentions: bool,
+    ) -> (Vec<ReferenceEntry>, Vec<CitationMention>, Vec<String>) {
+        let mut found = Vec::new();
+        let mut mentions = Vec::new();
+        let mut unresolved = Vec::new();
+        for id in ids.iter().take(32) {
+            if let Some(reference) = self
+                .references
+                .iter()
+                .find(|reference| &reference.id == id || &reference.label == id)
+            {
+                found.push(reference.clone());
+                if include_mentions {
+                    mentions.extend(
+                        self.mentions
+                            .iter()
+                            .filter(|mention| {
+                                mention.confirmed && mention.reference_ids.contains(&reference.id)
+                            })
+                            .take(128)
+                            .cloned(),
+                    );
+                }
+            } else {
+                unresolved.push(id.clone());
+            }
+        }
+        (found, mentions, unresolved)
+    }
+}
+
+fn sections(lines: &[LineInfo], marks: &[Bookmark], count: u32, em: f64) -> Vec<Section> {
+    let mut result = vec![];
+    let mut push = |title: String, level: u8, page: u32, bbox: Bounds, source: &str| {
+        result.push(Section {
+            id: format!("section-{}", result.len() + 1),
+            title,
+            level,
+            start_page: page,
+            end_page: page,
+            estimated_tokens: 0,
+            bbox,
+            source: source.into(),
+        });
+    };
+    if marks.is_empty() {
+        for (l, (level, title)) in lines
+            .iter()
+            .filter_map(|l| heading(l, em).map(|h| (l, h)))
+            .take(MAX_SECTIONS)
+        {
+            push(title, level, l.page_index, l.bbox, "deterministic-layout");
+        }
+    } else {
+        for mark in marks {
+            let Target { page, point, .. } = mark.target;
+            let bbox = point
+                .map(|[x, y]| {
+                    [
+                        x.min(0.98),
+                        y.min(0.985),
+                        (x + 0.35).min(1.),
+                        (y + 0.015).min(1.),
+                    ]
+                })
+                .unwrap_or([0., 0., 1., 1.]);
+            push(mark.title.clone(), mark.level, page, bbox, "pdf-outlines");
+        }
+    }
+    for i in 0..result.len() {
+        let s = &result[i];
+        let end = result[i + 1..]
+            .iter()
+            .find(|n| n.level <= s.level)
+            .map_or(count.saturating_sub(1), |n| {
+                n.start_page.saturating_sub(1).max(s.start_page)
+            });
+        result[i].estimated_tokens = (end - s.start_page + 1) * 350;
+        result[i].end_page = end;
+    }
+    result
+}
+fn heading(l: &LineInfo, em: f64) -> Option<(u8, String)> {
+    let text = l.text.as_str();
+    if l.art
+        || text.len() > 120
+        || text.ends_with('.')
+        || text.contains('=')
+        || text.starts_with(['(', '['])
+    {
+        return None;
+    }
+    let (n, tail) = text.split_once(char::is_whitespace).unwrap_or(("", text));
+    let n = n.trim_end_matches(['.', ')']);
+    let numbered = !n.is_empty()
+        && n.len() < 12
+        && (n
+            .split('.')
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+            || n.chars().all(|c| "IVX".contains(c)));
+    let rest = if numbered { tail.trim() } else { text };
+    let level = if numbered {
+        1 + n.matches('.').count() as u8
+    } else {
+        1
+    };
+    let known = [
+        "abstract",
+        "introduction",
+        "related work",
+        "background",
+        "method",
+        "methodology",
+        "experiments",
+        "results",
+        "discussion",
+        "limitations",
+        "conclusion",
+        "conclusions",
+        "acknowledgements",
+        "references",
+        "bibliography",
+        "appendix",
+        "ethics statement",
+        "broader impact",
+    ];
+
+    let known = known.contains(&normalize(rest).as_str());
+    let styled = l.bold || l.em > em * 1.10;
+    (known
+        || styled
+            && (numbered || l.em >= em * 1.16 || text.chars().all(|c| !c.is_lowercase()))
+            && rest.starts_with(char::is_uppercase))
+    .then(|| (level.min(6), text.to_owned()))
+}
+fn median(mut values: Vec<f64>) -> f64 {
+    if values.is_empty() {
+        return 0.;
+    }
+    values.sort_by(f64::total_cmp);
+    values[values.len() / 2]
+}
+
+fn normalize(value: &str) -> String {
+    value
+        .replace(['‐', '–', '—'], "-")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
