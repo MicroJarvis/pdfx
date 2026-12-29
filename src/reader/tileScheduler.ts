@@ -3,7 +3,7 @@
 export function scheduler() {
   let active = 0;
   const queue = new Map<HTMLCanvasElement, () => Promise<void>>();
-  function pump() {
+  function pump(afterLongTask = false) {
     if (active >= 2 || !queue.size) return;
     // Read each candidate at most once. Prefer the actual scrollport, even
     // when the toolbar, dock or paired translation narrows the visible area.
@@ -33,10 +33,18 @@ export function scheduler() {
     }
     // Keep one slot available for visible work while prefetching.
     if (!canvas || (active && best >= 0)) return;
+    // A slow upload can leave input queued behind the promise reaction.
+    // Yield one event-loop turn before speculative IPC, then measure again.
+    // Visible work and normal completions never wait for this timer.
+    if (afterLongTask && best >= 0) {
+      setTimeout(pump, 0);
+      return;
+    }
     const run = queue.get(canvas)!;
     queue.delete(canvas);
     active++;
-    void run().finally(() => { active--; pump(); });
+    const start = performance.now();
+    void run().finally(() => { active--; pump(performance.now() - start >= 50); });
   }
   const enqueue = (canvas: HTMLCanvasElement, run: () => Promise<void>) => {
     queue.set(canvas, run);

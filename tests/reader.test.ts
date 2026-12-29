@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DocumentTabs, openTab, parseSnapshot, snapshotOf, type PaperTab } from "../src/reader/DocumentTabs";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { Envelope } from "../contracts/bindings";
 import { geometryVersion, pageIndex } from "../src/ipc/region";
 import vectors from "./contracts.json";
@@ -441,4 +441,34 @@ it("clears and detaches surfaces, evicts by bytes, and drains at document retire
   const late = create();
   pool.release(late);
   expect(late.width).toBe(0);
+});
+
+it("rechecks pending input before prefetch after a slow upload without delaying visible work", async () => {
+  vi.useFakeTimers();
+  try {
+    const schedule = scheduler();
+    const viewport = { clientHeight: 678, clientWidth: 881, getBoundingClientRect: () => ({ top: 0, left: 0 }) };
+    const tile = (top: number) => ({
+      isConnected: true, closest: () => viewport,
+      getBoundingClientRect: () => ({ top, bottom: top + 512, left: 0, right: 512 }),
+    } as unknown as HTMLCanvasElement);
+    const calls: string[] = [];
+    let finish!: () => void;
+    const busy = new Promise<void>(resolve => { finish = resolve; });
+    schedule(tile(0), () => busy);
+    const remove = schedule(tile(800), async () => { calls.push("obsolete"); });
+    await Promise.resolve();
+    vi.advanceTimersByTime(1025);
+    finish();
+    await busy;
+    expect(calls).toEqual([]);
+    expect(remove()).toBe(true);
+    schedule(tile(200), async () => { calls.push("visible"); });
+    await Promise.resolve();
+    expect(calls).toEqual(["visible"]);
+    await vi.runAllTimersAsync();
+    expect(calls).toEqual(["visible"]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
