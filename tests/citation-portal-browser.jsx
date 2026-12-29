@@ -12,6 +12,7 @@ const pages = count => Array.from({ length: count }, (_, pageIndex) => ({
   pageIndex, geometryVersion, cropBox: [0, 0, 450, 1000], mediaBox: [0, 0, 450, 1000], userUnit: 1,
   pdfRotate: 0, width: 450, height: 1000,
 }));
+let metadataPatch;
 const records = [
   { docId: docA, title: "Alpha", fileName: "alpha.pdf", pageCount: 5, pageIndex: 0, pathExists: true, hasCustomTitle: false, firstOpened: 1, lastOpened: 1 },
   { docId: docB, title: "Beta", fileName: "beta.pdf", pageCount: 3, pageIndex: 0, pathExists: true, hasCustomTitle: false, firstOpened: 1, lastOpened: 1 },
@@ -94,6 +95,13 @@ window.__TAURI_INTERNALS__ = {
       case "paper_library_load_state":
         if (missing) return new Promise(() => {});
         return JSON.parse(localStorage.getItem(args.docId));
+      case "paper_library_edit_metadata": {
+        metadataPatch = args.edit;
+        const { publishedYear, ...patch } = args.edit;
+        if (publishedYear !== undefined) patch.publishedYear = publishedYear ? Number(publishedYear) : null;
+        Object.assign(records.find(r => r.docId === args.docId), patch);
+        return;
+      }
       case "paper_library_set_author": records.find(r => r.docId === args.docId).author = args.author; return;
       case "paper_library_set_tags": records.find(r => r.docId === args.docId).tags = args.tags; return;
       case "paper_library_search":
@@ -146,6 +154,8 @@ window.fixture = {
   missing() { missing = true; },
   move(name) { localStorage.setItem("moved", name); records[0].fileName = name; onChange({}); },
   record() { return structuredClone(records[0]); },
+  metadataPatch() { return structuredClone(metadataPatch); },
+  update(data) { Object.assign(records[0], data); onChange({}); },
   state() { return JSON.parse(localStorage.getItem(docA)); },
   setPick(id) { pick = id; },
   holdCrop() { holdCrop = true; },

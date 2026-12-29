@@ -13,6 +13,8 @@ export interface PaperRecord {
   pathExists: boolean;
   identifiers?: string[];
   author?: string;
+  venue?: string;
+  publishedYear?: number | null;
   tags?: string[];
   matchSummary?: string | null;
   matchSource?: string | null;
@@ -76,6 +78,8 @@ export function filterPapers(records: PaperRecord[], query: string): PaperRecord
     record.title.toLocaleLowerCase().includes(needle) ||
     record.fileName.toLocaleLowerCase().includes(needle) ||
     (record.author ?? "").toLocaleLowerCase().includes(needle) ||
+    (record.venue ?? "").toLocaleLowerCase().includes(needle) ||
+    String(record.publishedYear ?? "").includes(needle) ||
     record.identifiers?.some(id => id.toLowerCase().includes(needle)) ||
     (record.tags ?? []).some(tag => tag.toLocaleLowerCase().includes(needle)) ||
     (record.matchSummary ?? "").toLocaleLowerCase().includes(needle));
@@ -83,4 +87,26 @@ export function filterPapers(records: PaperRecord[], query: string): PaperRecord
 
 export function paperProgress(record: Pick<PaperRecord, "pageIndex" | "pageCount">): string {
   return `第 ${Math.min(record.pageIndex + 1, record.pageCount)} / ${record.pageCount} 页`;
+}
+
+export type MetadataEdit = Partial<{
+  title: string;
+  author: string;
+  venue: string;
+  publishedYear: string;
+  tags: string[];
+}>;
+
+export async function editMetadata(docId: DocId, edit: MetadataEdit): Promise<void> {
+  if (edit.publishedYear && !/^(19|20)[0-9]{2}$/.test(edit.publishedYear)) throw new Error("年份应为 1900 至 2099");
+  await invoke("paper_library_edit_metadata", { docId, edit });
+}
+
+// Legacy custom bylines remain editable verbatim. Only shorten the table cell.
+export function displayAuthor(value?: string) {
+  const first = value?.split(/;|；|\s+and\s+|&|\n/i)[0]?.trim() ?? "";
+  const [left = "", right] = first.split(/[,，]/).map(part => part.trim());
+  if (right && /^(?:(?:van|von|der|de|den|la|del|da|di|du) )*\S+$/i.test(left) &&
+      !/[㐀-鿿]/.test(left) && !/^\d/.test(right)) return right + " " + left;
+  return left || "—";
 }

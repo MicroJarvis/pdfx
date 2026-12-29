@@ -4,33 +4,80 @@ use std::{
     fs,
     io::{BufRead, BufReader, Write},
     net::TcpListener,
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
     thread,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
-            "pdfx-z7-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(root.join("storage/FILE0001")).unwrap();
-        Self(root)
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        Self::allocate(&std::env::temp_dir().canonicalize().unwrap(), &NEXT)
     }
+
+    fn allocate(parent: &Path, next: &AtomicUsize) -> Self {
+        loop {
+            let id = next.fetch_add(1, Ordering::Relaxed);
+            let root = parent.join(format!("pdfx-z7-{}-{id}", std::process::id()));
+            match fs::create_dir(&root) {
+                Ok(()) => {
+                    let owned = Self(root);
+                    fs::create_dir_all(owned.0.join("storage/FILE0001")).unwrap();
+                    return owned;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("cannot create Zotero fixture: {e}"),
+            }
+        }
+    }
+
     fn storage(&self) -> Storage {
         Storage::grant(&self.0.join("storage")).unwrap()
     }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        if let Err(e) = fs::remove_dir_all(&self.0) {
+            if thread::panicking() {
+                eprintln!("Zotero fixture cleanup failed during unwind: {e}");
+            } else {
+                panic!("Zotero fixture cleanup failed: {e}");
+            }
+        }
     }
+}
+
+#[test]
+fn fixtures_own_distinct_roots_and_retry_existing_directories() {
+    let parent = Fixture::new();
+    let existing = parent.0.join(format!("pdfx-z7-{}-0", std::process::id()));
+    fs::create_dir(&existing).unwrap();
+    fs::write(existing.join("keep"), b"sentinel").unwrap();
+    let next = AtomicUsize::new(0);
+    let mut fixtures = thread::scope(|scope| {
+        let jobs: Vec<_> = (0..16)
+            .map(|_| scope.spawn(|| Fixture::allocate(&parent.0, &next)))
+            .collect();
+        jobs.into_iter()
+            .map(|job| job.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let roots: std::collections::HashSet<_> = fixtures.iter().map(|f| f.0.clone()).collect();
+    assert_eq!(roots.len(), 16);
+    let first = fixtures.pop().unwrap();
+    let removed = first.0.clone();
+    drop(first);
+    assert!(!removed.exists());
+    assert!(
+        fixtures
+            .iter()
+            .all(|f| f.0.join("storage/FILE0001").is_dir())
+    );
+    drop(fixtures);
+    assert!(roots.iter().all(|root| !root.exists()));
+    assert_eq!(fs::read(existing.join("keep")).unwrap(), b"sentinel");
 }
 
 // Close-delimited HTTP/1.0 like Zotero 7.0.15. Record every request line.
@@ -411,4 +458,67 @@ fn attachment_requires_same_verified_bytes_on_reopen() {
     fs::write(&path, b"%PDF-1.7\n%%EOF!\n").unwrap();
     assert_eq!(read(), Err(ErrorCode::DocChanged));
     assert!(read().unwrap().is_none());
+}
+
+#[test]
+fn venue_precedence_and_digest_bound_metadata() {
+    let fixture = Fixture::new();
+    let store = PaperLibrary::new(fixture.0.join("test.sqlite"));
+    let local = Metadata::pdf(b"/Author (Local Person) /Subject (CVPR 2024)", "local.pdf");
+    let mut session = Session::default();
+    for id in ["one", "two"] {
+        store.record_attachment(id, "demo.pdf", 4, "Title").unwrap();
+        store.apply_metadata(id, &local, false).unwrap();
+    }
+    session.grants.insert(
+        "FILE0001".into(),
+        (
+            "one".into(),
+            Attachment {
+                key: "FILE0001".into(),
+                name: "demo.pdf".into(),
+            },
+        ),
+    );
+    session.parent.insert("FILE0001".into(), "PAPER001".into());
+    for (journal, proceedings, expected) in [
+        ("Journal of Optics", "SPIE", "Journal of Optics"),
+        ("", "SPIE", "SPIE"),
+        ("/Users/someone/paper", "", "Conference Name"),
+    ] {
+        let item=item(&json!({"key":"PAPER001","meta":{"parsedDate":"2100"},"data":{
+            "itemType":"journalArticle","publicationTitle":journal,"proceedingsTitle":proceedings,"conferenceName":"Conference Name",
+            "date":"30 July 2020","creators":[{"name":"Anonymous"},{"firstName":"Jian-Yuan","lastName":"Wang"},{"name":"Other Person"}]
+        }})).unwrap();
+        assert_eq!(item.first_author.as_deref(), Some("Jian-Yuan Wang"));
+        assert_eq!(item.year, "2020");
+        assert_eq!(item.venue, expected);
+        assert!(!json!(item).to_string().contains("/Users"));
+        session.metadata.insert(
+            item.key,
+            Metadata::zotero(item.first_author, &item.venue, &item.year),
+        );
+        session.enrich(&store, "one", Some("FILE0001")).unwrap();
+        session.enrich(&store, "two", Some("FILE0001")).unwrap();
+        store.apply_metadata("one", &local, true).unwrap();
+        let row = store.get("one").unwrap().unwrap();
+        assert_eq!(row.venue, expected);
+        assert_eq!(row.author, "Jian-Yuan Wang");
+        assert_eq!(row.published_year, Some(2020));
+        assert_eq!(store.get("two").unwrap().unwrap().venue, "CVPR");
+    }
+    store
+        .edit_metadata(
+            "one",
+            pdfx_library::MetadataEdit {
+                venue: Some("".into()),
+                author: Some("".into()),
+                published_year: Some("".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    session.enrich(&store, "one", None).unwrap();
+    let row = store.get("one").unwrap().unwrap();
+    assert!(row.author.is_empty() && row.venue.is_empty() && row.published_year.is_none());
 }

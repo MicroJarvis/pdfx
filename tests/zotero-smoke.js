@@ -32,10 +32,83 @@
   const home = () => click("文献库");
   const close = () => click(() => find(".close-tab"));
   const digest = () => find("footer code")?.title;
-  const localButton = () => all("tr:not(.zotero-item) td:nth-child(2)").find(td => td.textContent === "origin.pdf")
-    ?.parentElement.querySelector(".paper-library-open");
+  const localButton = () => find('tr[data-file-name="origin.pdf"] .paper-library-open');
+  async function checkWebLinks(write) {
+    const query = "linkproof";
+    const hits = await invoke("paper_library_search", { query });
+    check(hits.length === 26, "web link fixtures");
+    const links = new Map();
+    for (const { docId, matchSource, matchSummary } of hits) {
+      check(matchSource === "body" && matchSummary.startsWith(query + " "), "web link snippet");
+      const url = matchSummary.slice(query.length + 1);
+      links.set(docId, url);
+      if (write) {
+        await invoke("paper_library_edit_metadata", { docId, edit: { title: url } });
+        await invoke("paper_library_edit_metadata", { docId, edit: { tags: [url] } });
+      }
+    }
+    if (write) {
+      const docId = hits[0].docId;
+      for (const edit of [
+        { title: "https://example.org/a/-/b→/data/demo/secret.pdf" },
+        { tags: ["https://example.org/a/-/b **/usr/local/share/demo/secret.pdf**"] },
+        { title: "https://example.org/@alice/library/paper.pdf→/data/demo/secret.pdf" },
+        { tags: ["https://example.org/a;b/home/doc**/usr/demo/secret.pdf**"] },
+        { title: "https://example.org/a'/data/secret.pdf" },
+        { tags: ["https://example.org/a*/data/secret.pdf"] },
+        { title: "https://example.org/a*C:/demo/secret.pdf" },
+        { tags: ["https://example.org/a'D:\\demo\\secret.pdf"] },
+        { title: "https://example.org/a'%2Fdata%2Fsecret.pdf" },
+        { tags: ["https://example.org/a*%5Cdemo%5Csecret.pdf"] },
+      ]) {
+        const rejected = await invoke("paper_library_edit_metadata", { docId, edit }).then(() => false, () => true);
+        check(rejected, "mixed path edit must fail");
+      }
+    }
+    const list = await invoke("paper_library_list");
+    await input('[type="search"]', query);
+    await wait("web link results", () => all("tbody tr").length === links.size);
+    for (const [docId, url] of links) {
+      const item = list.find(entry => entry.docId === docId);
+      check(item.title === url && item.tags.length === 1 && item.tags[0] === url, "web link IPC");
+      const row = find('tr[data-file-name="' + item.fileName + '"]');
+      check(row.querySelector(".paper-library-open").title === url &&
+        row.querySelector(".library-tags").title === url &&
+        row.innerText.includes("正文 · " + query + " " + url), "web link list and hints");
+      await click(() => row.querySelector('[aria-haspopup="dialog"]'));
+      check(find("#metadata-title").value === url && find('dialog input[aria-label="标签 1"]').value === url,
+        "web link editor");
+      await click("取消");
+    }
+    await input('[type="search"]', "");
+  }
+  async function checkLegacyPrivacy() {
+    const list = await invoke("paper_library_list");
+    check(!JSON.stringify(list).includes("secret.pdf"), "redacted list IPC");
+    for (const [query, count] of [["quasar", 1], ["redtest", 57]]) {
+      const hits = await invoke("paper_library_search", { query });
+      check(hits.length === count && !JSON.stringify(hits).includes("secret.pdf"), "redacted search IPC");
+      await input('[type="search"]', query);
+      await wait("redacted results", () => all("tbody tr").length === count && all("tbody tr").every(row =>
+        row.innerText.includes("正文匹配（已隐藏路径）") && row.innerText.includes("#one,two") && row.innerText.includes("#IEEE/ACM")));
+      for (const row of all("tbody tr")) {
+        check(!row.outerHTML.includes("secret.pdf"), "redacted cells, hints and labels");
+        check(row.querySelector(".paper-library-open").title === "—" &&
+          row.querySelector(".library-tags").title === "one,two · IEEE/ACM", "safe tooltips");
+        await click(() => row.querySelector('[aria-haspopup="dialog"]'));
+        check(find("dialog") && all("dialog input").every(el => !el.value.includes("secret.pdf")), "redacted editor");
+        await click("取消");
+      }
+    }
+    await input('[type="search"]', "");
+  }
   async function setup() {
     await wait("start", () => button("连接 Zotero"));
+    check(all("th").map(th => th.innerText).join("|") === "标题|作者|期刊 / 会议|年份|阅读进度|操作", "six columns");
+    if (window.smokeMode.endsWith("-restart")) {
+      await checkLegacyPrivacy();
+      await checkWebLinks(true);
+    }
     await click("连接 Zotero");
     if (window.smokeMode.endsWith("-create")) {
       await wait("403", () => find('[role="alert"]'));
@@ -46,7 +119,7 @@
     await input("select", "COLL0002");
     check(!button("Zotero Fixture"), "collection excludes");
     await input("select", "COLL0001");
-    for (const term of ["Fixture", "Ada", "synthetic", "10.1234/demo", "2412.12345v3"]) {
+    for (const term of ["Fixture", "Ada", "synthetic", "Offline Studies", "2025", "10.1234/demo", "2412.12345v3"]) {
       await input('[type="search"]', term);
       check(button("Zotero Fixture"), "search " + term);
     }
@@ -149,6 +222,11 @@
     const fit = first === "zotero";
     const second = fit ? "local" : "zotero";
     await log(window.smokeMode);
+    if (phase === "reopen") {
+      await wait("library reopened", () => button("连接 Zotero"));
+      await checkWebLinks(false);
+      return await log("web links persisted", true);
+    }
     await setup();
     if (phase === "create") {
       if (!fit) await click("添加文件夹");
@@ -158,10 +236,14 @@
       await home();
 
       if (fit) await click("添加文件夹");
-      await click("改名");
-      await input("tbody form input", "Edited local title");
-      await click("保存");
-      await click("作者和标签");
+      const row = localButton().closest("tr");
+      await wait("verified source", () => row.cells[1].innerText === "Ada Doe" &&
+        row.cells[2].innerText === "Journal of Offline Studies" && row.cells[3].innerText === "2025");
+      check(!document.body.innerText.includes("Other Name") && !row.innerText.includes("origin.pdf"), "first author only");
+      await click("编辑");
+      await input('dialog [aria-label="标题"]', "Edited local title");
+      await input('[aria-label="期刊 / 会议"]', "Edited venue");
+      await input('[aria-label="年份"]', "2024");
       await input('[aria-label="作者"]', "Saved Author");
       await click("添加标签");
       await input('[aria-label="标签 1"]', "doi:10.1234/demo");
@@ -179,7 +261,7 @@
       await input('[type="search"]', "");
       await input("select", "");
       await log("watch-ready");
-      await wait("watch event", () => document.body.innerText.includes("event.pdf"));
+      await wait("watch event", () => find('tr[data-file-name="event.pdf"]'));
       await log("watch-added");
       await open("local");
       await home();
@@ -187,16 +269,24 @@
       check(all(".paper-tab").length === 2, "different bytes need separate tabs");
       check(digest() !== firstID && !find(".annotation-layer path, .entity-portal"), "different digest");
       await chat(true);
+      await invoke("paper_library_edit_metadata", { docId: digest(), edit: {
+        author: "", venue: "", publishedYear: "", title: "", tags: [],
+      } });
       await close();
       await close();
     } else {
       await open("other");
+      const otherId = digest();
+      const other = (await invoke("paper_library_list")).find(row => row.docId === otherId);
+      check(!other.title && !other.author && !other.venue && other.publishedYear === null && !other.tags.length,
+        "explicit blanks after restart, re-verification and open");
       if (!button("AI 问答")) await click("侧栏");
       await click("AI 问答");
       check(find(".agent-message.assistant")?.textContent.includes("SeparateReply") && !find(".entity-portal"), "separate history");
       await close();
     }
     check(button("解除关联") && button("Edited local title") && document.body.innerText.includes("Saved Author")
+      && document.body.innerText.includes("Edited venue") && document.body.innerText.includes("2024")
       && document.body.innerText.includes("#doi:10.1234/demo"), "edits and explicit relation");
     await open(second);
     const snapshot = await verify(fit);

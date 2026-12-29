@@ -11,8 +11,8 @@ use pdfx_contracts::{
     stream::{Cursor, Envelope},
 };
 use pdfx_library::{
-    LibraryChange, PaperLibrary, PaperRecord, WatchedDirectory, extract_metadata_author,
-    extract_metadata_title, filename_title,
+    LibraryChange, Metadata, MetadataEdit, PaperLibrary, PaperRecord, WatchedDirectory,
+    filename_title,
 };
 use pdfx_pdf_worker::{AcademicIndex, Action, Outcome, Output, Supervisor, wire::Render};
 use serde_json::{Value, json};
@@ -2358,6 +2358,8 @@ mod agent_tests {
             last_opened: 1,
             path_exists: true,
             author: String::new(),
+            venue: String::new(),
+            published_year: None,
             tags: Vec::new(),
             identifiers: vec![],
             match_summary: None,
@@ -3251,7 +3253,24 @@ async fn paper_library_list(
     library: State<'_, PaperLibrary>,
 ) -> Result<Vec<PaperRecord>, ErrorCode> {
     authorize(&window)?;
-    library_watch::background(&library, |store| store.list()).await
+    let records = library_watch::background(&library, |store| store.list()).await?;
+    let _ = window.state::<library_watch::Backfill>().0.try_send(());
+    Ok(records)
+}
+
+#[tauri::command]
+async fn paper_library_edit_metadata(
+    window: WebviewWindow,
+    library: State<'_, PaperLibrary>,
+    doc_id: String,
+    edit: MetadataEdit,
+) -> Result<(), ErrorCode> {
+    authorize(&window)?;
+    let id = DocId::try_from(doc_id)?;
+    library_watch::background(&library, move |store| {
+        store.edit_metadata(id.as_str(), edit)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -3416,6 +3435,14 @@ async fn paper_library_load_state(
         .map(|value| value.and_then(|raw| serde_json::from_str(&raw).ok()))
 }
 
+fn metadata_bytes(path: &std::path::Path) -> Result<Vec<u8>, ErrorCode> {
+    let bytes = pdfx_pdf_worker::read_snapshot(path)?;
+    if !bytes.starts_with(b"%PDF-") {
+        return Err(ErrorCode::BadInput);
+    }
+    Ok(bytes)
+}
+
 #[cfg(all(debug_assertions, feature = "reader-smoke"))]
 fn access_fixture() -> Option<String> {
     let mode = std::env::var("PDFX_SMOKE_FIXTURE").ok()?;
@@ -3515,12 +3542,11 @@ async fn open_document(
     if attachment.is_some() && !from_zotero {
         return Err(ErrorCode::Denied);
     }
-    let (path, metadata_title, metadata_author, action) = if let Some((name, bytes)) = snapshot {
+    let (path, metadata, action) = if let Some((name, bytes)) = snapshot {
         tauri::async_runtime::spawn_blocking(move || {
             (
                 std::path::PathBuf::from(&name),
-                extract_metadata_title(&bytes),
-                extract_metadata_author(&bytes),
+                Metadata::pdf(&bytes, &name),
                 Action::OpenBytes(name, bytes),
             )
         })
@@ -3538,19 +3564,11 @@ async fn open_document(
                 .to_owned(),
         };
         tauri::async_runtime::spawn_blocking(move || {
-            let bytes = pdfx_pdf_worker::read_snapshot(&path)?;
-            if !bytes.starts_with(b"%PDF-") {
-                return Err(ErrorCode::BadInput);
-            }
-            let name = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
+            let bytes = metadata_bytes(&path)?;
+            let name = pdfx_library::display_filename(&path);
             Ok::<_, ErrorCode>((
                 path,
-                extract_metadata_title(&bytes),
-                extract_metadata_author(&bytes),
+                Metadata::pdf(&bytes, &name),
                 Action::OpenBytes(name, bytes),
             ))
         })
@@ -3585,7 +3603,7 @@ async fn open_document(
             host.reset();
             return Err(ErrorCode::Denied);
         }
-        let immediate_title = metadata_title.as_deref().unwrap_or(&fallback_title);
+        let immediate_title = metadata.title.as_deref().unwrap_or(&fallback_title);
         let record = if from_zotero {
             library.record_attachment(
                 document.doc_id.as_str(),
@@ -3602,6 +3620,13 @@ async fn open_document(
             )
         }
         .map_err(|_| ErrorCode::IoFailed)?;
+        library
+            .apply_metadata(&record.doc_id, &metadata, false)
+            .map_err(|_| ErrorCode::IoFailed)?;
+        window
+            .state::<zotero::Source>()
+            .enrich(library.inner().clone(), record.doc_id.clone(), attachment)
+            .await;
         initial_page = record
             .page_index
             .min(document.page_count.saturating_sub(1) as u32);
@@ -3611,9 +3636,8 @@ async fn open_document(
             host.inner().clone(),
             epoch,
             document,
-            metadata_title,
+            metadata,
             fallback_title,
-            metadata_author,
         );
     }
     packet(outcome, "open_document", Some(initial_page))
@@ -4100,6 +4124,7 @@ fn main() {
         zotero::zotero_storage,
         zotero::zotero_files,
         paper_library_list,
+        paper_library_edit_metadata,
         paper_library_set_title,
         paper_library_update_progress,
         paper_library_remove,
@@ -4152,6 +4177,7 @@ fn main() {
         zotero::zotero_storage,
         zotero::zotero_files,
         paper_library_list,
+        paper_library_edit_metadata,
         paper_library_set_title,
         paper_library_update_progress,
         paper_library_remove,

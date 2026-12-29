@@ -5,6 +5,10 @@ mod storage;
 mod tests;
 use api::{Client, Revision, valid_key};
 use pdfx_contracts::ErrorCode;
+use pdfx_library::{
+    Metadata, PaperLibrary,
+    metadata::{first_author, safe, year},
+};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -13,7 +17,7 @@ use std::{
     time::Duration,
 };
 use storage::{Attachment, Storage, valid_name};
-use tauri::{State, WebviewWindow};
+use tauri::{Emitter, State, WebviewWindow};
 
 #[derive(Debug, Serialize, PartialEq, Clone, Copy)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -47,6 +51,9 @@ pub struct Item {
     key: String,
     title: String,
     authors: Vec<String>,
+    #[serde(rename = "firstAuthor")]
+    first_author: Option<String>,
+    venue: String,
     year: String,
     doi: String,
     arxiv: String,
@@ -70,15 +77,15 @@ pub struct File {
 
 fn text(v: &Value) -> String {
     let t = v.as_str().unwrap_or("").trim();
-    if t.split_whitespace().any(|s| {
-        (s.starts_with('/') && s.len() > 1)
-            || s.to_ascii_lowercase().contains("file:/")
-            || s.contains(":\\")
-            || s.starts_with("\\\\")
-    }) {
+    if !safe(t) {
         return String::new();
     }
-    t.chars().filter(|c| !c.is_control()).take(512).collect()
+    let display: String = t.chars().filter(|c| !c.is_control()).take(512).collect();
+    if safe(&display) {
+        display
+    } else {
+        String::new()
+    }
 }
 fn array(v: &Value) -> impl Iterator<Item = &Value> {
     v.as_array().into_iter().flatten()
@@ -122,11 +129,11 @@ fn item(row: &Value) -> Option<Item> {
         .find_map(|v| {
             v.as_str()?
                 .split(|c: char| !c.is_ascii_digit())
-                .find(|s| s.len() == 4)
+                .find(|s| year(s).is_some())
         })
         .unwrap_or_default()
         .to_owned();
-    let authors = array(&data["creators"])
+    let authors: Vec<String> = array(&data["creators"])
         .filter(|c| {
             matches!(
                 c["creatorType"].as_str(),
@@ -152,6 +159,12 @@ fn item(row: &Value) -> Option<Item> {
         } else {
             title
         },
+        first_author: authors.iter().find_map(|a| first_author(a)),
+        venue: ["publicationTitle", "proceedingsTitle", "conferenceName"]
+            .into_iter()
+            .map(|key| text(&data[key]))
+            .find(|v| !v.is_empty() && !v.eq_ignore_ascii_case("unknown"))
+            .unwrap_or_default(),
         authors,
         year,
         doi: if data["DOI"].as_str().is_some_and(|d| !d.is_empty()) {
@@ -198,6 +211,8 @@ struct Session {
     revision: Revision,
     // Standalone PDFs have a filename here. Regular items require /children.
     items: BTreeMap<String, Option<String>>,
+    metadata: BTreeMap<String, Metadata>,
+    parent: BTreeMap<String, String>,
     grants: BTreeMap<String, (String, Attachment)>,
 }
 #[derive(Default, Clone)]
@@ -218,6 +233,27 @@ fn client() -> Result<Client> {
 }
 
 impl Session {
+    fn enrich(&self, store: &PaperLibrary, id: &str, key: Option<&str>) -> Result<()> {
+        let grant = match key {
+            Some(k) => self
+                .grants
+                .get_key_value(k)
+                .filter(|(_, (digest, _))| digest == id),
+            None => self.grants.iter().find(|(_, (digest, _))| digest == id),
+        };
+        if let Some((file, _)) = grant
+            && let Some(data) = self
+                .parent
+                .get(file)
+                .and_then(|parent| self.metadata.get(parent))
+        {
+            store
+                .apply_metadata(id, data, false)
+                .map_err(|_| Error::Storage)?;
+        }
+        Ok(())
+    }
+
     fn refresh(&mut self, mut api: Client) -> Result<Catalog> {
         let collections = api
             .pages("collections")?
@@ -238,6 +274,15 @@ impl Session {
         if self.revision.server != api.revision.server {
             self.grants.clear();
         }
+        self.metadata = items
+            .iter()
+            .map(|item| {
+                (
+                    item.key.clone(),
+                    Metadata::zotero(item.first_author.clone(), &item.venue, &item.year),
+                )
+            })
+            .collect();
         self.items = keys;
         self.revision = api.revision;
         Ok(Catalog {
@@ -306,6 +351,7 @@ impl Session {
         }
         for file in &files {
             self.grants.remove(&file.key);
+            self.parent.insert(file.key.clone(), key.into());
         }
         self.grants.extend(verified);
         Ok(files)
@@ -328,6 +374,11 @@ impl Source {
         })
         .await
         .map_err(|_| Error::Busy)?
+    }
+    pub async fn enrich(&self, store: PaperLibrary, id: String, key: Option<String>) {
+        let _ = self
+            .run(move |session| session.enrich(&store, &id, key.as_deref()))
+            .await;
     }
     pub async fn snapshot(
         &self,
@@ -365,9 +416,24 @@ fn authorize(window: &WebviewWindow) -> Result<()> {
     super::authorize(window).map_err(|_| Error::Unsafe)
 }
 #[tauri::command]
-pub async fn zotero_refresh(window: WebviewWindow, source: State<'_, Source>) -> Result<Catalog> {
+pub async fn zotero_refresh(
+    window: WebviewWindow,
+    library: State<'_, PaperLibrary>,
+    source: State<'_, Source>,
+) -> Result<Catalog> {
     authorize(&window)?;
-    source.run(|session| session.refresh(client()?)).await
+    let store = library.inner().clone();
+    let catalog = source
+        .run(move |session| {
+            let catalog = session.refresh(client()?)?;
+            for (file, (id, _)) in &session.grants {
+                session.enrich(&store, id, Some(file))?;
+            }
+            Ok(catalog)
+        })
+        .await?;
+    let _ = window.emit("paper-library-changed", ());
+    Ok(catalog)
 }
 #[tauri::command]
 pub async fn zotero_storage(window: WebviewWindow, source: State<'_, Source>) -> Result<()> {
@@ -396,6 +462,7 @@ pub async fn zotero_storage(window: WebviewWindow, source: State<'_, Source>) ->
 }
 #[tauri::command]
 pub async fn zotero_files(
+    library: State<'_, PaperLibrary>,
     window: WebviewWindow,
     source: State<'_, Source>,
     key: String,
@@ -404,7 +471,18 @@ pub async fn zotero_files(
     if !valid_key(&key) {
         return Err(Error::Unsafe);
     }
-    source
-        .run(move |session| session.files(client()?, &key))
-        .await
+    let store = library.inner().clone();
+    let files = source
+        .run(move |session| {
+            let files = session.files(client()?, &key)?;
+            for file in &files {
+                if let Some(id) = &file.doc_id {
+                    session.enrich(&store, id, Some(&file.key))?;
+                }
+            }
+            Ok(files)
+        })
+        .await?;
+    let _ = window.emit("paper-library-changed", ());
+    Ok(files)
 }

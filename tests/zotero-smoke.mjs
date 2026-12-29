@@ -42,6 +42,34 @@ async function run(direction) {
   const settings = join(root, "settings.json");
   writeFileSync(settings, JSON.stringify({ primary: { modelId: "offline", protocol: "open-ai-chat-completions" }, translation: {} }));
   mkdirSync(join(root, "cache"), { mode: 0o700 });
+  const links = [
+    "http://example.org/a/-/b",
+    "https://gitlab.example.org/g/p/-/blob/main/paper.pdf",
+    "https://example.org/papers/foo_/bar.pdf",
+    "https://example.org/~/papers",
+    "https://example.org/_/demo",
+    "https://example.org/p%20a/%2F?q=a%2Fb&x=1#sec/2",
+    "HTTPS://example.org/a.b/?q=/a/b&v=2#part-1",
+    "https://example.org/a/./b/%25?p=q#f",
+    "https://example.org/@alice/library/paper.pdf",
+    "https://example.org/a;b/home/doc",
+    "https://example.org/Foo_(bar)/home",
+    "https://example.org/10.1000/a+b:c/data",
+    "https://example.org/x,y/library/report",
+    "https://example.org/a!b$c/home/doc",
+    "https://example.org/v[2]/library/a",
+    "https://example.org/ab@/home/Doc",
+    "https://example.org/a;/library/doc",
+    "https://example.org/?k=A;b@c:d+e,f=g!$&z=[q]/home/a",
+    "HTTPS://example.org/#x@y;z:t+e,f=g!$&A(B)[C]/library/doc",
+    "https://example.org/a%2Fb/%3A/-._~?x=1&k=Y#tag/home/doc",
+    "https://example.org/O'Neil/library/paper.pdf",
+    "https://example.org/a*b/home/doc",
+    "https://example.org/a*b.c/library/doc",
+    "https://example.org/O%27Neil/library/paper.pdf",
+    "https://example.org/a%2Ab/home/doc",
+    "https://example.org/a*b/data/doc",
+  ];
   const profile = JSON.stringify([...randomBytes(16)]);
   const calls = [], model = [];
   let disabled = true;
@@ -60,8 +88,8 @@ async function run(direction) {
     if (name === "items/FILE0002/file/view/url") return res.end(pathToFileURL(different).href);
     const rows = {
       collections: [{ key: "COLL0001", data: { name: "Methods" } }, { key: "COLL0002", data: { name: "Other" } }],
-      items: [{ key: "BOOK0001", data: { itemType: "journalArticle", title: "Zotero Fixture", date: "2025-01",
-        creators: [{ creatorType: "author", firstName: "Ada", lastName: "Doe" }], DOI: "https://doi.org/10.1234/DEMO",
+      items: [{ key: "BOOK0001", data: { itemType: "journalArticle", title: "Zotero Fixture", date: "2025-01", publicationTitle: "Journal of Offline Studies",
+        creators: [{ creatorType: "author", firstName: "Ada", lastName: "Doe" }, { creatorType: "author", name: "Other Name" }], DOI: "https://doi.org/10.1234/DEMO",
         url: "https://arxiv.org/abs/2412.12345v3", collections: ["COLL0001"], tags: [{ tag: "synthetic" }] } }],
       "items/BOOK0001/children": ["Copy 1.pdf", "Other.pdf"].map((filename, i) => ({
         key: "FILE000" + (i+1), data: { parentItem: "BOOK0001", itemType: "attachment", filename,
@@ -91,8 +119,82 @@ async function run(direction) {
   });
   try {
     const outputs = [];
-    for (const phase of ["create", "restart"]) {
-      const app = spawn("target/debug/pdfx", [], { env: {
+    for (const phase of ["create", "restart", "reopen"]) {
+      if (phase === "restart") {
+        // Legacy rows bypass today's edit validation. Exercise real IPC, including
+        // both record serialization and a snippet from the pre-existing index.
+        const values = [
+          "Note `/usr/local/share/demo/secret.pdf`", "路径为/data/demo/secret.pdf",
+          "路径→/data/demo/secret.pdf", "**/usr/local/share/demo/secret.pdf**",
+          "https://example.org/docs→C:/demo/secret.pdf", "→D:\\demo\\secret.pdf",
+          "https://example.org/a/-/b→/data/demo/secret.pdf",
+          "https://example.org/a/-/b **/usr/local/share/demo/secret.pdf**",
+          "https://example.org/a/-/b**/data/demo/secret.pdf**",
+          "https://example.org/a/-/b中文/data/demo/secret.pdf",
+          "https://example.org/a/-/b\"/data/demo/secret.pdf\"",
+          "https://example.org/a/-/b'/data/demo/secret.pdf'",
+          "https://example.org/a/-/b`/data/demo/secret.pdf`",
+          "https://example.org/a/-/b→C:/demo/secret.pdf",
+          "https://example.org/a/-/b**D:\\demo\\secret.pdf**",
+          "https://example.org/@alice/library/paper.pdf→/data/demo/secret.pdf",
+          "https://example.org/a;b/home/doc**/usr/demo/secret.pdf**",
+          "https://example.org/Foo_(bar)/home中文/data/demo/secret.pdf",
+          "https://example.org/a+b:c/data\"/data/demo/secret.pdf\"",
+          "https://example.org/a!$b/library/a'/data/demo/secret.pdf'",
+          "https://example.org/v[2]/library/a`/data/demo/secret.pdf`",
+          "https://example.org/x,y/home/doc*C:/demo/secret.pdf",
+          "https://example.org/a;b/home/doc→D:\\demo\\secret.pdf",
+          "https://example.org/@alice/library/paper.pdf /data/demo/secret.pdf",
+          "https://example.org/docs→/data/demo/secret.pdf",
+          "https://example.org/a/b→C:/demo/secret.pdf",
+          "https://example.org/a/-/b**/usr/local/share/demo/secret.pdf**",
+          "http://example.org/a/-/b→/data/demo/secret.pdf",
+          "https://gitlab.example.org/g/p/-/blob/main/paper.pdf**/usr/local/share/demo/secret.pdf**",
+          "https://example.org/_/demo路径为/data/demo/secret.pdf",
+          "https://example.org/~/papers`/usr/local/share/demo/secret.pdf`",
+          "https://example.org/_/demo **/usr/local/share/demo/secret.pdf**",
+          "https://example.org/a;b/home/doc*/data/demo/secret.pdf*",
+          "https://example.org/Foo_(bar)/home\"/data/demo/secret.pdf\"",
+          "https://example.org/Foo_(bar)/home'/data/demo/secret.pdf'",
+          "https://example.org/a+b:c/data`/data/demo/secret.pdf`",
+          "https://example.org/a;b/home/doc中文/data/demo/secret.pdf",
+          "https://example.org/a;b/home/doc“/data/demo/secret.pdf”",
+          "https://example.org/docs→/data/demo/secret.pdf**",
+          "https://example.org/docs**/usr/local/share/demo/secret.pdf**",
+          "https://example.org/docs*/data/demo/secret.pdf",
+          "https://example.org/docs(/data/demo/secret.pdf)",
+          "https://example.org/a;b/home/doc[/data/demo/secret.pdf]",
+          "https://example.org/@alice/library/a→/data/demo/secret.pdf",
+          "https://example.org/a'/data/secret.pdf",
+          "https://example.org/a'C:/demo/secret.pdf",
+          "https://example.org/a'D:\\demo\\secret.pdf",
+          "https://example.org/a'\\\\host\\secret.pdf",
+          "https://example.org/a'%2Fdata%2Fsecret.pdf",
+          "https://example.org/a'%5Cdemo%5Csecret.pdf",
+          "https://example.org/a*/data/secret.pdf",
+          "https://example.org/a*C:/demo/secret.pdf",
+          "https://example.org/a*D:\\demo\\secret.pdf",
+          "https://example.org/a*\\\\host\\secret.pdf",
+          "https://example.org/a*%2Fdata%2Fsecret.pdf",
+          "https://example.org/a*%5Cdemo%5Csecret.pdf",
+          "https://example.org/O'Neil/library/paper.pdf**/usr/demo/secret.pdf**",
+          "https://example.org/a*b/home/doc→/data/demo/secret.pdf",
+        ];
+        const quote = value => "'" + value.replaceAll("'", "''") + "'";
+        for (const [i, value] of [...values, ...links].entries()) {
+          const web = i >= values.length;
+          const name = web ? "link" + String(i - values.length).padStart(2, "0") : "legacy" + i;
+          const query = web ? "linkproof" : i === 2 ? "quasar" : "redtest";
+          const field = quote(web ? "Old" : value);
+          const tags = quote(JSON.stringify(web ? [] : [value, "one,two", "IEEE/ACM"]));
+          execFileSync("sqlite3", [join(root, "cache", "papers.sqlite")], { input: `
+            INSERT INTO papers(doc_id,path,title,user_title,author,author_custom,venue,tags,body_text,
+              page_index,page_count,first_opened,last_opened,offline,metadata_done)
+            VALUES('sha256:${i.toString(16).padStart(64,"0")}','${name}.pdf','Old',${field},${field},1,${field},
+              ${tags},${quote(query + " " + value)},0,1,1,1,1,1);` });
+        }
+      }
+      const app = spawn(join(process.env.CARGO_TARGET_DIR || "target", "debug", "pdfx"), [], { env: {
         ...process.env, DYLD_INSERT_LIBRARIES: observer, HOME: root, CFFIXED_USER_HOME: root, PDFX_SETTINGS_PATH: settings,
         PDFX_SMOKE_PROFILE: profile, PDFX_SMOKE_FIXTURE: "zotero", PDFX_SMOKE_ROOT: root,
         PDFX_MOCK_PORT: api.address().port, PDFX_SMOKE_MODE: direction + "-" + phase,
@@ -107,7 +209,10 @@ async function run(direction) {
         process.stdout.write(data);
         if (report.includes("watch-ready") && !added) {
           added = true;
-          writeFileSync(join(root, "local", "event.pdf"), Buffer.concat([bytes, Buffer.from("-watch")]));
+          const event = join(root, "local", "event.pdf");
+          writeFileSync(event, Buffer.concat([bytes, Buffer.from("-watch")]));
+          files.push(event);
+          before.push(stamp(event));
         }
       });
       const [code] = await once(app, "close");
@@ -116,8 +221,20 @@ async function run(direction) {
       console.log(phase, counts);
       if (code) console.error(access.replace(/^PDFX_ACCESS .*$/gm, "").trim());
       assert.equal(code, 0, phase);
-      assert.ok(counts.pdf && counts.catalog && counts.engine, "missing file observation control");
       assert.equal(counts.forbidden, 0);
+      if (phase === "reopen") {
+        // A fresh process reads the edited metadata without opening PDFs.
+        assert.ok(counts.catalog && report.includes("web links persisted"));
+        continue;
+      }
+      if (phase === "restart") {
+        // Compare both independently written fields to the original URLs,
+        // so neither snippet normalization nor IPC rewriting can pass.
+        const rows = execFileSync("sqlite3", ["-json", join(root, "cache", "papers.sqlite"),
+          "SELECT user_title, tags FROM papers WHERE path LIKE 'link%.pdf' ORDER BY path"], { encoding: "utf8" });
+        assert.deepEqual(JSON.parse(rows), links.map(url => ({ user_title: url, tags: JSON.stringify([url]) })));
+      }
+      assert.ok(counts.pdf && counts.catalog && counts.engine, "missing file observation control");
       const snapshot = JSON.parse(report.match(/WebView smoke: result (.*)/)[1]);
       assert.equal(snapshot.docId, "sha256:" + before[0].sha256);
       outputs.push(snapshot);
