@@ -6,7 +6,7 @@
     "package-lock.json": "b0ba9927c86176a27cc07db51bc668da26d1ad30d244e31e1eb3e3a4dce8ca1d",
     "package.json": "ba435ee323657d185ee1831b59dfa13c823930830da877e2254c5df90c4af9e5",
     "scripts/install-pdfium.sh": "e22729f6988fbaa4f7f3a93a7f2a1c4ac14777edfc640eb176edaf4d19cdf97c",
-    "THIRD_PARTY_NOTICES.md": "672f7fd3f2fe4afb21e387de505a08367ebcd3982144c3188ee060685dfb0630"
+    "THIRD_PARTY_NOTICES.md": "e5cce0dc245aa9af3228f3b9eb925956be746ecb9d30133770916350593d19b5"
   },
   "scopeKey": {
     "normal": "Cargo normal edges, no proc macros, conservative attribution even for inline or stripped code",
@@ -6604,10 +6604,14 @@
       "name": "abseil",
       "version": "56722f9eb6f40fb1a140caffd36e8f1f61b57aaf",
       "license": "Apache-2.0",
-      "scope": "upstream",
+      "scope": "statically linked in libpdfium.dylib (arm64)",
       "revision": "56722f9eb6f40fb1a140caffd36e8f1f61b57aaf",
       "notices": {
         "abseil.txt": "771e6c9f11721b0937412fe85df813fd2c1ff089a033d3a168f3c1609421ca08"
+      },
+      "staticLink": {
+        "objects": 6,
+        "namedTextFunctions": 46
       }
     },
     {
@@ -6617,6 +6621,10 @@
       "scope": "GN rasterizer",
       "notices": {
         "agg23.txt": "c37c68e918a4c33c5115c51f50b4265d5bbd8022016f47bdf76908d21e9e2d13"
+      },
+      "staticLink": {
+        "objects": 5,
+        "namedTextFunctions": 40
       }
     },
     {
@@ -6650,46 +6658,104 @@
       "notices": {
         "freetype.txt": "c4ba1dd4ef397776ab9de9dcd6880b88e2bf90ece5c5fc7bc99dfa63cc0525a6"
       },
-      "versionHeaderSHA256": "7a343a0240598631b53adea94284d376979f42cf215e6ad7cfe932d96762497b"
+      "versionHeaderSHA256": "7a343a0240598631b53adea94284d376979f42cf215e6ad7cfe932d96762497b",
+      "staticLink": {
+        "objects": 17,
+        "namedTextFunctions": 714
+      }
     },
     {
       "name": "harfbuzz",
       "version": "ff36703b95013ec1d437e6038e1aa7c881275f4e",
       "license": "LicenseRef-HarfBuzz-Old-MIT",
-      "scope": "upstream",
+      "scope": "statically linked in libpdfium.dylib (arm64)",
       "revision": "ff36703b95013ec1d437e6038e1aa7c881275f4e",
       "notices": {
         "harfbuzz.txt": "52bbb9bf44598471a23ceb9de91f3b89dc488be649d215cc29a2c92d67639774"
+      },
+      "staticLink": {
+        "objects": 36,
+        "namedTextFunctions": 1286
       }
     },
     {
       "name": "highway",
       "version": "2607d3b5b0113992fe84d3848859eae13b3b52c1",
       "license": "Apache-2.0",
-      "scope": "upstream",
+      "scope": "statically linked in libpdfium.dylib (arm64)",
       "revision": "2607d3b5b0113992fe84d3848859eae13b3b52c1",
       "notices": {
         "highway.txt": "283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e1996b"
+      },
+      "staticLink": {
+        "objects": 2,
+        "namedTextFunctions": 3
       }
     },
     {
       "name": "icu",
       "version": "a0ea93436c528ca316a6e698e483e258839101a5",
       "license": "Unicode-3.0",
-      "scope": "upstream",
+      "scope": "statically linked in libpdfium.dylib (arm64)",
       "revision": "a0ea93436c528ca316a6e698e483e258839101a5",
       "notices": {
         "icu.txt": "32269f821f2d566e940a03ad07010dad1f0beada90b75ff62fbb3409d8b0dbfd"
       },
-      "excluded": "ICU4C aclocal.m4, config.guess and install-sh are upstream build scripts, not distributed programs."
+      "excluded": "ICU4C aclocal.m4, config.guess and install-sh are upstream build scripts, not distributed programs.",
+      "staticLink": {
+        "objects": 44,
+        "namedTextFunctions": 437
+      }
     },
     {
       "name": "lcms",
-      "version": "2.19",
+      "version": "2.19.1",
       "license": "MIT",
       "scope": "GN and ICC diagnostics",
       "notices": {
-        "lcms.txt": "29ffb4471177d1dd1c0158eb868f259ceee9c836ec38a4678c0b600b12e6e0d1"
+        "lcms.txt": "29ffb4471177d1dd1c0158eb868f259ceee9c836ec38a4678c0b600b12e6e0d1",
+        "LICENSE": "af538ba334dc0ba8296438e2ad343aadb8788f36fb79b4dee5376fb2ff9edadc"
+      },
+      "headerVersion": "2.19 (LCMS_VERSION 2190)",
+      "revision": "21c582a594fe5279f90c0b93437c398f93bf62b0",
+      "supplements": {
+        "LICENSE": {
+          "source": "https://pdfium.googlesource.com/pdfium/+/66ed17ef8fa00526ba3e2633361b6cc312321dc9/third_party/lcms/src/LICENSE",
+          "sha256": "6dbd60437f8ef91d8de1f08ad75882547fd4931bfcc3566a0735f28db1484d31",
+          "text": "MIT License\n\nCopyright (c) 2023 Marti Maria Saguer\n\nPermission is hereby granted, free of charge, to any person obtaining\na copy of this software and associated documentation files (the \n\"Software\"), to deal in the Software without restriction, including\nwithout limitation the rights to use, copy, modify, merge, publish,\ndistribute, sublicense, and/or sell copies of the Software, and to \npermit persons to whom the Software is furnished to do so, subject\nto the following conditions:\n\nThe above copyright notice and this permission notice shall be \nincluded in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND,\nEXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF \nMERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.\nIN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,\nTORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE \nSOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n"
+        }
+      },
+      "staticLink": {
+        "objects": 21,
+        "namedTextFunctions": 660
+      }
+    },
+    {
+      "name": "libyuv",
+      "version": "1e2e3a35993609da1d89ac170b907719d555f4b3",
+      "revision": "1e2e3a35993609da1d89ac170b907719d555f4b3",
+      "license": "BSD-3-Clause",
+      "scope": "statically linked in libpdfium.dylib (arm64)",
+      "copyright": "Copyright 2011 The LibYuv Project Authors. All rights reserved.",
+      "notices": {
+        "LICENSE": "0e82ab484ee60076a78e87678f415c5973cb4f888eaee63074ee1cfda33cb244",
+        "PATENTS": "4da84211f947c6f9f7dd8fbce513e1522e01833407ae732b8c9a2bbb75fed495"
+      },
+      "supplements": {
+        "LICENSE": {
+          "source": "https://chromium.googlesource.com/libyuv/libyuv/+/1e2e3a35993609da1d89ac170b907719d555f4b3/LICENSE",
+          "sha256": "2b2cc1180c7e6988328ad2033b04b80117419db9c4c584918bbb3cfec7e9364f",
+          "text": "Copyright 2011 The LibYuv Project Authors. All rights reserved.\n\nRedistribution and use in source and binary forms, with or without\nmodification, are permitted provided that the following conditions are\nmet:\n\n  * Redistributions of source code must retain the above copyright\n    notice, this list of conditions and the following disclaimer.\n\n  * Redistributions in binary form must reproduce the above copyright\n    notice, this list of conditions and the following disclaimer in\n    the documentation and/or other materials provided with the\n    distribution.\n\n  * Neither the name of Google nor the names of its contributors may\n    be used to endorse or promote products derived from this software\n    without specific prior written permission.\n\nTHIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS\n\"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT\nLIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR\nA PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT\nHOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,\nSPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT\nLIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,\nDATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY\nTHEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT\n(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE\nOF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.\n"
+        },
+        "PATENTS": {
+          "source": "https://chromium.googlesource.com/libyuv/libyuv/+/1e2e3a35993609da1d89ac170b907719d555f4b3/PATENTS",
+          "sha256": "4da84211f947c6f9f7dd8fbce513e1522e01833407ae732b8c9a2bbb75fed495",
+          "text": "Additional IP Rights Grant (Patents)\n\n\"This implementation\" means the copyrightable works distributed by\nGoogle as part of the LibYuv code package.\n\nGoogle hereby grants to you a perpetual, worldwide, non-exclusive,\nno-charge, irrevocable (except as stated in this section) patent\nlicense to make, have made, use, offer to sell, sell, import,\ntransfer, and otherwise run, modify and propagate the contents of this\nimplementation of the LibYuv code package, where such license applies\nonly to those patent claims, both currently owned by Google and\nacquired in the future, licensable by Google that are necessarily\ninfringed by this implementation of the LibYuv code package. This\ngrant does not include claims that would be infringed only as a\nconsequence of further modification of this implementation. If you or\nyour agent or exclusive licensee institute or order or agree to the\ninstitution of patent litigation against any entity (including a\ncross-claim or counterclaim in a lawsuit) alleging that this\nimplementation of the LibYuv code package or any code incorporated\nwithin this implementation of the LibYuv code package constitutes\ndirect or contributory patent infringement, or inducement of patent\ninfringement, then any patent rights granted to you under this License\nfor this implementation of the LibYuv code package shall terminate as\nof the date such litigation is filed."
+        }
+      },
+      "staticLink": {
+        "objects": 14,
+        "namedTextFunctions": 59
       }
     },
     {
@@ -6701,6 +6767,10 @@
       "notices": {
         "libjpeg_turbo.md": "ca848e22bc5e7f088f5c0d2d652e272741e6d30e9a913b35e54957475b65bd30",
         "libjpeg_turbo.ijg": "bbae7463bcaf38a77c7272d20ea313032a8637790563636a786ffed3254900f4"
+      },
+      "staticLink": {
+        "objects": 56,
+        "namedTextFunctions": 336
       }
     },
     {
@@ -6711,7 +6781,11 @@
       "notices": {
         "libopenjpeg.txt": "d739bc6a11e4ac7b2ca1140ebd0877efb5d9080f7a751cdfa90250518fd0f679"
       },
-      "revision": "6c4a29b00211eb0430fa0e5e890f1ce5c80f409f"
+      "revision": "6c4a29b00211eb0430fa0e5e890f1ce5c80f409f",
+      "staticLink": {
+        "objects": 20,
+        "namedTextFunctions": 232
+      }
     },
     {
       "name": "libpng",
@@ -6751,6 +6825,10 @@
       "revision": "9f9f52c60a14e8e772fb561029ae0a121fef7609",
       "notices": {
         "zlib.txt": "9a2a1ab996d6aea4d097cc6c04a45a5a8009c902a7df9ef3cf7a77c0ecb444cf"
+      },
+      "staticLink": {
+        "objects": 12,
+        "namedTextFunctions": 46
       }
     },
     {
@@ -6762,28 +6840,40 @@
       "supplementalSHA256": "3d180008e36922a4e8daec11c34c7af264fed5962d07924aea928c38e8663c94",
       "notices": {
         "brotli.txt": "2a57418d6b10947fe0dfbec3a600269e2745136c125cbf15b256e5ae18af23cb"
+      },
+      "staticLink": {
+        "objects": 10,
+        "namedTextFunctions": 42
       }
     },
     {
       "name": "libcxx",
       "version": "9ba7713d3a0f1e179904c984bb626748b15e57d6",
       "license": "Apache-2.0 WITH LLVM-exception",
-      "scope": "upstream",
+      "scope": "statically linked in libpdfium.dylib (arm64)",
       "revision": "9ba7713d3a0f1e179904c984bb626748b15e57d6",
       "supplementalSHA256": "539dd7aed86e8a4f12cbdd0e6c50c189c7d74847e4fecc64ce2c6ee3a01da38b",
       "notices": {
         "libcxx.txt": "9dc39e557a5399be6fdaef806b32fb027eadf125e24e12cd4f1aaf3bf2b07784"
+      },
+      "staticLink": {
+        "objects": 17,
+        "namedTextFunctions": 322
       }
     },
     {
       "name": "libcxxabi",
       "version": "ce814c994055b107c631c310b1c668e3714c0704",
       "license": "Apache-2.0 WITH LLVM-exception",
-      "scope": "upstream",
+      "scope": "statically linked in libpdfium.dylib (arm64)",
       "revision": "ce814c994055b107c631c310b1c668e3714c0704",
       "supplementalSHA256": "e2b35be49f7284a45b7baca8fc7b3ab7440e7902392b2528a457816b5bb2a15c",
       "notices": {
         "libcxxabi.txt": "054cac72f704c092f3b4f5b4b4c04a3ed11f3305ef11a6dd79014d2f418d3ac2"
+      },
+      "staticLink": {
+        "objects": 13,
+        "namedTextFunctions": 52
       }
     },
     {
@@ -6919,7 +7009,10 @@
       "build_overrides/pdfium.gni": "c53dc26bc52597f7767574f8876c1d33053ab73a4c6441658a3f6a93881f3955",
       "third_party/BUILD.gn": "f1288538325a5a2efdd590b89f2472278267c74da2a18bb406a261188e3f42e2",
       "core/fxcodec/BUILD.gn": "4b8831293b497c1ae88045262031065bbf6e804b32a10daeee9120dbe387d936",
-      "core/fxge/BUILD.gn": "89184395f330867e1a8d0e73c8cc0e106edd24baf046586654621071e873405f"
+      "core/fxge/BUILD.gn": "89184395f330867e1a8d0e73c8cc0e106edd24baf046586654621071e873405f",
+      "third_party/lcms/README.pdfium": "177fc3eb5e1bbf566ebe383e68e08ff7cd198fde05098283ae10050e16df9e95",
+      "third_party/lcms/src/include/lcms2.h": "fca5c8c6c65f51b64478bbcf52aff5c9757b6f8c3fa2a872751e8833a8978434",
+      "core/fxge/fx_libyuv_wrappers.cpp": "064b2567b22eb82bcac4ca6fe828fee134669b077f3d1d6b323f95dc92d08e1f"
     }
   },
   "pdfiumFonts": [

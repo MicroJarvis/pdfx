@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SBOM = Path("docs/14-m3-s4-sbom.json")
-REVIEWED = "b6d6d5dbc3401f8f7361de5599fa380598f05492b17a7efafd22869a805cd25a"
+REVIEWED = "5fb2e5ab6b16c0b682afc53d391fb8b53c96ff0502ab6f1298d27ca20d3543f0"
 NOTICE = Path("THIRD_PARTY_NOTICES.md")
 REPORT = Path("docs/npm-license-report.md")
 PDFIUM = Path.home() / "Library/Caches/com.microjarvis.pdfx/pdfium-8179-mac-arm64"
@@ -105,12 +105,83 @@ KaTeX 的 CSS 与字体另核对，字体适用 OFL-1.1。@tauri-apps/api 自带
         f"| {r['path']} | {r['version']} | {r['license']} | {r['scope']} |\n" for r in rows)
 
 
-def snapshot(base):
+def pdfium_objects(lib):
+    # Infer owners from the image, never by searching for known SBOM names.
+    aliases = {"abseil-cpp": "abseil", "fx_agg": "agg23", "fx_freetype": "freetype",
+               "fx_lcms2": "lcms", "fx_libopenjpeg": "libopenjpeg", "libjpeg_turbo": "jpeg_turbo",
+               "libc++": "libcxx", "libc++abi": "libcxxabi"}
+    text = set(re.findall(r"^([0-9a-f]+) \(__TEXT,__text\) .* (\S+)$", run("nm", "-m", lib), re.M))
+    objects, functions = Counter(), Counter()
+    owner = None
+    print("PDFium object scan", lib, digest(lib))
+    # -p preserves the debug record order. A nameless FUN is a length record.
+    for line in run("nm", "-ap", lib).splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) < 5 or fields[1] != "-":
+            continue
+        tag = fields[4]
+        if tag in ("SO", "OSO"):
+            owner = None
+        if tag == "OSO" and "/third_party/" in line:
+            directory = line.split("/third_party/", 1)[1].split("/", 1)[0]
+            owner = aliases.get(directory, directory)
+            objects[owner] += 1
+        elif tag == "FUN" and owner and len(fields) == 6:
+            require((fields[0], fields[5]) in text, f"unconfirmed __text: {owner} {line}")
+            functions[owner] += 1
+        else:
+            continue
+        if owner == "libyuv":
+            print(line)
+    require(objects and functions, "missing PDFium OSO/FUN evidence")
+    return {k: {"objects": v, "namedTextFunctions": functions[k]} for k, v in objects.items()}
+
+
+def check_pdfium_links(bom, lib):
+    found = pdfium_objects(lib)
+    print("PDFium third-party OSO and verified FUN", json.dumps(found, sort_keys=True))
+    rows = {r["name"]: r for r in bom["pdfium"]}
+    require(len(rows) == len(bom["pdfium"]), "duplicate PDFium component")
+    for name, counts in found.items():
+        require(name in rows, "unlisted PDFium object owner: " + name)
+        require(rows[name].get("staticLink") == counts, "PDFium link evidence drift: " + name)
+        require(rows[name].get("notices"), "undeclared PDFium notices: " + name)
+    require(found.keys() == {n for n, r in rows.items() if "staticLink" in r}, "PDFium owners changed")
+    require("libyuv" in found and rows["libyuv"]["license"] == "BSD-3-Clause"
+            and {"LICENSE", "PATENTS"} <= rows["libyuv"].get("supplements", {}).keys(),
+            "incomplete libyuv attribution")
+
+
+def check_notice_blocks(text, rows):
+    blocks = {sha(x.encode()) for x in re.findall(r"~~~~~~~~~~text\n(.*?)\n~~~~~~~~~~", text, re.S)}
+    for row in rows:
+        for key, value in row.get("notices", {}).items():
+            require(value in blocks, "missing license text: " + row["name"] + "/" + key)
+
+
+def supplements(bom):
+    files = {}
+    for row in bom["pdfium"]:
+        for key, entry in row.get("supplements", {}).items():
+            path = Path("PDFium/supplements") / row["name"] / key
+            data = entry["text"]
+            normalized = "\n".join(line.rstrip() for line in data.splitlines()).strip()
+            require(sha(data.encode()) == entry["sha256"] and sha(normalized.encode()) == row["notices"][key],
+                    f"PDFium supplemental source mismatch: {path}")
+            files[path] = data.encode()
+    return files
+
+
+def snapshot(base, lib=None):
     bom = read(base / SBOM)
     for category in ("rust", "npm", "pdfium", "embedded", "pdfiumFonts"):
         for row in bom[category]:
             allowed(row.get("license"), row.get("name", row.get("file")))
+    if lib is not None:
+        # Report omissions before checking the frozen baseline itself.
+        check_pdfium_links(bom, lib)
     require(digest(base / SBOM) == REVIEWED, "SBOM differs from reviewed inventory")
+    supplements(bom)
     lock = tomllib.loads((base / "Cargo.lock").read_text())["package"]
     for p in lock:
         if "license" in p:
@@ -134,10 +205,7 @@ def snapshot(base):
     require(sha(hayro["noticeText"].encode()) == hayro["upstreamNoticeSHA256"]
             and "\n".join(line.rstrip() for line in hayro["noticeText"].splitlines()) in text,
             "Hayro root notice drift")
-    blocks = {sha(x.encode()) for x in re.findall(r"~~~~~~~~~~text\n(.*?)\n~~~~~~~~~~", text, re.S)}
-    for row in bom["rust"] + bom["npm"] + bom["pdfium"]:
-        for key, value in row.get("notices", {}).items():
-            require(value in blocks, "missing license text: " + row["name"] + "/" + key)
+    check_notice_blocks(text, bom["rust"] + bom["npm"] + bom["pdfium"])
     for file, expected in bom["sha256"].items():
         require(digest(base / file) == expected, f"reviewed file changed: {file}")
     return bom
@@ -170,7 +238,7 @@ def pdfium(bom, folder):
 
 
 def audit():
-    bom = snapshot(ROOT)
+    bom = snapshot(ROOT, PDFIUM / "lib/libpdfium.dylib")
     pdfium(bom, PDFIUM)
     archive = crates(bom)
     frontend(bom)
@@ -183,7 +251,12 @@ def negative_controls():
         for file in [SBOM, REPORT, *read(ROOT / SBOM)["sha256"]]:
             (base / file).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / file, base / file)
-        snapshot(base)
+        lib = base / "libpdfium.dylib"
+        shutil.copyfile(PDFIUM / "lib/libpdfium.dylib", lib)
+        bom = snapshot(base, lib)
+        yuv = next(r for r in bom["pdfium"] if r["name"] == "libyuv")
+        without_yuv = dict(bom, pdfium=[r for r in bom["pdfium"] if r is not yuv])
+        omitted = json.dumps(without_yuv, indent=2, ensure_ascii=False) + "\n"
         for file, old, new, diagnostic in [
             ("package-lock.json", '"license": "MIT"', '"license": "GPL-3.0-only"', "forbidden"),
             ("Cargo.lock", 'name = "option-ext"', 'name = "option-ext"\nlicense = "GPL-3.0-only"', "forbidden"),
@@ -192,6 +265,9 @@ def negative_controls():
             (NOTICE, "Independent JPEG Group", "", "missing notice"),
             (NOTICE, "Decoding of PNG predictors.", "", "missing notice"),
             (NOTICE, "Resources/option-ext-0.2.0.crate", "", "missing notice"),
+            (NOTICE, yuv["supplements"]["LICENSE"]["text"], "", "missing license text: libyuv/LICENSE"),
+            (NOTICE, yuv["supplements"]["PATENTS"]["text"], "", "missing license text: libyuv/PATENTS"),
+            (SBOM, (base / SBOM).read_text(), omitted, "unlisted PDFium object owner: libyuv"),
         ]:
             path = base / file
             original = path.read_text()
@@ -201,13 +277,15 @@ def negative_controls():
                                     capture_output=True, text=True)
             path.write_text(original)
             print("negative", file, "exit", result.returncode, result.stderr.strip())
-            require(result.returncode == 1 and diagnostic in result.stderr, "control did not trip expected gate")
+            require(result.returncode == 1 and result.stderr.strip().startswith("FAIL: " + diagnostic),
+                    "control did not trip expected gate")
 
 
 if __name__ == "__main__":
     try:
         if len(sys.argv) == 3 and sys.argv[1] == "--snapshot":
-            snapshot(Path(sys.argv[2]))
+            base = Path(sys.argv[2])
+            snapshot(base, base / "libpdfium.dylib")
         else:
             require(sys.argv[1:] in ([], ["--self-test"]), "usage: license_audit.py [--self-test]")
             audit()

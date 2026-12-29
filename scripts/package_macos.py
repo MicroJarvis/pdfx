@@ -10,8 +10,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from license_audit import (BINS, NOTICE, PDFIUM, ROOT, SBOM, audit, digest,
-                           read, require, run, sha)
+from license_audit import (BINS, NOTICE, PDFIUM, ROOT, SBOM, audit, check_notice_blocks,
+                           check_pdfium_links, digest, read, require, run, sha, supplements)
 
 LIB = "libpdfium.dylib"
 SOURCE = "option-ext-0.2.0.crate"
@@ -99,7 +99,9 @@ def verify(app, bom):
     root = app / "Contents"
     resources = root / "Resources"
     for file in [SBOM, NOTICE]:
-        require(digest(resources / file.name) == digest(ROOT / file), file)
+        packaged = resources / file.name
+        require(digest(packaged) == digest(ROOT / file), file)
+        print("Resource SHA256", digest(packaged), packaged)
     hayro = next(r for r in bom["rust"] if r["name"] == "hayro-syntax")
     require(digest(resources / "Hayro-NOTICE.md") == hayro["upstreamNoticeSHA256"], "Hayro")
     option = next(r for r in bom["rust"] if r["name"] == "option-ext")
@@ -115,9 +117,17 @@ def verify(app, bom):
         "PDFX.icns", "COPYRIGHT-library.html", SOURCE, SBOM.name, NOTICE.name, "Hayro-NOTICE.md"))
     expected_files.update("Resources/PDFium/" + f for f in bom["pdfiumBuild"]["files"]
                           if not f.startswith("lib/"))
+    packaged_bom = read(resources / SBOM.name)
+    for path, data in supplements(packaged_bom).items():
+        file = resources / path
+        require(file.read_bytes() == data, f"supplement mismatch: {file}")
+        expected_files.add(file.relative_to(root).as_posix())
+        print("Resource SHA256", digest(file), file)
     require(set(inventory(root)) == expected_files, "unexpected bundle contents")
     lib = root / "Frameworks" / LIB
     check_library(lib, bom)
+    check_pdfium_links(packaged_bom, lib)
+    check_notice_blocks((resources / NOTICE).read_text(), packaged_bom["pdfium"])
     for file in [lib, *(root / "MacOS" / name for name in BINS)]:
         require(run("lipo", "-archs", file) == "arm64", file)
         command("codesign", "--verify", "--strict", "--verbose=2", file)
@@ -193,6 +203,10 @@ def package(out):
     for f in ("args.gn", "VERSION", "LICENSE"):
         shutil.copyfile(PDFIUM / f, res / "PDFium" / f)
     shutil.copytree(PDFIUM / "licenses", res / "PDFium/licenses")
+    for path, data in supplements(bom).items():
+        file = res / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
     icon(ROOT / "src-tauri" / config["bundle"]["icon"][0], res)
     (root / "Info.plist").write_bytes(plistlib.dumps(dict(
         CFBundleIdentifier=config["identifier"], CFBundleName=name, CFBundleDisplayName=name,

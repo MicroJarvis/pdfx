@@ -50,6 +50,22 @@ python3 -Bu scripts/smoke_macos.py "$out/PDFX.dmg"
 - **源码配置及二进制佐证**。standalone、非 component，V8/XFA 关闭，默认 AGG 和 bundled FreeType。FreeType 头文件 2.15.0 与 FREETYPE_PROPERTIES 对应，采用 FTL，附 2026 credit。DCTDecode 与 GN 非 Rust JPEG 分支指向 libjpeg-turbo，保留 IJG、BSD 和 SIMD Zlib 声明，明确写入 “This software is based in part on the work of the Independent JPEG Group.”。JPX 和 OpenJPEG 2.5.4 诊断、JBIG2、Flate/zlib、LZW、ICC/lcms 和 Brotli 字典均有成品标记。另依 DEPS 补齐 Brotli 与 libc++/libc++abi 声明。
 - **上游声明范围**。Resources/PDFium 中原样保留根 MIT、全部 18 个 license 文件和构建参数。根声明合并全文时将 FreeType 从 Latin-1 转成 UTF-8。除前述组件，还有 Abseil、AGG 2.3、Dragonbox 两种选择、fast_float、HarfBuzz、Highway、ICU、libpng、llvm-libc、simdutf 等。ICU 文本的 GPLv3 属 config.guess，另有 aclocal.m4 条款，含 Autoconf 例外。实际包中没有这些脚本。18 个文件不等于 18 个存活静态库，特别是 XFA 关闭时未把 libpng 记作实证。预编译 dylib 无完整原厂链接 map，未声称穷举所有被保留的对象。
 
+#### R2 · 从 PDFium 成品反查声明
+
+R1 以发行方的 18 份声明为起点，漏了静态链接的 libyuv。R2 按 `nm -ap` 的原始顺序枚举全部含 `/third_party/` 的 OSO 记录，包括 buildtools 下的 libc++ 和 libc++abi。每遇 SO 或 OSO 就清除上一个归属，忽略无名的长度记录，再用 `nm -m` 对每条具名 FUN 的地址和符号名逐对核验 `__TEXT,__text`。本版检出 14 个第三方组件、273 条对象记录和 4,275 条具名函数记录。脚本将对象目录归一为组件名，逐一要求 SBOM 中有对应组件、`staticLink` 实测计数和完整声明块。遇到清单外组件会在检查冻结摘要之前报出名称。该方法仅覆盖库中保留这类记录的目标，无法从缺失的 OSO 断言没有内联代码。
+
+[8179 DEPS](https://pdfium.googlesource.com/pdfium/+/66ed17ef8fa00526ba3e2633361b6cc312321dc9/DEPS#203) 锁定 libyuv `1e2e3a35993609da1d89ac170b907719d555f4b3`。[fxge 构建规则](https://pdfium.googlesource.com/pdfium/+/66ed17ef8fa00526ba3e2633361b6cc312321dc9/core/fxge/BUILD.gn#211) 连接 PDFium 包装层与 libyuv。只计 third_party/libyuv 的 internal、NEON、SVE 三组对象，排除 `core/fxge/.../fx_libyuv_wrappers.o`，共 14 个对象、59 条具名函数。例见 [`_RGB24ToARGB`](https://chromium.googlesource.com/libyuv/libyuv/+/1e2e3a35993609da1d89ac170b907719d555f4b3/source/convert_argb.cc#3833) 位于 `0x249dc8`，[`_ARGBRotate`](https://chromium.googlesource.com/libyuv/libyuv/+/1e2e3a35993609da1d89ac170b907719d555f4b3/source/rotate_argb.cc#208) 位于 `0x24aea8`。
+
+根声明收录 Copyright 2011 The LibYuv Project Authors、BSD-3-Clause 全文和 Google 的附加专利授权及终止条件。保留原厂 `Resources/PDFium/licenses` 的 18 份文件不动，新增原文位于 `Resources/PDFium/supplements/`。SBOM 的 `supplements` 保存原始字节对应的 UTF-8 文本、来源和摘要，`notices` 对应根声明去除行尾空白和末尾换行后的文本块。打包检查签前库，签名后及镜像装机后均重读实际库、随包 SBOM、声明和三个补充文件。
+
+| 补充原文 | 上游原始 SHA-256 |
+|---|---|
+| [libyuv/LICENSE](https://chromium.googlesource.com/libyuv/libyuv/+/1e2e3a35993609da1d89ac170b907719d555f4b3/LICENSE) | `2b2cc1180c7e6988328ad2033b04b80117419db9c4c584918bbb3cfec7e9364f` |
+| [libyuv/PATENTS](https://chromium.googlesource.com/libyuv/libyuv/+/1e2e3a35993609da1d89ac170b907719d555f4b3/PATENTS) | `4da84211f947c6f9f7dd8fbce513e1522e01833407ae732b8c9a2bbb75fed495` |
+| [lcms/LICENSE](https://pdfium.googlesource.com/pdfium/+/66ed17ef8fa00526ba3e2633361b6cc312321dc9/third_party/lcms/src/LICENSE) | `6dbd60437f8ef91d8de1f08ad75882547fd4931bfcc3566a0735f28db1484d31` |
+
+Little CMS 的原厂 lcms.txt 与头文件 `LCMS_VERSION 2190` 使用 2.19。[README.pdfium](https://pdfium.googlesource.com/pdfium/+/66ed17ef8fa00526ba3e2633361b6cc312321dc9/third_party/lcms/README.pdfium) 记录上游补丁版本 2.19.1、修订 `21c582a594fe5279f90c0b93437c398f93bf62b0` 和 PDFium 本地修改。该提交的 MIT LICENSE 与 PDFium 的 src/LICENSE 逐字节一致，已一并保留。
+
 ### 8084968632 · Hayro
 
 Cargo.lock 仅有 `hayro-syntax 0.10.0`，无默认特性。两个普通图都包含它，worker 有活动对象。以发布 crate 内 .cargo_vcs_info.json 的 [3edadef 根 NOTICE.md](https://github.com/LaurenzV/hayro/blob/3edadef18b22fa36c9e836306beac99282fa1ff7/NOTICE.md) 为准，SHA-256 为 `38bd105a4a722da1d7138b78d88e6ca9de0aadd3c40fe386de7704f67a33d118`。顶层选 MIT，同时保留 Apache-2.0 来源和全文。核过 object/dict.rs 的 PDFBox 改编说明、filter/png 的 image-png 来源及 transform.rs 的 Kurbo 版权。上游 NOTICE 覆盖更多工作区模块，包括 pdf.js 的移植说明，完整保留且不推定全部链接。PDFX 未改动该 crate。根声明做行尾空白整理，SBOM 和 `Resources/Hayro-NOTICE.md` 保留上游原文，按原始摘要核对。
@@ -68,7 +84,7 @@ Tauri v2 默认 bundler 保持关闭，避免产生缺 sidecar 的通用包。�
 
 [全量 npm 清单](npm-license-report.md) 按锁文件路径区分 211 项。Vite 8.4.6 的 generateBundle 记录输出块的 renderedLength，224 个非空 node_modules 模块分属 87 个包。另计 Vite modulepreload 和 Rolldown runtime 两个虚拟模块，分别保留其 MIT 条款。其余 40 个非 dev 路径没有非空模块，82 个工具或平台路径包括 lightningcss 1.33.0 及 11 个平台变体（MPL-2.0）、Vitest 和 TypeScript。从本次 rustc 的 .d 清单取出 62 个 Tauri 资源，在已签名主程序中定位压缩字节并用 Node 内建 Brotli 解压。61 个 JS、CSS、字体文件与 dist 摘要完全一致，index.html 经过 Tauri 重新序列化，核对其 JS 和 CSS 引用。KaTeX 0.19.4 的脚本采用 MIT，字体另按 TTF 名称表和源文件的 OFL-1.1，保留名称和全文，59 个字体直接输出，另一个由 CSS 内嵌。另收录 Tauri API 自带的 Microsoft tslib 署名。未发现 npm 的 GPL/AGPL 项。
 
-离线脚本交叉核对图、版本、校验和、声明块、全量清单和冻结的 SBOM 摘要。`--self-test` 在临时副本分别注入 npm GPL、Cargo GPL、SBOM AGPL 或删除 FTL、IJG、Hayro、MPL 源码关键句，七个子进程均按预期退出 1，父进程退出 0。依赖或工具链有变更时要复查相应源码、声明和实物，重新生成前端记录和链接 map，再更新清单和 REVIEWED。普通源码仓库的快照门禁无法抵御同时恶意篡改审核脚本及其基准。
+离线脚本交叉核对图、版本、校验和、声明块、全量清单和冻结的 SBOM 摘要。`--self-test` 在临时副本分别注入 npm GPL、Cargo GPL、SBOM AGPL 或删除 FTL、IJG、Hayro、MPL 源码关键句，保留这七项对照，另分别删除 libyuv LICENSE 全文、PATENTS 全文和 SBOM 组件条目。十个子进程均按预期退出 1，父进程退出 0。新增对照各自检查具体缺失的声明或未列入的对象归属，单纯摘要漂移不会通过对照。依赖或工具链有变更时要复查相应源码、声明和实物，重新生成前端记录和链接 map，再更新清单和 REVIEWED。普通源码仓库的快照门禁无法抵御同时恶意篡改审核脚本及其基准。
 
 在本机对三个 target 执行 `cargo tree --offline --locked --target TARGET -p pdfx -p pdfx-pdf-worker --features pdfx/custom-protocol -e normal`。三图均解析出 Tauri 2.13.1 与 pdfium-render 0.9.8。worker 通过 current_exe、PathBuf 和 EXE_SUFFIX 定位，库名由 pdfium-render / libloading 使用 DLL_PREFIX、DLL_SUFFIX 拼出。
 
