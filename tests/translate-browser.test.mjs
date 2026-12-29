@@ -1,7 +1,5 @@
 import { ruledPages, regions } from "./mask-regions.js";
-import { execFile, spawn } from "node:child_process";
-import { once } from "node:events";
-import { existsSync } from "node:fs";
+import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -9,9 +7,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { build } from "vite";
 import { expect, it } from "vitest";
-
-const chrome = [process.env.CHROME_BIN, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  "/usr/bin/google-chrome", "/usr/bin/chromium"].find(path => path && existsSync(path));
+import { chrome, dumpDom, launchBrowser } from "./browser.mjs";
 
 // Use real CSS geometry and hit testing. Small synthetic documents, isolated profiles, no web server.
 async function withFixture(run) {
@@ -37,11 +33,10 @@ async function withFixture(run) {
 it.runIf(chrome)("keeps tabs isolated, resizes the left dock and preserves translation, consent and backlinks", () =>
   withFixture(async (dir, page) => {
     for (const width of [901, 640, 900, 1360, 1024, 840]) {
-      const { stdout } = await promisify(execFile)(chrome, [
-        "--headless", "--no-first-run", "--disable-background-networking",
+      const { stdout } = await dumpDom([
         "--user-data-dir=" + join(dir, String(width)), "--window-size=" + width + (width === 640 ? ",480" : ",800"),
         "--dump-dom", "--virtual-time-budget=14000", pathToFileURL(page).href,
-      ], { timeout: 15000 });
+      ]);
       console.log("settings geometry",stdout.match(/data-geometry="([^"]+)"/)?.[1]);
       expect(stdout.match(/data-result="([^"]+)"/)?.[1], "width " + width + " " + stdout.slice(0, 400)).toEqual("pass");
     }
@@ -111,31 +106,9 @@ it.runIf(chrome)("uses one accessible sidebar switch and four dock views", () =>
 // A private pipe lets Chrome generate trusted pointerdown/up/click and capture
 // events in browser order without a network listener or a driver dependency.
 async function withPointerPage(dir, page, run, query = "?pointer") {
-  const child = spawn(chrome, ["--headless", "--no-first-run", "--disable-background-networking",
-    "--user-data-dir=" + dir, "--remote-debugging-pipe", "about:blank"], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
-  const exited = once(child, "exit");
-  let id = 0, sessionId, buffer = "";
-  const pending = new Map();
-  child.stdio[4].setEncoding("utf8").on("data", chunk => {
-    const packets = (buffer + chunk).split("\0");
-    buffer = packets.pop();
-    for (const packet of packets) {
-      const message = JSON.parse(packet);
-      pending.get(message.id)?.(message);
-      pending.delete(message.id);
-    }
-  });
-  function send(method, params = {}) {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { reject(new Error(method + " timed out")); }, 5000);
-      pending.set(++id, message => {
-        clearTimeout(timer);
-        if (message.error) reject(new Error(message.error.message));
-        else resolve(message.result);
-      });
-      child.stdio[3].write(JSON.stringify({ id, sessionId, method, params }) + "\0");
-    });
-  }
+  const browser = launchBrowser(dir, 5000);
+  let sessionId;
+  const send = (method, params) => browser.send(method, params, sessionId);
   async function evaluate(expression) {
     const { result, exceptionDetails } = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
     if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
@@ -178,8 +151,7 @@ async function withPointerPage(dir, page, run, query = "?pointer") {
     };
     await run({ evaluate, resize, pointer, arrow, press, screenshot });
   } finally {
-    child.kill();
-    await exited;
+    await browser.close();
   }
 }
 

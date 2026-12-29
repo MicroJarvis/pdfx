@@ -1,15 +1,10 @@
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "vite";
 import { expect, it } from "vitest";
-
-const chrome = [process.env.CHROME_BIN, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"]
-  .find(path => path && existsSync(path));
+import { chrome, launchBrowser } from "./browser.mjs";
 
 async function withFixture(run) {
   const dir = await mkdtemp(join(tmpdir(), "pdfx-citation-portal-"));
@@ -28,33 +23,9 @@ async function withFixture(run) {
 }
 
 async function withPointerPage(dir, page, run) {
-  const child = spawn(chrome, ["--headless", "--no-first-run", "--disable-background-networking", "--user-data-dir=" + dir, "--remote-debugging-pipe", "about:blank"],
-    { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
-  const exited = once(child, "exit");
-  let id = 0, sessionId, buffer = "";
-  const pending = new Map();
-  child.stdio[4].setEncoding("utf8").on("data", chunk => {
-    const packets = (buffer + chunk).split("\0");
-    buffer = packets.pop();
-    for (const packet of packets) {
-      const message = JSON.parse(packet);
-      const resolve = pending.get(message.id);
-      if (resolve) resolve(message);
-      pending.delete(message.id);
-    }
-  });
-  function send(method, params = {}) {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(method + " timed out")), 8000);
-      const requestId = ++id;
-      pending.set(requestId, message => {
-        clearTimeout(timer);
-        if (message.error) reject(new Error(message.error.message));
-        else resolve(message.result);
-      });
-      child.stdio[3].write(JSON.stringify({ id: requestId, sessionId, method, params }) + "\0");
-    });
-  }
+  const browser = launchBrowser(dir, 8000);
+  let sessionId;
+  const send = (method, params) => browser.send(method, params, sessionId);
   async function evaluate(expression) {
     const result = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
@@ -120,8 +91,7 @@ async function withPointerPage(dir, page, run) {
     await waitFor(".paper-library");
     await run({ evaluate, settle, resize, waitFor, move, click, clickText, key, dragWithin, dragRegion });
   } finally {
-    child.kill();
-    await exited;
+    await browser.close();
   }
 }
 
