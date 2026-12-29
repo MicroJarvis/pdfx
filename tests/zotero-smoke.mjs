@@ -95,13 +95,17 @@ async function run(direction) {
       if (phase === "restart") {
         // Legacy rows bypass today's edit validation. Exercise real IPC, including
         // both record serialization and a snippet from the pre-existing index.
-        const values = ["Note `/usr/local/share/demo/secret.pdf`", "路径为/data/demo/secret.pdf"];
+        const values = [
+          "Note `/usr/local/share/demo/secret.pdf`", "路径为/data/demo/secret.pdf",
+          "路径→/data/demo/secret.pdf", "**/usr/local/share/demo/secret.pdf**",
+          "https://example.org/docs→C:/demo/secret.pdf", "→D:\\demo\\secret.pdf",
+        ];
         for (const [i, value] of values.entries()) {
           execFileSync("sqlite3", [join(root, "cache", "papers.sqlite")], { input: `
             INSERT INTO papers(doc_id,path,title,user_title,author,author_custom,venue,tags,body_text,
               page_index,page_count,first_opened,last_opened,offline,metadata_done)
             VALUES('sha256:${String(i).repeat(64)}','legacy${i}.pdf','Old','${value}','${value}',1,'${value}',
-              '${JSON.stringify([value,"one,two","IEEE/ACM"])}','redtest ${value}',0,1,1,1,1,1);` });
+              '${JSON.stringify([value,"one,two","IEEE/ACM"])}','${i === 2 ? 'quasar' : 'redtest'} ${value}',0,1,1,1,1,1);` });
         }
       }
       const app = spawn(join(process.env.CARGO_TARGET_DIR || "target", "debug", "pdfx"), [], { env: {

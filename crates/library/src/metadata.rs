@@ -14,46 +14,54 @@ pub fn safe(s: &str) -> bool {
         return true;
     }
     let lower = s.to_ascii_lowercase();
-    ![
-        "file:",
-        "/users/",
-        "/home/",
-        "/private/",
-        "/var/",
-        "/tmp/",
-        "/volumes/",
-        "/mnt/",
-        "/documents/",
-        "/root/",
-        "/opt/",
-        "/etc/",
-        "/storage/",
-        "/applications/",
-        "/library/",
-        "%2f",
-        "%5c",
-        ":\\",
-        "\\\\",
-    ]
-    .iter()
-    .any(|p| lower.contains(p))
-        && !s
-            .split(|c: char| {
-                c.is_whitespace()
-                    || "([{\"'=<>,;|`‘’“”【】：「」『』《》〈〉（）。，；、！？«»".contains(c)
-            })
-            .any(|word| {
-                // CJK prose often has no space before an absolute path.
-                // Keep ordinary slash pairs such as 期刊/会议 or IEEE/ACM.
-                let embedded = word.match_indices('/').any(|(i, _)| {
-                    word[..i].ends_with(|c: char| !c.is_ascii() && c.is_alphanumeric())
-                        && word[i + 1..].contains(['/', '.'])
-                });
-                embedded
-                    || (word.len() > 1 && word.starts_with('/'))
-                    || (word.as_bytes().get(1..3) == Some(b":/"))
-                    || (word.contains(":/") && !word.contains("://"))
-            })
+    !["file:", "%2f", "%5c", ":\\", "\\\\"]
+        .iter()
+        .any(|p| lower.contains(p))
+        && !lower.split_whitespace().any(has_local_path)
+}
+
+fn has_local_path(word: &str) -> bool {
+    // A web address may contain ordinary path components such as /home/.
+    // Only exempt the scheme separator, never skip the rest of the token:
+    // a local path can follow a URL without intervening whitespace.
+    let mut web = false;
+    word.match_indices('/').any(|(i, _)| {
+        let before = &word[..i];
+        let after = &word[i + 1..];
+        if (before.ends_with("http:") || before.ends_with("https:")) && after.starts_with('/') {
+            web = true;
+            return false;
+        }
+        if web && (before.ends_with("http:/") || before.ends_with("https:/")) {
+            return false;
+        }
+        match before.chars().next_back() {
+            // Preserve ratios, DOI suffixes and ordinary text such as IEEE/ACM.
+            Some(c) if c.is_ascii_alphanumeric() => {
+                !web && [
+                    "users/",
+                    "home/",
+                    "private/",
+                    "var/",
+                    "tmp/",
+                    "volumes/",
+                    "mnt/",
+                    "documents/",
+                    "root/",
+                    "opt/",
+                    "etc/",
+                    "storage/",
+                    "applications/",
+                    "library/",
+                ]
+                .iter()
+                .any(|root| after.starts_with(root))
+            }
+            // A single slash can also join words such as 期刊/会议.
+            Some(c) if c.is_alphanumeric() => after.contains(['/', '.']),
+            _ => !after.is_empty() || before.ends_with(':'),
+        }
+    })
 }
 
 pub fn year(value: &str) -> Option<u16> {
@@ -265,16 +273,16 @@ impl Metadata {
             {
                 continue;
             }
-            lines.push((top, first.bbox[0], first.em, raw.trim().to_owned()));
-        }
-        lines.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // Letter ascenders vary within one baseline. Read across a byline
-        // before considering the next visual row.
-        for row in lines.chunk_by_mut(|a, b| (b.0 - a.0).abs() < 0.003) {
-            row.sort_by(|a, b| a.1.total_cmp(&b.1));
+            lines.push(FrontLine {
+                top,
+                left: first.bbox[0],
+                baseline: first.baseline,
+                em: first.em,
+                text: raw.trim().to_owned(),
+            });
         }
         if self.author.is_none()
-            && let Some(a) = page_author(&lines)
+            && let Some(a) = page_author(&mut lines)
         {
             self.author = Some(a);
             self.author_rank = 1
@@ -297,29 +305,55 @@ fn body_heading(lower: &str) -> bool {
     .any(|p| lower.starts_with(p))
 }
 
-fn page_author(lines: &[(f64, f64, f64, String)]) -> Option<String> {
-    let mut candidates = lines
+struct FrontLine {
+    top: f64,
+    left: f64,
+    baseline: f64,
+    em: f64,
+    text: String,
+}
+
+fn page_author(lines: &mut [FrontLine]) -> Option<String> {
+    // Glyph tops vary with ascenders. Follow PDFium's baseline in points,
+    // using the same 0.20 em row tolerance as the paper layout. Anchor each
+    // group at its first baseline so successive small offsets cannot chain.
+    lines.sort_by(|a, b| a.baseline.total_cmp(&b.baseline));
+    let mut rest = &mut *lines;
+    while let Some(first) = rest.first() {
+        let anchor = first.baseline;
+        let limit = anchor + first.em * 0.20;
+        let count = rest.partition_point(|line| line.baseline <= limit);
+        let (row, remaining) = rest.split_at_mut(count);
+        row.sort_by(|a, b| a.left.total_cmp(&b.left));
+        for fragment in row {
+            fragment.baseline = anchor;
+        }
+        rest = remaining;
+    }
+    let candidates = lines
         .iter()
         .take(35)
-        .take_while(|l| !body_heading(&l.3.to_ascii_lowercase()));
+        .take_while(|line| !body_heading(&line.text.to_ascii_lowercase()));
     let title = candidates
         .clone()
-        .filter(|l| l.0 < 0.36 && l.3.len() >= 5 && !super::is_noise(&l.3))
-        .max_by(|a, b| a.2.total_cmp(&b.2).then(b.0.total_cmp(&a.0)))?;
+        .filter(|line| line.top < 0.36 && line.text.len() >= 5 && !super::is_noise(&line.text))
+        .max_by(|a, b| {
+            a.em.total_cmp(&b.em)
+                .then(b.baseline.total_cmp(&a.baseline))
+        })?;
     for (i, line) in candidates
-        .by_ref()
         .enumerate()
-        .filter(|(_, l)| l.0 > title.0 + 0.003)
+        .filter(|(_, line)| line.baseline > title.baseline)
         .take(10)
     {
-        if line.0 - title.0 > 0.22 {
+        if line.top - title.top > 0.22 {
             break;
         }
-        let s = &line.3;
+        let s = &line.text;
         let adjacent = lines.get(i + 1).is_some_and(|other| {
-            (other.0 - line.0).abs() < 0.003 && author::byline(&other.3).is_some()
+            other.baseline == line.baseline && author::byline(&other.text).is_some()
         });
-        if line.2 >= title.2 * 0.94
+        if line.em >= title.em * 0.94
             && !s.contains(['†', '*', '‡', ';', ',', '\t'])
             && !s.contains("Team:")
             && !s.contains("  ")

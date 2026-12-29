@@ -147,13 +147,14 @@ fn publication_context_and_year_sources() {
 #[test]
 fn byline_window_rejects_titles_institutions_and_prose() {
     let detect = |line: &str| {
-        page_author(&[
-            (0.10, 0.2, 18., "A Robust Method".into()),
-            (0.13, 0.2, 18., "Visual Mapping".into()),
-            (0.18, 0.1, 12., line.into()),
-            (0.20, 0.1, 12., "Abstract".into()),
-            (0.23, 0.1, 10., "John Doe".into()),
-        ])
+        let page = page_fragments(&[
+            ("A Robust Method", 0.2, 0.10, 90., 18.),
+            ("Visual Mapping", 0.2, 0.13, 110., 18.),
+            (line, 0.1, 0.18, 150., 12.),
+            ("Abstract", 0.1, 0.20, 165., 12.),
+            ("John Doe", 0.1, 0.23, 190., 10.),
+        ]);
+        Metadata::default().with_page(&page).author
     };
     assert_eq!(
         detect("Atlas Team: Keunhong Park†, Justin Johnson†").as_deref(),
@@ -275,6 +276,15 @@ fn info_arxiv_is_evidence_at_the_same_rank_as_a_margin_id() {
 }
 
 fn front_page(title: &str, author: &str, body: &str) -> PageText {
+    page_fragments(&[
+        (title, 0.1, 0.09, 0.09 * 792., 21.),
+        (author, 0.1, 0.16, 0.16 * 792., 14.),
+        ("Abstract", 0.1, 0.29, 0.29 * 792., 15.),
+        (body, 0.1, 0.47, 0.47 * 792., 11.),
+    ])
+}
+
+fn page_fragments(fragments: &[(&str, f64, f64, f64, f64)]) -> PageText {
     use pdfx_paper::{Glyph, Line};
     let mut page = PageText {
         diagnostic: Default::default(),
@@ -284,22 +294,17 @@ fn front_page(title: &str, author: &str, body: &str) -> PageText {
         text: String::new(),
         source: vec![],
     };
-    for (text, top, em) in [
-        (title, 0.09, 21.),
-        (author, 0.16, 14.),
-        ("Abstract", 0.29, 15.),
-        (body, 0.47, 11.),
-    ] {
+    for &(text, left, top, baseline, em) in fragments {
         let start = page.glyphs.len() as u32;
         for (i, ch) in text.chars().enumerate() {
-            let x = 0.1 + 0.01 * i as f64;
+            let x = left + 0.01 * i as f64;
             let raw = page.glyphs.len() as u32;
             page.glyphs.push(Glyph {
                 raw,
                 ch,
                 bbox: [x, top, x + 0.01, top + 0.015],
                 turn: 0,
-                baseline: top,
+                baseline,
                 em,
             });
             page.source.push(Some(raw));
@@ -357,4 +362,73 @@ fn byline_separators_survive_logical_space_normalization() {
         Metadata::default().with_page(&page).author.as_deref(),
         Some("Alice Li")
     );
+}
+
+#[test]
+fn first_author_follows_visual_rows_not_glyph_tops_or_stream_order() {
+    let title = ("Improving Large Language Models", 0.1, 0.10, 95., 22.);
+    // Measured with PDFium on Helvetica at y=630 on a 612 x 792 page.
+    // The v is 0.0034823 page heights below the J on the same baseline.
+    let left = ("van der Maaten, Laurens", 0.1048725, 0.1953712, 162., 14.);
+    let detect = |fragments: &[_]| {
+        Metadata::default()
+            .with_page(&page_fragments(fragments))
+            .author
+    };
+    // Independent columns at x=64 and x=330, then TJ -1800, -3000 and -7000.
+    for x in [0.5398333, 0.4006797, 0.4281307, 0.5196340] {
+        let right = ("Jones, Bob", x, 0.1918889, 162., 14.);
+        for (name, expected) in [
+            (left.0, "Laurens van der Maaten"),
+            ("de la Torre, Fernando", "Fernando de la Torre"),
+            ("Alice Li", "Alice Li"),
+        ] {
+            let first = (name, left.1, left.2, left.3, left.4);
+            for pair in [[first, right], [right, first]] {
+                assert_eq!(
+                    detect(&[title, pair[0], pair[1]]).as_deref(),
+                    Some(expected)
+                );
+            }
+        }
+    }
+    let right = ("Jones, Bob", 0.54, 0.1717, 146., 14.);
+    assert_eq!(detect(&[title, left, right]).as_deref(), Some("Bob Jones"));
+    // A succession of 2 pt steps must not join a third fragment 4 pt away.
+    let page = [
+        title,
+        ("Alice Li", 0.62, 0.1919, 162., 14.),
+        ("Bob Jones", 0.33, 0.1944, 164., 14.),
+        ("Ada Lovelace", 0.10, 0.1969, 166., 14.),
+    ];
+    assert_eq!(detect(&page).as_deref(), Some("Bob Jones"));
+}
+
+#[test]
+fn local_paths_after_symbols_are_private_even_alongside_web_addresses() {
+    for boundary in (0..=127u8)
+        .map(char::from)
+        .filter(char::is_ascii_punctuation)
+        .chain("→路径é›☀️。".chars())
+    {
+        for path in [
+            "/data/demo/secret.pdf",
+            "/目录/文档",
+            "C:/demo/secret.pdf",
+            r"D:\demo\secret.pdf",
+        ] {
+            for prefix in ["quasar 路径", "redtest **", "https://example.org/home/docs"] {
+                let text = format!("{prefix}{boundary}{path}");
+                assert!(!safe(&text), "{text}");
+            }
+        }
+    }
+    for text in [
+        "IEEE/ACM 期刊/会议 1/2 and/or",
+        "doi:10.5555/demo arXiv:1706.03762",
+        "https://example.org/home/docs http://example.org/tmp/file.pdf",
+        "见HTTPS://example.org/library/docs",
+    ] {
+        assert!(safe(text), "{text}");
+    }
 }

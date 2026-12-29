@@ -522,6 +522,11 @@ fn legacy_paths_and_body_snippets_are_redacted() {
     for bad in [
         "Note `/usr/local/share/demo/secret.pdf`",
         "路径为/data/demo/secret.pdf",
+        "路径→/data/demo/secret.pdf",
+        "**/usr/local/share/demo/secret.pdf**",
+        "https://example.org/help→/data/demo/secret.pdf",
+        "https://example.org/help**C:/demo/secret.pdf**",
+        r"See →D:\demo\secret.pdf",
         "中文「/任意/目录/secret.pdf」",
         "“/unlisted/secret.pdf”",
         "'/custom/secret.pdf'",
@@ -542,7 +547,16 @@ fn legacy_paths_and_body_snippets_are_redacted() {
             );
         }
     }
-    let normal = "期刊/会议 IEEE/ACM https://doi.org/10.5555/demo https://arxiv.org/abs/1706.03762";
+    for (term, text) in [
+        ("quasar", "quasar 路径→/data/demo/secret.pdf"),
+        ("redtest", "redtest **/usr/local/share/demo/secret.pdf**"),
+    ] {
+        store.set_index_text("one", text).unwrap();
+        let hit = store.search(term).unwrap().remove(0);
+        assert_eq!(hit.match_source.as_deref(), Some("body"));
+        assert_eq!(hit.match_summary.as_deref(), Some("正文匹配（已隐藏路径）"));
+    }
+    let normal = "期刊/会议 IEEE/ACM https://doi.org/10.5555/demo https://arxiv.org/abs/1706.03762 http://example.org/home/docs";
     store.set_index_text("one", normal).unwrap();
     assert_eq!(
         store.search("期刊").unwrap()[0].match_summary.as_deref(),
