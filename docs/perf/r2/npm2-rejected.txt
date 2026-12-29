@@ -1,0 +1,12 @@
+ FAIL  tests/academic-browser.test.mjs > runs the academic sidebar and exact highlight regression in offline headless Chrome
+Error: Test timed out in 5000ms.
+ FAIL  tests/annotations-browser.test.mjs > runs the annotations sidebar and exact highlight regression in offline headless Chrome
+Error: Test timed out in 5000ms.
+ FAIL  tests/translate-browser.test.mjs > keeps tabs isolated, resizes the left dock and preserves translation, consent and backlinks
+Trying to load the allocator multiple times. This is *not* supported.
+Teardown watchdog expired; recording dump and terminating.
+ Test Files  3 failed | 13 passed (16)
+      Tests  3 failed | 171 passed (174)
+   Start at  14:32:56
+   Duration  142.05s (transform 2.63s, setup 0ms, import 6.82s, tests 172.81s, environment 3ms)
+Error: Command failed: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless --no-first-run --disable-background-networking [private profile] 901,800 --dump-dom --virtual-time-budget=14000

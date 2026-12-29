@@ -216,17 +216,25 @@ if __name__=='__main__':
             print(path.name)
             x,=[v for k,v in trial.items() if k.startswith('endurance-long-')]
             check_endurance(x)
-        prior=group('yield-lit-revisedb')
+        prior=group('yield-lit-revised')
         assert prior['identity']==group('yield')['identity']
-        assert check_pair(group('yield-lit-oldb'),prior)==(3,3)
-        for path in sorted(root.glob('lit-old*.jsonl.gz')):
-            a=read(path)
-            b=read(path.with_name(path.name.replace('lit-old','lit-revised')))
-            assert a['identity']==old['identity'] and b['identity']==new['identity']
-            print(path.name)
-            check_pair(a,b)
+        assert check_pair(group('yield-lit-r1'),prior)==(3,3)
+        a,b=group('lit-r1'),group('lit-revised')
+        assert a['identity']==old['identity'] and b['identity']==new['identity']
+        assert check_pair(a,b)==(3,3)
+        restricted=set()
+        for path in root.glob('extra-*.jsonl.gz'):
+            records=read(path)
+            if records['identity']==new['identity']:
+                x,=[v for k,v in records.items() if k.startswith('endurance-long-')]
+                assert x['screen'][0]['locked'] and next(events(x))[1][3]=='hidden', path.name
+                restricted.add(path.name)
+        assert restricted=={f'extra-r2-series{i}-{j}.jsonl.gz' for i,j in [(6,0),(7,0),(8,2)]}
     if archived or any(k.startswith('endurance-long-') for k in new):
         for i in range(3):
             trial=group('round'+str(i)) if archived else new
             assert trial['identity']==new['identity']
-            check_endurance(trial['endurance-long-'+str(i)])
+            x=trial['endurance-long-'+str(i)]
+            check_endurance(x)
+            if archived:
+                assert lit_state(x)

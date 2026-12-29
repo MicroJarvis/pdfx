@@ -1,0 +1,376 @@
+{
+  "r2-one": {
+    "exit": [
+      [
+        "1",
+        "0"
+      ],
+      [
+        "2",
+        "0"
+      ],
+      [
+        "3",
+        "0"
+      ],
+      [
+        "4",
+        "0"
+      ],
+      [
+        "5",
+        "0"
+      ],
+      [
+        "6",
+        "0"
+      ],
+      [
+        "7",
+        "0"
+      ],
+      [
+        "8",
+        "0"
+      ],
+      [
+        "9",
+        "0"
+      ]
+    ],
+    "rust": [
+      "test result: ok. 52 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.24s",
+      "test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s",
+      "test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+      "test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s",
+      "test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+      "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.14s",
+      "test result: ok. 26 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 2.31s",
+      "test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.62s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ],
+    "ci": [
+      "added 175 packages in 980ms"
+    ],
+    "npm": [
+      [
+        "Test Files  16 passed (16)",
+        "Tests  172 passed (172)",
+        "Start at  12:23:34",
+        "Duration  118.65s (transform 1.49s, setup 0ms, import 2.98s, tests 139.94s, environment 2ms)"
+      ],
+      [],
+      []
+    ],
+    "commit": "9188f28cc03c9fac139d50a521401abb34db14c6"
+  },
+  "r2-two": {
+    "exit": [
+      [
+        "1",
+        "0"
+      ],
+      [
+        "2",
+        "0"
+      ],
+      [
+        "3",
+        "0"
+      ],
+      [
+        "4",
+        "0"
+      ],
+      [
+        "5",
+        "0"
+      ],
+      [
+        "6",
+        "0"
+      ],
+      [
+        "7",
+        "0"
+      ],
+      [
+        "8",
+        "0"
+      ],
+      [
+        "9",
+        "0"
+      ]
+    ],
+    "rust": [
+      "test result: ok. 52 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.43s",
+      "test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s",
+      "test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+      "test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s",
+      "test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+      "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.00s",
+      "test result: ok. 26 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 4.52s",
+      "test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.38s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ],
+    "ci": [
+      "added 175 packages in 708ms"
+    ],
+    "npm": [
+      [
+        "Test Files  16 passed (16)",
+        "Tests  173 passed (173)",
+        "Start at  12:37:48",
+        "Duration  118.58s (transform 1.14s, setup 0ms, import 2.09s, tests 135.63s, environment 1ms)"
+      ],
+      [],
+      []
+    ],
+    "commit": "84458046b63b00732664d200908675b8ded99a66"
+  },
+  "r2-three": {
+    "exit": [
+      [
+        "1",
+        "0"
+      ],
+      [
+        "2",
+        "0"
+      ],
+      [
+        "3",
+        "0"
+      ],
+      [
+        "4",
+        "0"
+      ],
+      [
+        "5",
+        "0"
+      ],
+      [
+        "6",
+        "0"
+      ],
+      [
+        "7",
+        "0"
+      ],
+      [
+        "8",
+        "0"
+      ],
+      [
+        "9",
+        "0"
+      ],
+      [
+        "npm2",
+        "1"
+      ]
+    ],
+    "rust": [
+      "test result: ok. 52 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.24s",
+      "test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s",
+      "test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+      "test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s",
+      "test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.32s",
+      "test result: ok. 26 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 2.63s",
+      "test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.93s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ],
+    "ci": [
+      "added 175 packages in 959ms"
+    ],
+    "npm": [
+      [
+        "Test Files  16 passed (16)",
+        "Tests  174 passed (174)",
+        "Start at  14:29:55",
+        "Duration  134.69s (transform 1.21s, setup 0ms, import 2.61s, tests 158.73s, environment 1ms)"
+      ],
+      [
+        "Test Files  3 failed | 13 passed (16)",
+        "Tests  3 failed | 171 passed (174)",
+        "Start at  14:32:56",
+        "Duration  142.05s (transform 2.63s, setup 0ms, import 6.82s, tests 172.81s, environment 3ms)"
+      ],
+      []
+    ],
+    "commit": "f8dfa422ec92a000719210141d0b330617dc0d7d"
+  },
+  "r2-four": {
+    "exit": [
+      [
+        "1",
+        "0"
+      ],
+      [
+        "2",
+        "0"
+      ],
+      [
+        "3",
+        "0"
+      ],
+      [
+        "4",
+        "0"
+      ],
+      [
+        "5",
+        "0"
+      ],
+      [
+        "6",
+        "0"
+      ],
+      [
+        "7",
+        "0"
+      ],
+      [
+        "8",
+        "0"
+      ],
+      [
+        "9",
+        "0"
+      ],
+      [
+        "npm2",
+        "0"
+      ],
+      [
+        "npm3",
+        "0"
+      ]
+    ],
+    "rust": [
+      "test result: ok. 52 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.26s",
+      "test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s",
+      "test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+      "test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s",
+      "test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+      "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.13s",
+      "test result: ok. 26 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 2.73s",
+      "test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.10s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ],
+    "ci": [
+      "added 175 packages in 2s"
+    ],
+    "npm": [
+      [
+        "Test Files  16 passed (16)",
+        "Tests  175 passed (175)",
+        "Start at  17:08:43",
+        "Duration  117.56s (transform 4.47s, setup 0ms, import 7.21s, tests 137.90s, environment 1ms)"
+      ],
+      [
+        "Test Files  16 passed (16)",
+        "Tests  175 passed (175)",
+        "Start at  17:11:00",
+        "Duration  121.46s (transform 2.79s, setup 0ms, import 6.32s, tests 147.38s, environment 1ms)"
+      ],
+      [
+        "Test Files  16 passed (16)",
+        "Tests  175 passed (175)",
+        "Start at  17:13:02",
+        "Duration  114.48s (transform 1.26s, setup 0ms, import 2.18s, tests 132.85s, environment 1ms)"
+      ]
+    ],
+    "commit": "08f932fb8667fdf58db69bc38aac418cab7ba56a"
+  },
+  "special": {
+    "hard": {
+      "rc": 0,
+      "results": [
+        "test result: ok. 6 passed; 0 failed; 2 ignored; 0 measured; 24 filtered out; finished in 0.73s"
+      ]
+    },
+    "library": {
+      "rc": 0,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out; finished in 0.04s"
+      ]
+    },
+    "ignored": {
+      "rc": 0,
+      "results": [
+        "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 30 filtered out; finished in 39.59s"
+      ]
+    },
+    "isolated": {
+      "rc": 0,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 0.18s"
+      ]
+    },
+    "mask": {
+      "rc": 0,
+      "results": [
+        "Test Files  1 passed (1)",
+        "Tests  9 passed | 8 skipped (17)",
+        "Start at  14:05:25",
+        "Duration  91.03s (transform 34ms, setup 0ms, import 97ms, tests 90.82s, environment 0ms)"
+      ]
+    },
+    "mask-z": {
+      "rc": 0,
+      "results": [
+        "settings geometry 901,713,205,682,97,682,405,405",
+        "settings geometry 640,393,304,362,218,362,640,640",
+        "settings geometry 900,713,504.75,682,418.75,682,900,900",
+        "settings geometry 1360,713,199,682,91,682,405,405",
+        "settings geometry 1024,713,205,682,97,682,405,405",
+        "settings geometry 840,713,504.75,682,418.75,682,840,840",
+        "settings geometry 640,337,258.3125,306,172.3125,306,640,640",
+        "Test Files  1 passed (1)",
+        "Tests  10 passed | 7 skipped (17)",
+        "Start at  16:51:34",
+        "Duration  89.96s (transform 38ms, setup 0ms, import 117ms, tests 89.68s, environment 0ms)"
+      ]
+    }
+  }
+}

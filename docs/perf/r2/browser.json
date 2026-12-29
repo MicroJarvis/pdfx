@@ -1,0 +1,5595 @@
+{
+  "panels": [
+    "901,713,205,682,97,682,405,405",
+    "640,393,304,362,218,362,640,640",
+    "900,713,504.75,682,418.75,682,900,900",
+    "1360,713,199,682,91,682,405,405",
+    "1024,713,205,682,97,682,405,405",
+    "840,713,504.75,682,418.75,682,840,840",
+    "640,337,258.3125,306,172.3125,306,640,640"
+  ],
+  "masks": {
+    "mixed-0-inplace": {
+      "rendered": 3,
+      "textInk": [
+        3535,
+        989
+      ],
+      "candidates": 3,
+      "angle": 0,
+      "zoom": 0.7500000000000001,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        182,
+        550,
+        700
+      ],
+      "area": 151650,
+      "changed": 0,
+      "exterior": 10660,
+      "erased": 6139,
+      "newInk": 4521,
+      "source": 8366,
+      "residual": 0,
+      "translatedInk": 4524,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 3,
+      "expected": 3,
+      "translated": [
+        true,
+        true,
+        true
+      ],
+      "visible": true,
+      "geometry": [
+        989,
+        1000,
+        "1",
+        "0.7500000000000001",
+        "0.7500000000000001",
+        [
+          419,
+          182,
+          969,
+          882
+        ],
+        330
+      ],
+      "rightmost": {
+        "box": [
+          476,
+          293,
+          841,
+          312
+        ],
+        "textBox": [
+          477.78125,
+          293,
+          839.203125,
+          312
+        ],
+        "glyphRange": [
+          477.78125,
+          294,
+          636.1875,
+          311
+        ],
+        "size": "14.4069px",
+        "spacing": "19px",
+        "wrap": "pre",
+        "chars": 11
+      }
+    },
+    "mixed-0-dual": {
+      "rendered": 3,
+      "textInk": [
+        2718,
+        813
+      ],
+      "candidates": 3,
+      "angle": 0,
+      "zoom": 0.640909090909091,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        930,
+        229,
+        470,
+        598.171875
+      ],
+      "area": 111265,
+      "changed": 0,
+      "exterior": 8906,
+      "erased": 5378,
+      "newInk": 3528,
+      "source": 7401,
+      "residual": 0,
+      "translatedInk": 3531,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 3,
+      "expected": 3,
+      "translated": [
+        true,
+        true,
+        true
+      ],
+      "visible": true,
+      "geometry": [
+        1420,
+        1000,
+        "2",
+        "0.640909090909091",
+        "0.640909090909091",
+        [
+          930,
+          229,
+          1400,
+          827.171875
+        ],
+        280
+      ],
+      "rightmost": {
+        "box": [
+          978,
+          324,
+          1291,
+          341
+        ],
+        "textBox": [
+          980.0625,
+          324,
+          1288.921875,
+          341
+        ],
+        "glyphRange": [
+          980.0625,
+          325,
+          1115.484375,
+          340
+        ],
+        "size": "12.3114px",
+        "spacing": "17px",
+        "wrap": "pre",
+        "chars": 11
+      }
+    },
+    "mixed-90-inplace": {
+      "rendered": 3,
+      "textInk": [
+        3566,
+        992
+      ],
+      "candidates": 3,
+      "angle": 90,
+      "zoom": 0.7500000000000001,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        254,
+        700,
+        550
+      ],
+      "area": 151650,
+      "changed": 0,
+      "exterior": 10588,
+      "erased": 6030,
+      "newInk": 4558,
+      "source": 8180,
+      "residual": 0,
+      "translatedInk": 4558,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 3,
+      "expected": 3,
+      "translated": [
+        true,
+        true,
+        true
+      ],
+      "visible": true,
+      "geometry": [
+        1139,
+        1000,
+        "1",
+        "0.7500000000000001",
+        "0.7500000000000001",
+        [
+          419,
+          254,
+          1119,
+          804
+        ],
+        255
+      ],
+      "rightmost": {
+        "box": [
+          1042,
+          312,
+          1071,
+          654
+        ],
+        "textBox": [
+          1042.0078125,
+          314.9453125,
+          1071.0078125,
+          651.0546875
+        ],
+        "glyphRange": [
+          1043.0078125,
+          414.8359375,
+          1070.0078125,
+          551.1640625
+        ],
+        "size": "22.7222px",
+        "spacing": "29px",
+        "wrap": "pre",
+        "chars": 6
+      }
+    },
+    "mixed-90-dual": {
+      "rendered": 3,
+      "textInk": [
+        1790,
+        546
+      ],
+      "candidates": 3,
+      "angle": 90,
+      "zoom": 0.5035714285714286,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        930,
+        344,
+        470,
+        369.28125
+      ],
+      "area": 68554,
+      "changed": 0,
+      "exterior": 5607,
+      "erased": 3273,
+      "newInk": 2334,
+      "source": 4652,
+      "residual": 0,
+      "translatedInk": 2336,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 3,
+      "expected": 3,
+      "translated": [
+        true,
+        true,
+        true
+      ],
+      "visible": true,
+      "geometry": [
+        1420,
+        1000,
+        "2",
+        "0.5035714285714286",
+        "0.5035714285714286",
+        [
+          930,
+          344,
+          1400,
+          713.28125
+        ],
+        165
+      ],
+      "rightmost": {
+        "box": [
+          1348,
+          382,
+          1368,
+          613
+        ],
+        "textBox": [
+          1348.0078125,
+          384.6640625,
+          1368.0078125,
+          610.3359375
+        ],
+        "glyphRange": [
+          1349.0078125,
+          451.7421875,
+          1367.0078125,
+          543.2421875
+        ],
+        "size": "15.2564px",
+        "spacing": "20px",
+        "wrap": "pre",
+        "chars": 6
+      }
+    },
+    "mixed-180-inplace": {
+      "rendered": 3,
+      "textInk": [
+        3602,
+        1019
+      ],
+      "candidates": 3,
+      "angle": 180,
+      "zoom": 0.7500000000000001,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        182,
+        550,
+        700
+      ],
+      "area": 151313,
+      "changed": 0,
+      "exterior": 10695,
+      "erased": 6076,
+      "newInk": 4619,
+      "source": 8302,
+      "residual": 0,
+      "translatedInk": 4621,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 3,
+      "expected": 3,
+      "translated": [
+        true,
+        true,
+        true
+      ],
+      "visible": true,
+      "geometry": [
+        989,
+        1000,
+        "1",
+        "0.7500000000000001",
+        "0.7500000000000001",
+        [
+          419,
+          182,
+          969,
+          882
+        ],
+        330
+      ],
+      "rightmost": {
+        "box": [
+          547,
+          752,
+          912,
+          771
+        ],
+        "textBox": [
+          548.78125,
+          752,
+          910.203125,
+          771
+        ],
+        "glyphRange": [
+          751.796875,
+          753,
+          910.203125,
+          770
+        ],
+        "size": "14.4069px",
+        "spacing": "19px",
+        "wrap": "pre",
+        "chars": 11
+      }
+    },
+    "mixed-180-dual": {
+      "rendered": 3,
+      "textInk": [
+        2692,
+        791
+      ],
+      "candidates": 3,
+      "angle": 180,
+      "zoom": 0.640909090909091,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        930,
+        229,
+        470,
+        598.171875
+      ],
+      "area": 111265,
+      "changed": 0,
+      "exterior": 8833,
+      "erased": 5353,
+      "newInk": 3480,
+      "source": 7371,
+      "residual": 0,
+      "translatedInk": 3483,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 3,
+      "expected": 3,
+      "translated": [
+        true,
+        true,
+        true
+      ],
+      "visible": true,
+      "geometry": [
+        1420,
+        1000,
+        "2",
+        "0.640909090909091",
+        "0.640909090909091",
+        [
+          930,
+          229,
+          1400,
+          827.171875
+        ],
+        280
+      ],
+      "rightmost": {
+        "box": [
+          1039,
+          716,
+          1352,
+          732
+        ],
+        "textBox": [
+          1041.0625,
+          716,
+          1349.921875,
+          732
+        ],
+        "glyphRange": [
+          1214.5,
+          717,
+          1349.921875,
+          732
+        ],
+        "size": "12.3114px",
+        "spacing": "16px",
+        "wrap": "pre",
+        "chars": 11
+      }
+    },
+    "mixed-270-inplace": {
+      "rendered": 3,
+      "textInk": [
+        3551,
+        1011
+      ],
+      "candidates": 3,
+      "angle": 270,
+      "zoom": 0.7500000000000001,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        254,
+        700,
+        550
+      ],
+      "area": 151313,
+      "changed": 0,
+      "exterior": 10519,
+      "erased": 5957,
+      "newInk": 4562,
+      "source": 8106,
+      "residual": 0,
+      "translatedInk": 4562,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 3,
+      "expected": 3,
+      "translated": [
+        true,
+        true,
+        true
+      ],
+      "visible": true,
+      "geometry": [
+        1139,
+        1000,
+        "1",
+        "0.7500000000000001",
+        "0.7500000000000001",
+        [
+          419,
+          254,
+          1119,
+          804
+        ],
+        255
+      ],
+      "rightmost": {
+        "box": [
+          996,
+          433,
+          1014,
+          746
+        ],
+        "textBox": [
+          996,
+          434.875,
+          1014,
+          744.125
+        ],
+        "glyphRange": [
+          997,
+          594.1875,
+          1013,
+          744.125
+        ],
+        "size": "13.6334px",
+        "spacing": "18px",
+        "wrap": "pre",
+        "chars": 11
+      }
+    },
+    "mixed-270-dual": {
+      "rendered": 3,
+      "textInk": [
+        1809,
+        548
+      ],
+      "candidates": 3,
+      "angle": 270,
+      "zoom": 0.5035714285714286,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        930,
+        344,
+        470,
+        369.28125
+      ],
+      "area": 68554,
+      "changed": 0,
+      "exterior": 5629,
+      "erased": 3273,
+      "newInk": 2356,
+      "source": 4679,
+      "residual": 0,
+      "translatedInk": 2357,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 3,
+      "expected": 3,
+      "translated": [
+        true,
+        true,
+        true
+      ],
+      "visible": true,
+      "geometry": [
+        1420,
+        1000,
+        "2",
+        "0.5035714285714286",
+        "0.5035714285714286",
+        [
+          930,
+          344,
+          1400,
+          713.28125
+        ],
+        165
+      ],
+      "rightmost": {
+        "box": [
+          1317,
+          463,
+          1330,
+          675
+        ],
+        "textBox": [
+          1317.0078125,
+          465.1796875,
+          1330.0078125,
+          672.8203125
+        ],
+        "glyphRange": [
+          1318.0078125,
+          572.1640625,
+          1329.0078125,
+          672.8203125
+        ],
+        "size": "9.15382px",
+        "spacing": "13px",
+        "wrap": "pre",
+        "chars": 11
+      }
+    },
+    "tight0-0-inplace": {
+      "rendered": 4,
+      "textInk": [
+        1367,
+        1027,
+        1027
+      ],
+      "review": {
+        "covered": 50,
+        "ink": 5175,
+        "ink026": 103,
+        "changed": 0,
+        "changed026": 0
+      },
+      "candidates": 4,
+      "angle": 0,
+      "zoom": 0.7769607843137255,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        278,
+        634,
+        820.46875
+      ],
+      "area": 0,
+      "changed": 0,
+      "exterior": 68157,
+      "erased": 31298,
+      "newInk": 36859,
+      "source": 4299,
+      "residual": 0,
+      "translatedInk": 3421,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 50,
+      "expected": 50,
+      "visible": true,
+      "geometry": [
+        1073,
+        1320,
+        "1",
+        "0.7769607843137255",
+        "0.7769607843137255",
+        [
+          419,
+          278,
+          1053,
+          1098.46875
+        ],
+        391
+      ],
+      "rightmost": {
+        "box": [
+          751,
+          322,
+          911,
+          336
+        ],
+        "textBox": [
+          753,
+          322,
+          908.984375,
+          336
+        ],
+        "glyphRange": [
+          753,
+          323,
+          903.3125,
+          335
+        ],
+        "size": "10.0256px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 15
+      }
+    },
+    "tight0-0-dual": {
+      "rendered": 4,
+      "textInk": [
+        1224,
+        894,
+        894
+      ],
+      "review": {
+        "covered": 50,
+        "ink": 4478,
+        "ink026": 87,
+        "changed": 0,
+        "changed026": 0
+      },
+      "candidates": 4,
+      "angle": 0,
+      "zoom": 0.7169117647058824,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        310,
+        585,
+        757.046875
+      ],
+      "area": 0,
+      "changed": 0,
+      "exterior": 58463,
+      "erased": 26723,
+      "newInk": 31740,
+      "source": 3801,
+      "residual": 0,
+      "translatedInk": 3012,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 50,
+      "expected": 50,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.7169117647058824",
+        "0.7169117647058824",
+        [
+          1045,
+          310,
+          1630,
+          1067.046875
+        ],
+        359
+      ],
+      "rightmost": {
+        "box": [
+          1351,
+          350,
+          1499,
+          364
+        ],
+        "textBox": [
+          1353.03125,
+          350,
+          1496.953125,
+          364
+        ],
+        "glyphRange": [
+          1353.03125,
+          351,
+          1491.78125,
+          362
+        ],
+        "size": "9.25072px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 15
+      }
+    },
+    "tight1-0-inplace": {
+      "rendered": 4,
+      "textInk": [
+        1367,
+        1027,
+        1027
+      ],
+      "review": {
+        "covered": 50,
+        "ink": 5175,
+        "ink026": 103,
+        "changed": 0,
+        "changed026": 0
+      },
+      "candidates": 4,
+      "angle": 0,
+      "zoom": 0.7769607843137255,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        278,
+        634,
+        820.46875
+      ],
+      "area": 0,
+      "changed": 0,
+      "exterior": 68157,
+      "erased": 31298,
+      "newInk": 36859,
+      "source": 4299,
+      "residual": 0,
+      "translatedInk": 3421,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 50,
+      "expected": 50,
+      "visible": true,
+      "geometry": [
+        1073,
+        1320,
+        "1",
+        "0.7769607843137255",
+        "0.7769607843137255",
+        [
+          419,
+          278,
+          1053,
+          1098.46875
+        ],
+        391
+      ],
+      "rightmost": {
+        "box": [
+          751,
+          322,
+          911,
+          336
+        ],
+        "textBox": [
+          753,
+          322,
+          908.984375,
+          336
+        ],
+        "glyphRange": [
+          753,
+          323,
+          903.3125,
+          335
+        ],
+        "size": "10.0256px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 15
+      }
+    },
+    "tight1-0-dual": {
+      "rendered": 4,
+      "textInk": [
+        1224,
+        894,
+        894
+      ],
+      "review": {
+        "covered": 50,
+        "ink": 4478,
+        "ink026": 87,
+        "changed": 0,
+        "changed026": 0
+      },
+      "candidates": 4,
+      "angle": 0,
+      "zoom": 0.7169117647058824,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        310,
+        585,
+        757.046875
+      ],
+      "area": 0,
+      "changed": 0,
+      "exterior": 58463,
+      "erased": 26723,
+      "newInk": 31740,
+      "source": 3801,
+      "residual": 0,
+      "translatedInk": 3012,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 50,
+      "expected": 50,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.7169117647058824",
+        "0.7169117647058824",
+        [
+          1045,
+          310,
+          1630,
+          1067.046875
+        ],
+        359
+      ],
+      "rightmost": {
+        "box": [
+          1351,
+          350,
+          1499,
+          364
+        ],
+        "textBox": [
+          1353.03125,
+          350,
+          1496.953125,
+          364
+        ],
+        "glyphRange": [
+          1353.03125,
+          351,
+          1491.78125,
+          362
+        ],
+        "size": "9.25072px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 15
+      }
+    },
+    "wide0-0-inplace": {
+      "rendered": 4,
+      "textInk": [
+        1367,
+        1027,
+        1027
+      ],
+      "review": {
+        "covered": 50,
+        "ink": 5175,
+        "ink026": 103,
+        "changed": 0,
+        "changed026": 0
+      },
+      "candidates": 4,
+      "angle": 0,
+      "zoom": 0.7769607843137255,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        278,
+        634,
+        820.46875
+      ],
+      "area": 0,
+      "changed": 0,
+      "exterior": 68058,
+      "erased": 31200,
+      "newInk": 36858,
+      "source": 4249,
+      "residual": 0,
+      "translatedInk": 3421,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 50,
+      "expected": 50,
+      "visible": true,
+      "geometry": [
+        1073,
+        1320,
+        "1",
+        "0.7769607843137255",
+        "0.7769607843137255",
+        [
+          419,
+          278,
+          1053,
+          1098.46875
+        ],
+        391
+      ],
+      "rightmost": {
+        "box": [
+          751,
+          322,
+          911,
+          336
+        ],
+        "textBox": [
+          753,
+          322,
+          908.984375,
+          336
+        ],
+        "glyphRange": [
+          753,
+          323,
+          903.3125,
+          335
+        ],
+        "size": "10.0256px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 15
+      }
+    },
+    "wide0-0-dual": {
+      "rendered": 4,
+      "textInk": [
+        1231,
+        894,
+        894
+      ],
+      "review": {
+        "covered": 50,
+        "ink": 4478,
+        "ink026": 87,
+        "changed": 0,
+        "changed026": 0
+      },
+      "candidates": 4,
+      "angle": 0,
+      "zoom": 0.7169117647058824,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        310,
+        585,
+        757.046875
+      ],
+      "area": 0,
+      "changed": 0,
+      "exterior": 58375,
+      "erased": 26628,
+      "newInk": 31747,
+      "source": 3760,
+      "residual": 0,
+      "translatedInk": 3019,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 50,
+      "expected": 50,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.7169117647058824",
+        "0.7169117647058824",
+        [
+          1045,
+          310,
+          1630,
+          1067.046875
+        ],
+        359
+      ],
+      "rightmost": {
+        "box": [
+          1351,
+          350,
+          1499,
+          364
+        ],
+        "textBox": [
+          1353.03125,
+          350,
+          1496.953125,
+          364
+        ],
+        "glyphRange": [
+          1353.03125,
+          351,
+          1491.78125,
+          362
+        ],
+        "size": "9.25072px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 15
+      }
+    },
+    "wide1-0-inplace": {
+      "rendered": 4,
+      "textInk": [
+        1367,
+        1027,
+        1027
+      ],
+      "review": {
+        "covered": 50,
+        "ink": 5175,
+        "ink026": 103,
+        "changed": 0,
+        "changed026": 0
+      },
+      "candidates": 4,
+      "angle": 0,
+      "zoom": 0.7769607843137255,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        278,
+        634,
+        820.46875
+      ],
+      "area": 0,
+      "changed": 0,
+      "exterior": 68058,
+      "erased": 31200,
+      "newInk": 36858,
+      "source": 4249,
+      "residual": 0,
+      "translatedInk": 3421,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 50,
+      "expected": 50,
+      "visible": true,
+      "geometry": [
+        1073,
+        1320,
+        "1",
+        "0.7769607843137255",
+        "0.7769607843137255",
+        [
+          419,
+          278,
+          1053,
+          1098.46875
+        ],
+        391
+      ],
+      "rightmost": {
+        "box": [
+          751,
+          322,
+          911,
+          336
+        ],
+        "textBox": [
+          753,
+          322,
+          908.984375,
+          336
+        ],
+        "glyphRange": [
+          753,
+          323,
+          903.3125,
+          335
+        ],
+        "size": "10.0256px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 15
+      }
+    },
+    "wide1-0-dual": {
+      "rendered": 4,
+      "textInk": [
+        1231,
+        894,
+        894
+      ],
+      "review": {
+        "covered": 50,
+        "ink": 4478,
+        "ink026": 87,
+        "changed": 0,
+        "changed026": 0
+      },
+      "candidates": 4,
+      "angle": 0,
+      "zoom": 0.7169117647058824,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        310,
+        585,
+        757.046875
+      ],
+      "area": 0,
+      "changed": 0,
+      "exterior": 58375,
+      "erased": 26628,
+      "newInk": 31747,
+      "source": 3760,
+      "residual": 0,
+      "translatedInk": 3019,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 50,
+      "expected": 50,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.7169117647058824",
+        "0.7169117647058824",
+        [
+          1045,
+          310,
+          1630,
+          1067.046875
+        ],
+        359
+      ],
+      "rightmost": {
+        "box": [
+          1351,
+          350,
+          1499,
+          364
+        ],
+        "textBox": [
+          1353.03125,
+          350,
+          1496.953125,
+          364
+        ],
+        "glyphRange": [
+          1353.03125,
+          351,
+          1491.78125,
+          362
+        ],
+        "size": "9.25072px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 15
+      }
+    },
+    "opening-0-inplace": {
+      "rendered": 2,
+      "textInk": [
+        679,
+        470
+      ],
+      "candidates": 2,
+      "angle": 0,
+      "zoom": 0.7769607843137255,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        278,
+        634,
+        820.46875
+      ],
+      "area": 130351,
+      "changed": 0,
+      "exterior": 2480,
+      "erased": 1332,
+      "newInk": 1148,
+      "source": 2268,
+      "residual": 0,
+      "translatedInk": 1149,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1073,
+        1320,
+        "1",
+        "0.7769607843137255",
+        "0.7769607843137255",
+        [
+          419,
+          278,
+          1053,
+          1098.46875
+        ],
+        391
+      ],
+      "rightmost": {
+        "box": [
+          754,
+          674,
+          905,
+          686
+        ],
+        "textBox": [
+          756.015625,
+          674,
+          902.953125,
+          686
+        ],
+        "glyphRange": [
+          756.015625,
+          675,
+          828.296875,
+          685
+        ],
+        "size": "8.03595px",
+        "spacing": "12px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "opening-0-dual": {
+      "rendered": 2,
+      "textInk": [
+        583,
+        431
+      ],
+      "candidates": 2,
+      "angle": 0,
+      "zoom": 0.7169117647058824,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        310,
+        585,
+        757.046875
+      ],
+      "area": 111000,
+      "changed": 0,
+      "exterior": 2210,
+      "erased": 1197,
+      "newInk": 1013,
+      "source": 2018,
+      "residual": 0,
+      "translatedInk": 1014,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.7169117647058824",
+        "0.7169117647058824",
+        [
+          1045,
+          310,
+          1630,
+          1067.046875
+        ],
+        359
+      ],
+      "rightmost": {
+        "box": [
+          1354,
+          675,
+          1493,
+          687
+        ],
+        "textBox": [
+          1355.703125,
+          675,
+          1491.28125,
+          687
+        ],
+        "glyphRange": [
+          1355.703125,
+          676,
+          1422.40625,
+          685
+        ],
+        "size": "7.41487px",
+        "spacing": "12px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "opening-90-inplace": {
+      "rendered": 2,
+      "textInk": [
+        677,
+        472
+      ],
+      "candidates": 2,
+      "angle": 90,
+      "zoom": 0.7784090909090909,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        371,
+        822,
+        635.171875
+      ],
+      "area": 130622,
+      "changed": 0,
+      "exterior": 2704,
+      "erased": 1555,
+      "newInk": 1149,
+      "source": 2508,
+      "residual": 0,
+      "translatedInk": 1149,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1261,
+        1320,
+        "1",
+        "0.7784090909090909",
+        "0.7784090909090909",
+        [
+          419,
+          371,
+          1241,
+          1006.171875
+        ],
+        298
+      ],
+      "rightmost": {
+        "box": [
+          830,
+          452,
+          844,
+          612
+        ],
+        "textBox": [
+          830,
+          454.203125,
+          844,
+          609.796875
+        ],
+        "glyphRange": [
+          831,
+          454.203125,
+          843,
+          546.375
+        ],
+        "size": "10.2436px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "opening-90-dual": {
+      "rendered": 2,
+      "textInk": [
+        400,
+        281
+      ],
+      "candidates": 2,
+      "angle": 90,
+      "zoom": 0.5539772727272727,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        462,
+        585,
+        452.03125
+      ],
+      "area": 66199,
+      "changed": 0,
+      "exterior": 1429,
+      "erased": 749,
+      "newInk": 680,
+      "source": 1335,
+      "residual": 0,
+      "translatedInk": 681,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.5539772727272727",
+        "0.5539772727272727",
+        [
+          1045,
+          462,
+          1630,
+          914.03125
+        ],
+        207
+      ],
+      "rightmost": {
+        "box": [
+          1337,
+          519,
+          1348,
+          634
+        ],
+        "textBox": [
+          1337.0078125,
+          521.1328125,
+          1348.0078125,
+          631.8671875
+        ],
+        "glyphRange": [
+          1338.0078125,
+          521.1328125,
+          1347.0078125,
+          586.7578125
+        ],
+        "size": "7.29017px",
+        "spacing": "11px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "opening-180-inplace": {
+      "rendered": 2,
+      "textInk": [
+        700,
+        473
+      ],
+      "candidates": 2,
+      "angle": 180,
+      "zoom": 0.7769607843137255,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        278,
+        634,
+        820.46875
+      ],
+      "area": 129870,
+      "changed": 0,
+      "exterior": 2542,
+      "erased": 1371,
+      "newInk": 1171,
+      "source": 2262,
+      "residual": 0,
+      "translatedInk": 1173,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1073,
+        1320,
+        "1",
+        "0.7769607843137255",
+        "0.7769607843137255",
+        [
+          419,
+          278,
+          1053,
+          1098.46875
+        ],
+        391
+      ],
+      "rightmost": {
+        "box": [
+          813,
+          688,
+          972,
+          703
+        ],
+        "textBox": [
+          814.828125,
+          688,
+          970.140625,
+          703
+        ],
+        "glyphRange": [
+          878.15625,
+          690,
+          970.140625,
+          702
+        ],
+        "size": "10.2246px",
+        "spacing": "15px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "opening-180-dual": {
+      "rendered": 2,
+      "textInk": [
+        589,
+        407
+      ],
+      "candidates": 2,
+      "angle": 180,
+      "zoom": 0.7169117647058824,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        310,
+        585,
+        757.046875
+      ],
+      "area": 111000,
+      "changed": 0,
+      "exterior": 2196,
+      "erased": 1201,
+      "newInk": 995,
+      "source": 2007,
+      "residual": 0,
+      "translatedInk": 996,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.7169117647058824",
+        "0.7169117647058824",
+        [
+          1045,
+          310,
+          1630,
+          1067.046875
+        ],
+        359
+      ],
+      "rightmost": {
+        "box": [
+          1408,
+          688,
+          1555,
+          702
+        ],
+        "textBox": [
+          1409.828125,
+          688,
+          1553.140625,
+          702
+        ],
+        "glyphRange": [
+          1468.265625,
+          690,
+          1553.140625,
+          701
+        ],
+        "size": "9.43434px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "opening-270-inplace": {
+      "rendered": 2,
+      "textInk": [
+        689,
+        472
+      ],
+      "candidates": 2,
+      "angle": 270,
+      "zoom": 0.7784090909090909,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        371,
+        822,
+        635.171875
+      ],
+      "area": 130622,
+      "changed": 0,
+      "exterior": 2709,
+      "erased": 1550,
+      "newInk": 1159,
+      "source": 2508,
+      "residual": 0,
+      "translatedInk": 1161,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1261,
+        1320,
+        "1",
+        "0.7784090909090909",
+        "0.7784090909090909",
+        [
+          419,
+          371,
+          1241,
+          1006.171875
+        ],
+        298
+      ],
+      "rightmost": {
+        "box": [
+          816,
+          765,
+          830,
+          925
+        ],
+        "textBox": [
+          816,
+          767.203125,
+          830,
+          922.796875
+        ],
+        "glyphRange": [
+          817,
+          830.625,
+          829,
+          922.796875
+        ],
+        "size": "10.2436px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "opening-270-dual": {
+      "rendered": 2,
+      "textInk": [
+        403,
+        281
+      ],
+      "candidates": 2,
+      "angle": 270,
+      "zoom": 0.5539772727272727,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        462,
+        585,
+        452.03125
+      ],
+      "area": 66199,
+      "changed": 0,
+      "exterior": 1434,
+      "erased": 751,
+      "newInk": 683,
+      "source": 1335,
+      "residual": 0,
+      "translatedInk": 684,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.5539772727272727",
+        "0.5539772727272727",
+        [
+          1045,
+          462,
+          1630,
+          914.03125
+        ],
+        207
+      ],
+      "rightmost": {
+        "box": [
+          1327,
+          742,
+          1338,
+          857
+        ],
+        "textBox": [
+          1327.0078125,
+          744.1328125,
+          1338.0078125,
+          854.8671875
+        ],
+        "glyphRange": [
+          1328.0078125,
+          789.2421875,
+          1337.0078125,
+          854.8671875
+        ],
+        "size": "7.29017px",
+        "spacing": "11px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "longOpening-0-inplace": {
+      "rendered": 2,
+      "textInk": [
+        679,
+        470
+      ],
+      "candidates": 2,
+      "angle": 0,
+      "zoom": 0.7769607843137255,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 1410,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        278,
+        634,
+        820.46875
+      ],
+      "area": 130351,
+      "changed": 0,
+      "exterior": 2480,
+      "erased": 1332,
+      "newInk": 1148,
+      "source": 2268,
+      "residual": 0,
+      "translatedInk": 1149,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1073,
+        1320,
+        "1",
+        "0.7769607843137255",
+        "0.7769607843137255",
+        [
+          419,
+          278,
+          1053,
+          1098.46875
+        ],
+        391
+      ],
+      "rightmost": {
+        "box": [
+          754,
+          674,
+          905,
+          686
+        ],
+        "textBox": [
+          756.015625,
+          674,
+          902.953125,
+          686
+        ],
+        "glyphRange": [
+          756.015625,
+          675,
+          828.296875,
+          685
+        ],
+        "size": "8.03595px",
+        "spacing": "12px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "longOpening-0-dual": {
+      "rendered": 2,
+      "textInk": [
+        583,
+        431
+      ],
+      "candidates": 2,
+      "angle": 0,
+      "zoom": 0.7169117647058824,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 1299,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        310,
+        585,
+        757.046875
+      ],
+      "area": 111000,
+      "changed": 0,
+      "exterior": 2210,
+      "erased": 1197,
+      "newInk": 1013,
+      "source": 2018,
+      "residual": 0,
+      "translatedInk": 1014,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.7169117647058824",
+        "0.7169117647058824",
+        [
+          1045,
+          310,
+          1630,
+          1067.046875
+        ],
+        359
+      ],
+      "rightmost": {
+        "box": [
+          1354,
+          675,
+          1493,
+          687
+        ],
+        "textBox": [
+          1355.703125,
+          675,
+          1491.28125,
+          687
+        ],
+        "glyphRange": [
+          1355.703125,
+          676,
+          1422.40625,
+          685
+        ],
+        "size": "7.41487px",
+        "spacing": "12px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "longOpening-90-inplace": {
+      "rendered": 2,
+      "textInk": [
+        677,
+        472
+      ],
+      "candidates": 2,
+      "angle": 90,
+      "zoom": 0.7784090909090909,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 1880,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        371,
+        822,
+        635.171875
+      ],
+      "area": 130622,
+      "changed": 0,
+      "exterior": 2704,
+      "erased": 1555,
+      "newInk": 1149,
+      "source": 2508,
+      "residual": 0,
+      "translatedInk": 1149,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1261,
+        1320,
+        "1",
+        "0.7784090909090909",
+        "0.7784090909090909",
+        [
+          419,
+          371,
+          1241,
+          1006.171875
+        ],
+        298
+      ],
+      "rightmost": {
+        "box": [
+          830,
+          452,
+          844,
+          612
+        ],
+        "textBox": [
+          830,
+          454.203125,
+          844,
+          609.796875
+        ],
+        "glyphRange": [
+          831,
+          454.203125,
+          843,
+          546.375
+        ],
+        "size": "10.2436px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "longOpening-90-dual": {
+      "rendered": 2,
+      "textInk": [
+        400,
+        281
+      ],
+      "candidates": 2,
+      "angle": 90,
+      "zoom": 0.5539772727272727,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 668,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        462,
+        585,
+        452.03125
+      ],
+      "area": 66199,
+      "changed": 0,
+      "exterior": 1429,
+      "erased": 749,
+      "newInk": 680,
+      "source": 1335,
+      "residual": 0,
+      "translatedInk": 681,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.5539772727272727",
+        "0.5539772727272727",
+        [
+          1045,
+          462,
+          1630,
+          914.03125
+        ],
+        207
+      ],
+      "rightmost": {
+        "box": [
+          1337,
+          519,
+          1348,
+          634
+        ],
+        "textBox": [
+          1337.0078125,
+          521.1328125,
+          1348.0078125,
+          631.8671875
+        ],
+        "glyphRange": [
+          1338.0078125,
+          521.1328125,
+          1347.0078125,
+          586.7578125
+        ],
+        "size": "7.29017px",
+        "spacing": "11px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "longOpening-180-inplace": {
+      "rendered": 2,
+      "textInk": [
+        700,
+        473
+      ],
+      "candidates": 2,
+      "angle": 180,
+      "zoom": 0.7769607843137255,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 1410,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        278,
+        634,
+        820.46875
+      ],
+      "area": 129870,
+      "changed": 0,
+      "exterior": 2542,
+      "erased": 1371,
+      "newInk": 1171,
+      "source": 2262,
+      "residual": 0,
+      "translatedInk": 1173,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1073,
+        1320,
+        "1",
+        "0.7769607843137255",
+        "0.7769607843137255",
+        [
+          419,
+          278,
+          1053,
+          1098.46875
+        ],
+        391
+      ],
+      "rightmost": {
+        "box": [
+          813,
+          688,
+          972,
+          703
+        ],
+        "textBox": [
+          814.828125,
+          688,
+          970.140625,
+          703
+        ],
+        "glyphRange": [
+          878.15625,
+          690,
+          970.140625,
+          702
+        ],
+        "size": "10.2246px",
+        "spacing": "15px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "longOpening-180-dual": {
+      "rendered": 2,
+      "textInk": [
+        589,
+        407
+      ],
+      "candidates": 2,
+      "angle": 180,
+      "zoom": 0.7169117647058824,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 1299,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        310,
+        585,
+        757.046875
+      ],
+      "area": 111000,
+      "changed": 0,
+      "exterior": 2196,
+      "erased": 1201,
+      "newInk": 995,
+      "source": 2007,
+      "residual": 0,
+      "translatedInk": 996,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.7169117647058824",
+        "0.7169117647058824",
+        [
+          1045,
+          310,
+          1630,
+          1067.046875
+        ],
+        359
+      ],
+      "rightmost": {
+        "box": [
+          1408,
+          688,
+          1555,
+          702
+        ],
+        "textBox": [
+          1409.828125,
+          688,
+          1553.140625,
+          702
+        ],
+        "glyphRange": [
+          1468.265625,
+          690,
+          1553.140625,
+          701
+        ],
+        "size": "9.43434px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "longOpening-270-inplace": {
+      "rendered": 2,
+      "textInk": [
+        689,
+        472
+      ],
+      "candidates": 2,
+      "angle": 270,
+      "zoom": 0.7784090909090909,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 1880,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        371,
+        822,
+        635.171875
+      ],
+      "area": 130622,
+      "changed": 0,
+      "exterior": 2709,
+      "erased": 1550,
+      "newInk": 1159,
+      "source": 2508,
+      "residual": 0,
+      "translatedInk": 1161,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1261,
+        1320,
+        "1",
+        "0.7784090909090909",
+        "0.7784090909090909",
+        [
+          419,
+          371,
+          1241,
+          1006.171875
+        ],
+        298
+      ],
+      "rightmost": {
+        "box": [
+          816,
+          765,
+          830,
+          925
+        ],
+        "textBox": [
+          816,
+          767.203125,
+          830,
+          922.796875
+        ],
+        "glyphRange": [
+          817,
+          830.625,
+          829,
+          922.796875
+        ],
+        "size": "10.2436px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "longOpening-270-dual": {
+      "rendered": 2,
+      "textInk": [
+        403,
+        281
+      ],
+      "candidates": 2,
+      "angle": 270,
+      "zoom": 0.5539772727272727,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 668,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        462,
+        585,
+        452.03125
+      ],
+      "area": 66199,
+      "changed": 0,
+      "exterior": 1434,
+      "erased": 751,
+      "newInk": 683,
+      "source": 1335,
+      "residual": 0,
+      "translatedInk": 684,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.5539772727272727",
+        "0.5539772727272727",
+        [
+          1045,
+          462,
+          1630,
+          914.03125
+        ],
+        207
+      ],
+      "rightmost": {
+        "box": [
+          1327,
+          742,
+          1338,
+          857
+        ],
+        "textBox": [
+          1327.0078125,
+          744.1328125,
+          1338.0078125,
+          854.8671875
+        ],
+        "glyphRange": [
+          1328.0078125,
+          789.2421875,
+          1337.0078125,
+          854.8671875
+        ],
+        "size": "7.29017px",
+        "spacing": "11px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "continued-0-inplace": {
+      "rendered": 2,
+      "textInk": [
+        600,
+        679
+      ],
+      "candidates": 2,
+      "angle": 0,
+      "zoom": 0.7769607843137255,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        278,
+        634,
+        820.46875
+      ],
+      "area": 153920,
+      "changed": 0,
+      "exterior": 2733,
+      "erased": 1456,
+      "newInk": 1277,
+      "source": 2550,
+      "residual": 0,
+      "translatedInk": 1279,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1073,
+        1320,
+        "1",
+        "0.7769607843137255",
+        "0.7769607843137255",
+        [
+          419,
+          278,
+          1053,
+          1098.46875
+        ],
+        391
+      ],
+      "rightmost": {
+        "box": [
+          755,
+          653,
+          916,
+          668
+        ],
+        "textBox": [
+          756.921875,
+          653,
+          914.046875,
+          668
+        ],
+        "glyphRange": [
+          756.921875,
+          654,
+          848.90625,
+          666
+        ],
+        "size": "10.2246px",
+        "spacing": "15px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "continued-0-dual": {
+      "rendered": 2,
+      "textInk": [
+        519,
+        574
+      ],
+      "candidates": 2,
+      "angle": 0,
+      "zoom": 0.7169117647058824,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        310,
+        585,
+        757.046875
+      ],
+      "area": 130980,
+      "changed": 0,
+      "exterior": 2258,
+      "erased": 1165,
+      "newInk": 1093,
+      "source": 2096,
+      "residual": 0,
+      "translatedInk": 1093,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.7169117647058824",
+        "0.7169117647058824",
+        [
+          1045,
+          310,
+          1630,
+          1067.046875
+        ],
+        359
+      ],
+      "rightmost": {
+        "box": [
+          1354,
+          656,
+          1503,
+          670
+        ],
+        "textBox": [
+          1356,
+          656,
+          1500.984375,
+          670
+        ],
+        "glyphRange": [
+          1356,
+          657,
+          1440.875,
+          668
+        ],
+        "size": "9.43434px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "continued-90-inplace": {
+      "rendered": 2,
+      "textInk": [
+        589,
+        680
+      ],
+      "candidates": 2,
+      "angle": 90,
+      "zoom": 0.7784090909090909,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        371,
+        822,
+        635.171875
+      ],
+      "area": 154240,
+      "changed": 0,
+      "exterior": 2926,
+      "erased": 1658,
+      "newInk": 1268,
+      "source": 2752,
+      "residual": 0,
+      "translatedInk": 1269,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1261,
+        1320,
+        "1",
+        "0.7784090909090909",
+        "0.7784090909090909",
+        [
+          419,
+          371,
+          1241,
+          1006.171875
+        ],
+        298
+      ],
+      "rightmost": {
+        "box": [
+          851,
+          452,
+          865,
+          598
+        ],
+        "textBox": [
+          851.0078125,
+          453.8671875,
+          865.0078125,
+          596.1328125
+        ],
+        "glyphRange": [
+          852.0078125,
+          453.8671875,
+          864.0078125,
+          534.8359375
+        ],
+        "size": "10.1218px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 8
+      }
+    },
+    "continued-90-dual": {
+      "rendered": 2,
+      "textInk": [
+        342,
+        397
+      ],
+      "candidates": 2,
+      "angle": 90,
+      "zoom": 0.5539772727272727,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        462,
+        585,
+        452.03125
+      ],
+      "area": 78204,
+      "changed": 0,
+      "exterior": 1453,
+      "erased": 715,
+      "newInk": 738,
+      "source": 1356,
+      "residual": 0,
+      "translatedInk": 739,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.5539772727272727",
+        "0.5539772727272727",
+        [
+          1045,
+          462,
+          1630,
+          914.03125
+        ],
+        207
+      ],
+      "rightmost": {
+        "box": [
+          1352,
+          519,
+          1363,
+          624
+        ],
+        "textBox": [
+          1352,
+          520.875,
+          1363,
+          622.125
+        ],
+        "glyphRange": [
+          1353,
+          520.875,
+          1362,
+          578.484375
+        ],
+        "size": "7.20347px",
+        "spacing": "11px",
+        "wrap": "pre",
+        "chars": 8
+      }
+    },
+    "continued-180-inplace": {
+      "rendered": 2,
+      "textInk": [
+        619,
+        702
+      ],
+      "candidates": 2,
+      "angle": 180,
+      "zoom": 0.7769607843137255,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        278,
+        634,
+        820.46875
+      ],
+      "area": 153920,
+      "changed": 0,
+      "exterior": 2749,
+      "erased": 1429,
+      "newInk": 1320,
+      "source": 2515,
+      "residual": 0,
+      "translatedInk": 1321,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1073,
+        1320,
+        "1",
+        "0.7769607843137255",
+        "0.7769607843137255",
+        [
+          419,
+          278,
+          1053,
+          1098.46875
+        ],
+        391
+      ],
+      "rightmost": {
+        "box": [
+          826,
+          709,
+          972,
+          723
+        ],
+        "textBox": [
+          827.984375,
+          709,
+          969.984375,
+          723
+        ],
+        "glyphRange": [
+          889.171875,
+          710,
+          969.984375,
+          722
+        ],
+        "size": "10.103px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 8
+      }
+    },
+    "continued-180-dual": {
+      "rendered": 2,
+      "textInk": [
+        519,
+        578
+      ],
+      "candidates": 2,
+      "angle": 180,
+      "zoom": 0.7169117647058824,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        310,
+        585,
+        757.046875
+      ],
+      "area": 130980,
+      "changed": 0,
+      "exterior": 2264,
+      "erased": 1168,
+      "newInk": 1096,
+      "source": 2072,
+      "residual": 0,
+      "translatedInk": 1097,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.7169117647058824",
+        "0.7169117647058824",
+        [
+          1045,
+          310,
+          1630,
+          1067.046875
+        ],
+        359
+      ],
+      "rightmost": {
+        "box": [
+          1420,
+          707,
+          1555,
+          721
+        ],
+        "textBox": [
+          1421.96875,
+          707,
+          1553,
+          721
+        ],
+        "glyphRange": [
+          1478.4375,
+          709,
+          1553,
+          720
+        ],
+        "size": "9.32214px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 8
+      }
+    },
+    "continued-270-inplace": {
+      "rendered": 2,
+      "textInk": [
+        591,
+        693
+      ],
+      "candidates": 2,
+      "angle": 270,
+      "zoom": 0.7784090909090909,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        371,
+        822,
+        635.171875
+      ],
+      "area": 154240,
+      "changed": 0,
+      "exterior": 2922,
+      "erased": 1642,
+      "newInk": 1280,
+      "source": 2752,
+      "residual": 0,
+      "translatedInk": 1284,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1261,
+        1320,
+        "1",
+        "0.7784090909090909",
+        "0.7784090909090909",
+        [
+          419,
+          371,
+          1241,
+          1006.171875
+        ],
+        298
+      ],
+      "rightmost": {
+        "box": [
+          795,
+          779,
+          809,
+          925
+        ],
+        "textBox": [
+          795.0078125,
+          780.8671875,
+          809.0078125,
+          923.1328125
+        ],
+        "glyphRange": [
+          796.0078125,
+          842.1640625,
+          808.0078125,
+          923.1328125
+        ],
+        "size": "10.1218px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 8
+      }
+    },
+    "continued-270-dual": {
+      "rendered": 2,
+      "textInk": [
+        346,
+        399
+      ],
+      "candidates": 2,
+      "angle": 270,
+      "zoom": 0.5539772727272727,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        462,
+        585,
+        452.03125
+      ],
+      "area": 78204,
+      "changed": 0,
+      "exterior": 1452,
+      "erased": 707,
+      "newInk": 745,
+      "source": 1356,
+      "residual": 0,
+      "translatedInk": 745,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.5539772727272727",
+        "0.5539772727272727",
+        [
+          1045,
+          462,
+          1630,
+          914.03125
+        ],
+        207
+      ],
+      "rightmost": {
+        "box": [
+          1312,
+          752,
+          1323,
+          857
+        ],
+        "textBox": [
+          1312,
+          753.875,
+          1323,
+          855.125
+        ],
+        "glyphRange": [
+          1313,
+          797.515625,
+          1322,
+          855.125
+        ],
+        "size": "7.20347px",
+        "spacing": "11px",
+        "wrap": "pre",
+        "chars": 8
+      }
+    },
+    "booktabs-0-inplace": {
+      "rendered": 4,
+      "textInk": [
+        679,
+        470,
+        600,
+        679
+      ],
+      "candidates": 4,
+      "angle": 0,
+      "zoom": 0.7769607843137255,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        278,
+        634,
+        820.46875
+      ],
+      "area": 106782,
+      "changed": 0,
+      "exterior": 5077,
+      "erased": 2651,
+      "newInk": 2426,
+      "source": 4581,
+      "residual": 0,
+      "translatedInk": 2428,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 4,
+      "expected": 4,
+      "visible": true,
+      "geometry": [
+        1073,
+        1320,
+        "1",
+        "0.7769607843137255",
+        "0.7769607843137255",
+        [
+          419,
+          278,
+          1053,
+          1098.46875
+        ],
+        391
+      ],
+      "rightmost": {
+        "box": [
+          755,
+          726,
+          916,
+          740
+        ],
+        "textBox": [
+          756.921875,
+          726,
+          914.046875,
+          740
+        ],
+        "glyphRange": [
+          756.921875,
+          727,
+          848.90625,
+          739
+        ],
+        "size": "10.2246px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "booktabs-0-dual": {
+      "rendered": 4,
+      "textInk": [
+        583,
+        431,
+        519,
+        574
+      ],
+      "candidates": 4,
+      "angle": 0,
+      "zoom": 0.7169117647058824,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        310,
+        585,
+        757.046875
+      ],
+      "area": 91020,
+      "changed": 0,
+      "exterior": 4507,
+      "erased": 2401,
+      "newInk": 2106,
+      "source": 4153,
+      "residual": 0,
+      "translatedInk": 2107,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 4,
+      "expected": 4,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.7169117647058824",
+        "0.7169117647058824",
+        [
+          1045,
+          310,
+          1630,
+          1067.046875
+        ],
+        359
+      ],
+      "rightmost": {
+        "box": [
+          1354,
+          723,
+          1503,
+          737
+        ],
+        "textBox": [
+          1356,
+          723,
+          1500.984375,
+          737
+        ],
+        "glyphRange": [
+          1356,
+          724,
+          1440.875,
+          735
+        ],
+        "size": "9.43434px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "booktabs-90-inplace": {
+      "rendered": 4,
+      "textInk": [
+        677,
+        472,
+        589,
+        680
+      ],
+      "candidates": 4,
+      "angle": 90,
+      "zoom": 0.7784090909090909,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        371,
+        822,
+        635.171875
+      ],
+      "area": 107004,
+      "changed": 0,
+      "exterior": 5653,
+      "erased": 3239,
+      "newInk": 2414,
+      "source": 5249,
+      "residual": 0,
+      "translatedInk": 2418,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 4,
+      "expected": 4,
+      "visible": true,
+      "geometry": [
+        1261,
+        1320,
+        "1",
+        "0.7784090909090909",
+        "0.7784090909090909",
+        [
+          419,
+          371,
+          1241,
+          1006.171875
+        ],
+        298
+      ],
+      "rightmost": {
+        "box": [
+          1100,
+          452,
+          1114,
+          612
+        ],
+        "textBox": [
+          1100,
+          454.203125,
+          1114,
+          609.796875
+        ],
+        "glyphRange": [
+          1101,
+          454.203125,
+          1113,
+          546.375
+        ],
+        "size": "10.2436px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "booktabs-90-dual": {
+      "rendered": 4,
+      "textInk": [
+        400,
+        281,
+        342,
+        397
+      ],
+      "candidates": 4,
+      "angle": 90,
+      "zoom": 0.5539772727272727,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        462,
+        585,
+        452.03125
+      ],
+      "area": 54194,
+      "changed": 0,
+      "exterior": 2899,
+      "erased": 1482,
+      "newInk": 1417,
+      "source": 2704,
+      "residual": 0,
+      "translatedInk": 1420,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 4,
+      "expected": 4,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.5539772727272727",
+        "0.5539772727272727",
+        [
+          1045,
+          462,
+          1630,
+          914.03125
+        ],
+        207
+      ],
+      "rightmost": {
+        "box": [
+          1529,
+          519,
+          1540,
+          634
+        ],
+        "textBox": [
+          1529.0078125,
+          521.1328125,
+          1540.0078125,
+          631.8671875
+        ],
+        "glyphRange": [
+          1530.0078125,
+          521.1328125,
+          1539.0078125,
+          586.7578125
+        ],
+        "size": "7.29015px",
+        "spacing": "11px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "booktabs-180-inplace": {
+      "rendered": 4,
+      "textInk": [
+        700,
+        473,
+        619,
+        702
+      ],
+      "candidates": 4,
+      "angle": 180,
+      "zoom": 0.7769607843137255,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        278,
+        634,
+        820.46875
+      ],
+      "area": 106301,
+      "changed": 0,
+      "exterior": 5123,
+      "erased": 2630,
+      "newInk": 2493,
+      "source": 4532,
+      "residual": 0,
+      "translatedInk": 2494,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 4,
+      "expected": 4,
+      "visible": true,
+      "geometry": [
+        1073,
+        1320,
+        "1",
+        "0.7769607843137255",
+        "0.7769607843137255",
+        [
+          419,
+          278,
+          1053,
+          1098.46875
+        ],
+        391
+      ],
+      "rightmost": {
+        "box": [
+          813,
+          957,
+          972,
+          972
+        ],
+        "textBox": [
+          814.828125,
+          957,
+          970.140625,
+          972
+        ],
+        "glyphRange": [
+          878.15625,
+          959,
+          970.140625,
+          971
+        ],
+        "size": "10.2245px",
+        "spacing": "15px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "booktabs-180-dual": {
+      "rendered": 4,
+      "textInk": [
+        589,
+        407,
+        519,
+        578
+      ],
+      "candidates": 4,
+      "angle": 180,
+      "zoom": 0.7169117647058824,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        310,
+        585,
+        757.046875
+      ],
+      "area": 91020,
+      "changed": 0,
+      "exterior": 4494,
+      "erased": 2403,
+      "newInk": 2091,
+      "source": 4121,
+      "residual": 0,
+      "translatedInk": 2093,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 4,
+      "expected": 4,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.7169117647058824",
+        "0.7169117647058824",
+        [
+          1045,
+          310,
+          1630,
+          1067.046875
+        ],
+        359
+      ],
+      "rightmost": {
+        "box": [
+          1408,
+          937,
+          1555,
+          950
+        ],
+        "textBox": [
+          1409.828125,
+          937,
+          1553.140625,
+          950
+        ],
+        "glyphRange": [
+          1468.265625,
+          938,
+          1553.140625,
+          949
+        ],
+        "size": "9.43431px",
+        "spacing": "13px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "booktabs-270-inplace": {
+      "rendered": 4,
+      "textInk": [
+        689,
+        472,
+        591,
+        693
+      ],
+      "candidates": 4,
+      "angle": 270,
+      "zoom": 0.7784090909090909,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        371,
+        822,
+        635.171875
+      ],
+      "area": 107004,
+      "changed": 0,
+      "exterior": 5660,
+      "erased": 3220,
+      "newInk": 2440,
+      "source": 5249,
+      "residual": 0,
+      "translatedInk": 2445,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 4,
+      "expected": 4,
+      "visible": true,
+      "geometry": [
+        1261,
+        1320,
+        "1",
+        "0.7784090909090909",
+        "0.7784090909090909",
+        [
+          419,
+          371,
+          1241,
+          1006.171875
+        ],
+        298
+      ],
+      "rightmost": {
+        "box": [
+          868,
+          779,
+          882,
+          925
+        ],
+        "textBox": [
+          868.0078125,
+          780.8671875,
+          882.0078125,
+          923.1328125
+        ],
+        "glyphRange": [
+          869.0078125,
+          842.1640625,
+          881.0078125,
+          923.1328125
+        ],
+        "size": "10.1218px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 8
+      }
+    },
+    "booktabs-270-dual": {
+      "rendered": 4,
+      "textInk": [
+        403,
+        281,
+        346,
+        399
+      ],
+      "candidates": 4,
+      "angle": 270,
+      "zoom": 0.5539772727272727,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        462,
+        585,
+        452.03125
+      ],
+      "area": 54194,
+      "changed": 0,
+      "exterior": 2903,
+      "erased": 1477,
+      "newInk": 1426,
+      "source": 2705,
+      "residual": 0,
+      "translatedInk": 1429,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 4,
+      "expected": 4,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.5539772727272727",
+        "0.5539772727272727",
+        [
+          1045,
+          462,
+          1630,
+          914.03125
+        ],
+        207
+      ],
+      "rightmost": {
+        "box": [
+          1364,
+          752,
+          1375,
+          857
+        ],
+        "textBox": [
+          1364,
+          753.875,
+          1375,
+          855.125
+        ],
+        "glyphRange": [
+          1365,
+          797.515625,
+          1374,
+          855.125
+        ],
+        "size": "7.20347px",
+        "spacing": "11px",
+        "wrap": "pre",
+        "chars": 8
+      }
+    },
+    "tall-0-inplace": {
+      "rendered": 4,
+      "textInk": [
+        679,
+        470,
+        600,
+        679
+      ],
+      "candidates": 4,
+      "angle": 0,
+      "zoom": 0.7769607843137255,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        278,
+        634,
+        820.46875
+      ],
+      "area": 146224,
+      "changed": 0,
+      "exterior": 5074,
+      "erased": 2647,
+      "newInk": 2427,
+      "source": 4573,
+      "residual": 0,
+      "translatedInk": 2428,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 4,
+      "expected": 4,
+      "visible": true,
+      "geometry": [
+        1073,
+        1320,
+        "1",
+        "0.7769607843137255",
+        "0.7769607843137255",
+        [
+          419,
+          278,
+          1053,
+          1098.46875
+        ],
+        391
+      ],
+      "rightmost": {
+        "box": [
+          755,
+          809,
+          916,
+          823
+        ],
+        "textBox": [
+          756.921875,
+          809,
+          914.046875,
+          823
+        ],
+        "glyphRange": [
+          756.921875,
+          810,
+          848.90625,
+          822
+        ],
+        "size": "10.2246px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "tall-0-dual": {
+      "rendered": 4,
+      "textInk": [
+        583,
+        431,
+        519,
+        574
+      ],
+      "candidates": 4,
+      "angle": 0,
+      "zoom": 0.7169117647058824,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        310,
+        585,
+        757.046875
+      ],
+      "area": 124764,
+      "changed": 0,
+      "exterior": 4346,
+      "erased": 2242,
+      "newInk": 2104,
+      "source": 3896,
+      "residual": 0,
+      "translatedInk": 2107,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 4,
+      "expected": 4,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.7169117647058824",
+        "0.7169117647058824",
+        [
+          1045,
+          310,
+          1630,
+          1067.046875
+        ],
+        359
+      ],
+      "rightmost": {
+        "box": [
+          1354,
+          799,
+          1503,
+          813
+        ],
+        "textBox": [
+          1356,
+          799,
+          1500.984375,
+          813
+        ],
+        "glyphRange": [
+          1356,
+          800,
+          1440.875,
+          811
+        ],
+        "size": "9.43434px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "tall-90-inplace": {
+      "rendered": 4,
+      "textInk": [
+        677,
+        472,
+        589,
+        680
+      ],
+      "candidates": 4,
+      "angle": 90,
+      "zoom": 0.7784090909090909,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        371,
+        822,
+        635.171875
+      ],
+      "area": 146528,
+      "changed": 0,
+      "exterior": 5654,
+      "erased": 3239,
+      "newInk": 2415,
+      "source": 5249,
+      "residual": 0,
+      "translatedInk": 2418,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 4,
+      "expected": 4,
+      "visible": true,
+      "geometry": [
+        1261,
+        1320,
+        "1",
+        "0.7784090909090909",
+        "0.7784090909090909",
+        [
+          419,
+          371,
+          1241,
+          1006.171875
+        ],
+        298
+      ],
+      "rightmost": {
+        "box": [
+          1100,
+          452,
+          1114,
+          612
+        ],
+        "textBox": [
+          1100,
+          454.203125,
+          1114,
+          609.796875
+        ],
+        "glyphRange": [
+          1101,
+          454.203125,
+          1113,
+          546.375
+        ],
+        "size": "10.2436px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "tall-90-dual": {
+      "rendered": 4,
+      "textInk": [
+        400,
+        281,
+        342,
+        397
+      ],
+      "candidates": 4,
+      "angle": 90,
+      "zoom": 0.5539772727272727,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        462,
+        585,
+        452.03125
+      ],
+      "area": 74088,
+      "changed": 0,
+      "exterior": 2887,
+      "erased": 1470,
+      "newInk": 1417,
+      "source": 2695,
+      "residual": 0,
+      "translatedInk": 1420,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 4,
+      "expected": 4,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.5539772727272727",
+        "0.5539772727272727",
+        [
+          1045,
+          462,
+          1630,
+          914.03125
+        ],
+        207
+      ],
+      "rightmost": {
+        "box": [
+          1529,
+          519,
+          1540,
+          634
+        ],
+        "textBox": [
+          1529.0078125,
+          521.1328125,
+          1540.0078125,
+          631.8671875
+        ],
+        "glyphRange": [
+          1530.0078125,
+          521.1328125,
+          1539.0078125,
+          586.7578125
+        ],
+        "size": "7.29015px",
+        "spacing": "11px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "tall-180-inplace": {
+      "rendered": 4,
+      "textInk": [
+        700,
+        473,
+        619,
+        702
+      ],
+      "candidates": 4,
+      "angle": 180,
+      "zoom": 0.7769607843137255,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        278,
+        634,
+        820.46875
+      ],
+      "area": 145743,
+      "changed": 0,
+      "exterior": 5120,
+      "erased": 2628,
+      "newInk": 2492,
+      "source": 4530,
+      "residual": 0,
+      "translatedInk": 2494,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 4,
+      "expected": 4,
+      "visible": true,
+      "geometry": [
+        1073,
+        1320,
+        "1",
+        "0.7769607843137255",
+        "0.7769607843137255",
+        [
+          419,
+          278,
+          1053,
+          1098.46875
+        ],
+        391
+      ],
+      "rightmost": {
+        "box": [
+          813,
+          957,
+          972,
+          972
+        ],
+        "textBox": [
+          814.828125,
+          957,
+          970.140625,
+          972
+        ],
+        "glyphRange": [
+          878.15625,
+          959,
+          970.140625,
+          971
+        ],
+        "size": "10.2245px",
+        "spacing": "15px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "tall-180-dual": {
+      "rendered": 4,
+      "textInk": [
+        589,
+        407,
+        519,
+        578
+      ],
+      "candidates": 4,
+      "angle": 180,
+      "zoom": 0.7169117647058824,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        310,
+        585,
+        757.046875
+      ],
+      "area": 124320,
+      "changed": 0,
+      "exterior": 4339,
+      "erased": 2247,
+      "newInk": 2092,
+      "source": 3864,
+      "residual": 0,
+      "translatedInk": 2093,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 4,
+      "expected": 4,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.7169117647058824",
+        "0.7169117647058824",
+        [
+          1045,
+          310,
+          1630,
+          1067.046875
+        ],
+        359
+      ],
+      "rightmost": {
+        "box": [
+          1408,
+          937,
+          1555,
+          950
+        ],
+        "textBox": [
+          1409.828125,
+          937,
+          1553.140625,
+          950
+        ],
+        "glyphRange": [
+          1468.265625,
+          938,
+          1553.140625,
+          949
+        ],
+        "size": "9.43431px",
+        "spacing": "13px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "tall-270-inplace": {
+      "rendered": 4,
+      "textInk": [
+        689,
+        472,
+        591,
+        693
+      ],
+      "candidates": 4,
+      "angle": 270,
+      "zoom": 0.7784090909090909,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        371,
+        822,
+        635.171875
+      ],
+      "area": 146528,
+      "changed": 0,
+      "exterior": 5661,
+      "erased": 3220,
+      "newInk": 2441,
+      "source": 5249,
+      "residual": 0,
+      "translatedInk": 2445,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 4,
+      "expected": 4,
+      "visible": true,
+      "geometry": [
+        1261,
+        1320,
+        "1",
+        "0.7784090909090909",
+        "0.7784090909090909",
+        [
+          419,
+          371,
+          1241,
+          1006.171875
+        ],
+        298
+      ],
+      "rightmost": {
+        "box": [
+          951,
+          779,
+          965,
+          925
+        ],
+        "textBox": [
+          951.0078125,
+          780.8671875,
+          965.0078125,
+          923.1328125
+        ],
+        "glyphRange": [
+          952.0078125,
+          842.1640625,
+          964.0078125,
+          923.1328125
+        ],
+        "size": "10.1218px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 8
+      }
+    },
+    "tall-270-dual": {
+      "rendered": 4,
+      "textInk": [
+        403,
+        281,
+        346,
+        399
+      ],
+      "candidates": 4,
+      "angle": 270,
+      "zoom": 0.5539772727272727,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        462,
+        585,
+        452.03125
+      ],
+      "area": 74088,
+      "changed": 0,
+      "exterior": 2889,
+      "erased": 1464,
+      "newInk": 1425,
+      "source": 2695,
+      "residual": 0,
+      "translatedInk": 1429,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 4,
+      "expected": 4,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.5539772727272727",
+        "0.5539772727272727",
+        [
+          1045,
+          462,
+          1630,
+          914.03125
+        ],
+        207
+      ],
+      "rightmost": {
+        "box": [
+          1423,
+          752,
+          1434,
+          857
+        ],
+        "textBox": [
+          1423,
+          753.875,
+          1434,
+          855.125
+        ],
+        "glyphRange": [
+          1424,
+          797.515625,
+          1433,
+          855.125
+        ],
+        "size": "7.20347px",
+        "spacing": "11px",
+        "wrap": "pre",
+        "chars": 8
+      }
+    },
+    "sparse-0-inplace": {
+      "rendered": 2,
+      "textInk": [
+        679,
+        679
+      ],
+      "candidates": 2,
+      "angle": 0,
+      "zoom": 0.7769607843137255,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        278,
+        634,
+        820.46875
+      ],
+      "area": 146224,
+      "changed": 0,
+      "exterior": 2723,
+      "erased": 1366,
+      "newInk": 1357,
+      "source": 2421,
+      "residual": 0,
+      "translatedInk": 1358,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1073,
+        1320,
+        "1",
+        "0.7769607843137255",
+        "0.7769607843137255",
+        [
+          419,
+          278,
+          1053,
+          1098.46875
+        ],
+        391
+      ],
+      "rightmost": {
+        "box": [
+          755,
+          809,
+          916,
+          823
+        ],
+        "textBox": [
+          756.921875,
+          809,
+          914.046875,
+          823
+        ],
+        "glyphRange": [
+          756.921875,
+          810,
+          848.90625,
+          822
+        ],
+        "size": "10.2246px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "sparse-0-dual": {
+      "rendered": 2,
+      "textInk": [
+        583,
+        574
+      ],
+      "candidates": 2,
+      "angle": 0,
+      "zoom": 0.7169117647058824,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        310,
+        585,
+        757.046875
+      ],
+      "area": 124764,
+      "changed": 0,
+      "exterior": 2291,
+      "erased": 1137,
+      "newInk": 1154,
+      "source": 2056,
+      "residual": 0,
+      "translatedInk": 1157,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.7169117647058824",
+        "0.7169117647058824",
+        [
+          1045,
+          310,
+          1630,
+          1067.046875
+        ],
+        359
+      ],
+      "rightmost": {
+        "box": [
+          1354,
+          799,
+          1503,
+          813
+        ],
+        "textBox": [
+          1356,
+          799,
+          1500.984375,
+          813
+        ],
+        "glyphRange": [
+          1356,
+          800,
+          1440.875,
+          811
+        ],
+        "size": "9.43434px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "sparse-90-inplace": {
+      "rendered": 2,
+      "textInk": [
+        677,
+        680
+      ],
+      "candidates": 2,
+      "angle": 90,
+      "zoom": 0.7784090909090909,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        371,
+        822,
+        635.171875
+      ],
+      "area": 146528,
+      "changed": 0,
+      "exterior": 3009,
+      "erased": 1655,
+      "newInk": 1354,
+      "source": 2788,
+      "residual": 0,
+      "translatedInk": 1357,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1261,
+        1320,
+        "1",
+        "0.7784090909090909",
+        "0.7784090909090909",
+        [
+          419,
+          371,
+          1241,
+          1006.171875
+        ],
+        298
+      ],
+      "rightmost": {
+        "box": [
+          1100,
+          452,
+          1114,
+          612
+        ],
+        "textBox": [
+          1100,
+          454.203125,
+          1114,
+          609.796875
+        ],
+        "glyphRange": [
+          1101,
+          454.203125,
+          1113,
+          546.375
+        ],
+        "size": "10.2436px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "sparse-90-dual": {
+      "rendered": 2,
+      "textInk": [
+        400,
+        397
+      ],
+      "candidates": 2,
+      "angle": 90,
+      "zoom": 0.5539772727272727,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        462,
+        585,
+        452.03125
+      ],
+      "area": 74088,
+      "changed": 0,
+      "exterior": 1531,
+      "erased": 736,
+      "newInk": 795,
+      "source": 1431,
+      "residual": 0,
+      "translatedInk": 797,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.5539772727272727",
+        "0.5539772727272727",
+        [
+          1045,
+          462,
+          1630,
+          914.03125
+        ],
+        207
+      ],
+      "rightmost": {
+        "box": [
+          1529,
+          519,
+          1540,
+          634
+        ],
+        "textBox": [
+          1529.0078125,
+          521.1328125,
+          1540.0078125,
+          631.8671875
+        ],
+        "glyphRange": [
+          1530.0078125,
+          521.1328125,
+          1539.0078125,
+          586.7578125
+        ],
+        "size": "7.29015px",
+        "spacing": "11px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "sparse-180-inplace": {
+      "rendered": 2,
+      "textInk": [
+        700,
+        702
+      ],
+      "candidates": 2,
+      "angle": 180,
+      "zoom": 0.7769607843137255,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        278,
+        634,
+        820.46875
+      ],
+      "area": 145743,
+      "changed": 0,
+      "exterior": 2726,
+      "erased": 1325,
+      "newInk": 1401,
+      "source": 2394,
+      "residual": 0,
+      "translatedInk": 1402,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1073,
+        1320,
+        "1",
+        "0.7769607843137255",
+        "0.7769607843137255",
+        [
+          419,
+          278,
+          1053,
+          1098.46875
+        ],
+        391
+      ],
+      "rightmost": {
+        "box": [
+          813,
+          957,
+          972,
+          972
+        ],
+        "textBox": [
+          814.828125,
+          957,
+          970.140625,
+          972
+        ],
+        "glyphRange": [
+          878.15625,
+          959,
+          970.140625,
+          971
+        ],
+        "size": "10.2245px",
+        "spacing": "15px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "sparse-180-dual": {
+      "rendered": 2,
+      "textInk": [
+        589,
+        578
+      ],
+      "candidates": 2,
+      "angle": 180,
+      "zoom": 0.7169117647058824,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        310,
+        585,
+        757.046875
+      ],
+      "area": 124320,
+      "changed": 0,
+      "exterior": 2300,
+      "erased": 1133,
+      "newInk": 1167,
+      "source": 2043,
+      "residual": 0,
+      "translatedInk": 1167,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.7169117647058824",
+        "0.7169117647058824",
+        [
+          1045,
+          310,
+          1630,
+          1067.046875
+        ],
+        359
+      ],
+      "rightmost": {
+        "box": [
+          1408,
+          937,
+          1555,
+          950
+        ],
+        "textBox": [
+          1409.828125,
+          937,
+          1553.140625,
+          950
+        ],
+        "glyphRange": [
+          1468.265625,
+          938,
+          1553.140625,
+          949
+        ],
+        "size": "9.43431px",
+        "spacing": "13px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "sparse-270-inplace": {
+      "rendered": 2,
+      "textInk": [
+        689,
+        693
+      ],
+      "candidates": 2,
+      "angle": 270,
+      "zoom": 0.7784090909090909,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        371,
+        822,
+        635.171875
+      ],
+      "area": 146528,
+      "changed": 0,
+      "exterior": 3009,
+      "erased": 1631,
+      "newInk": 1378,
+      "source": 2788,
+      "residual": 0,
+      "translatedInk": 1382,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1261,
+        1320,
+        "1",
+        "0.7784090909090909",
+        "0.7784090909090909",
+        [
+          419,
+          371,
+          1241,
+          1006.171875
+        ],
+        298
+      ],
+      "rightmost": {
+        "box": [
+          951,
+          509,
+          965,
+          670
+        ],
+        "textBox": [
+          951.0078125,
+          510.7890625,
+          965.0078125,
+          668.2109375
+        ],
+        "glyphRange": [
+          952.0078125,
+          576.0390625,
+          964.0078125,
+          668.2109375
+        ],
+        "size": "10.2436px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "sparse-270-dual": {
+      "rendered": 2,
+      "textInk": [
+        403,
+        399
+      ],
+      "candidates": 2,
+      "angle": 270,
+      "zoom": 0.5539772727272727,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        462,
+        585,
+        452.03125
+      ],
+      "area": 74088,
+      "changed": 0,
+      "exterior": 1529,
+      "erased": 730,
+      "newInk": 799,
+      "source": 1431,
+      "residual": 0,
+      "translatedInk": 802,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 2,
+      "expected": 2,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.5539772727272727",
+        "0.5539772727272727",
+        [
+          1045,
+          462,
+          1630,
+          914.03125
+        ],
+        207
+      ],
+      "rightmost": {
+        "box": [
+          1423,
+          559,
+          1434,
+          675
+        ],
+        "textBox": [
+          1423,
+          560.984375,
+          1434,
+          673.015625
+        ],
+        "glyphRange": [
+          1424,
+          607.390625,
+          1433,
+          673.015625
+        ],
+        "size": "7.29017px",
+        "spacing": "11px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "separators-0-inplace": {
+      "rendered": 6,
+      "textInk": [
+        679,
+        470,
+        600,
+        679,
+        791,
+        801
+      ],
+      "candidates": 6,
+      "angle": 0,
+      "zoom": 0.7769607843137255,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        278,
+        634,
+        820.46875
+      ],
+      "area": 43290,
+      "changed": 0,
+      "exterior": 8329,
+      "erased": 4314,
+      "newInk": 4015,
+      "source": 7588,
+      "residual": 0,
+      "translatedInk": 4020,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 6,
+      "expected": 6,
+      "visible": true,
+      "geometry": [
+        1073,
+        1320,
+        "1",
+        "0.7769607843137255",
+        "0.7769607843137255",
+        [
+          419,
+          278,
+          1053,
+          1098.46875
+        ],
+        391
+      ],
+      "rightmost": {
+        "box": [
+          754,
+          954,
+          924,
+          968
+        ],
+        "textBox": [
+          755.890625,
+          954,
+          922.09375,
+          968
+        ],
+        "glyphRange": [
+          755.890625,
+          955,
+          868.3125,
+          967
+        ],
+        "size": "10.2246px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 11
+      }
+    },
+    "separators-0-dual": {
+      "rendered": 6,
+      "textInk": [
+        583,
+        431,
+        519,
+        574,
+        680,
+        693
+      ],
+      "candidates": 6,
+      "angle": 0,
+      "zoom": 0.7169117647058824,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        310,
+        585,
+        757.046875
+      ],
+      "area": 36408,
+      "changed": 0,
+      "exterior": 6814,
+      "erased": 3335,
+      "newInk": 3479,
+      "source": 5981,
+      "residual": 0,
+      "translatedInk": 3480,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 6,
+      "expected": 6,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.7169117647058824",
+        "0.7169117647058824",
+        [
+          1045,
+          310,
+          1630,
+          1067.046875
+        ],
+        359
+      ],
+      "rightmost": {
+        "box": [
+          1354,
+          933,
+          1511,
+          947
+        ],
+        "textBox": [
+          1355.8125,
+          933,
+          1509.171875,
+          947
+        ],
+        "glyphRange": [
+          1355.8125,
+          934,
+          1459.546875,
+          945
+        ],
+        "size": "9.43433px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 11
+      }
+    },
+    "separators-90-inplace": {
+      "rendered": 6,
+      "textInk": [
+        694,
+        474,
+        589,
+        680,
+        805,
+        815
+      ],
+      "candidates": 6,
+      "angle": 90,
+      "zoom": 0.7784090909090909,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        371,
+        822,
+        635.171875
+      ],
+      "area": 43862,
+      "changed": 0,
+      "exterior": 8965,
+      "erased": 4912,
+      "newInk": 4053,
+      "source": 8344,
+      "residual": 0,
+      "translatedInk": 4057,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 6,
+      "expected": 6,
+      "visible": true,
+      "geometry": [
+        1261,
+        1320,
+        "1",
+        "0.7784090909090909",
+        "0.7784090909090909",
+        [
+          419,
+          371,
+          1241,
+          1006.171875
+        ],
+        298
+      ],
+      "rightmost": {
+        "box": [
+          1089,
+          452,
+          1104,
+          612
+        ],
+        "textBox": [
+          1089,
+          454.203125,
+          1104,
+          609.796875
+        ],
+        "glyphRange": [
+          1091,
+          454.203125,
+          1103,
+          546.375
+        ],
+        "size": "10.2436px",
+        "spacing": "15px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "separators-90-dual": {
+      "rendered": 6,
+      "textInk": [
+        400,
+        281,
+        342,
+        397,
+        467,
+        471
+      ],
+      "candidates": 6,
+      "angle": 90,
+      "zoom": 0.5539772727272727,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        462,
+        585,
+        452.03125
+      ],
+      "area": 21952,
+      "changed": 0,
+      "exterior": 4533,
+      "erased": 2177,
+      "newInk": 2356,
+      "source": 4182,
+      "residual": 0,
+      "translatedInk": 2358,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 6,
+      "expected": 6,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.5539772727272727",
+        "0.5539772727272727",
+        [
+          1045,
+          462,
+          1630,
+          914.03125
+        ],
+        207
+      ],
+      "rightmost": {
+        "box": [
+          1521,
+          519,
+          1533,
+          634
+        ],
+        "textBox": [
+          1521.0078125,
+          521.1328125,
+          1533.0078125,
+          631.8671875
+        ],
+        "glyphRange": [
+          1523.0078125,
+          521.1328125,
+          1532.0078125,
+          586.7578125
+        ],
+        "size": "7.29015px",
+        "spacing": "12px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "separators-180-inplace": {
+      "rendered": 6,
+      "textInk": [
+        700,
+        473,
+        619,
+        702,
+        829,
+        835
+      ],
+      "candidates": 6,
+      "angle": 180,
+      "zoom": 0.7769607843137255,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        278,
+        634,
+        820.46875
+      ],
+      "area": 43290,
+      "changed": 0,
+      "exterior": 8439,
+      "erased": 4286,
+      "newInk": 4153,
+      "source": 7543,
+      "residual": 0,
+      "translatedInk": 4158,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 6,
+      "expected": 6,
+      "visible": true,
+      "geometry": [
+        1073,
+        1320,
+        "1",
+        "0.7769607843137255",
+        "0.7769607843137255",
+        [
+          419,
+          278,
+          1053,
+          1098.46875
+        ],
+        391
+      ],
+      "rightmost": {
+        "box": [
+          813,
+          947,
+          972,
+          962
+        ],
+        "textBox": [
+          814.828125,
+          947,
+          970.140625,
+          962
+        ],
+        "glyphRange": [
+          878.15625,
+          949,
+          970.140625,
+          961
+        ],
+        "size": "10.2245px",
+        "spacing": "15px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "separators-180-dual": {
+      "rendered": 6,
+      "textInk": [
+        589,
+        407,
+        519,
+        578,
+        689,
+        713
+      ],
+      "candidates": 6,
+      "angle": 180,
+      "zoom": 0.7169117647058824,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        310,
+        585,
+        757.046875
+      ],
+      "area": 36408,
+      "changed": 0,
+      "exterior": 6814,
+      "erased": 3320,
+      "newInk": 3494,
+      "source": 5921,
+      "residual": 0,
+      "translatedInk": 3495,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 6,
+      "expected": 6,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.7169117647058824",
+        "0.7169117647058824",
+        [
+          1045,
+          310,
+          1630,
+          1067.046875
+        ],
+        359
+      ],
+      "rightmost": {
+        "box": [
+          1408,
+          927,
+          1555,
+          941
+        ],
+        "textBox": [
+          1409.828125,
+          927,
+          1553.140625,
+          941
+        ],
+        "glyphRange": [
+          1468.265625,
+          929,
+          1553.140625,
+          940
+        ],
+        "size": "9.43431px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 9
+      }
+    },
+    "separators-270-inplace": {
+      "rendered": 6,
+      "textInk": [
+        691,
+        471,
+        591,
+        693,
+        810,
+        817
+      ],
+      "candidates": 6,
+      "angle": 270,
+      "zoom": 0.7784090909090909,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        419,
+        371,
+        822,
+        635.171875
+      ],
+      "area": 43862,
+      "changed": 0,
+      "exterior": 8962,
+      "erased": 4899,
+      "newInk": 4063,
+      "source": 8344,
+      "residual": 0,
+      "translatedInk": 4073,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 6,
+      "expected": 6,
+      "visible": true,
+      "geometry": [
+        1261,
+        1320,
+        "1",
+        "0.7784090909090909",
+        "0.7784090909090909",
+        [
+          419,
+          371,
+          1241,
+          1006.171875
+        ],
+        298
+      ],
+      "rightmost": {
+        "box": [
+          1096,
+          747,
+          1110,
+          925
+        ],
+        "textBox": [
+          1096.0078125,
+          749.0703125,
+          1110.0078125,
+          922.9296875
+        ],
+        "glyphRange": [
+          1097.0078125,
+          810.1796875,
+          1109.0078125,
+          922.9296875
+        ],
+        "size": "10.2547px",
+        "spacing": "14px",
+        "wrap": "pre",
+        "chars": 11
+      }
+    },
+    "separators-270-dual": {
+      "rendered": 6,
+      "textInk": [
+        396,
+        281,
+        346,
+        399,
+        471,
+        464
+      ],
+      "candidates": 6,
+      "angle": 270,
+      "zoom": 0.5539772727272727,
+      "chartInk": 0,
+      "chartMasks": 0,
+      "unstable": 0,
+      "ruleInk": 0,
+      "ruleDamage": 0,
+      "unrelated": 0,
+      "clipped": 0,
+      "rect": [
+        1045,
+        462,
+        585,
+        452.03125
+      ],
+      "area": 21952,
+      "changed": 0,
+      "exterior": 4528,
+      "erased": 2174,
+      "newInk": 2354,
+      "source": 4182,
+      "residual": 0,
+      "translatedInk": 2357,
+      "markers": 0,
+      "orphan": 0,
+      "examples": [],
+      "lines": 6,
+      "expected": 6,
+      "visible": true,
+      "geometry": [
+        1650,
+        1320,
+        "2",
+        "0.5539772727272727",
+        "0.5539772727272727",
+        [
+          1045,
+          462,
+          1630,
+          914.03125
+        ],
+        207
+      ],
+      "rightmost": {
+        "box": [
+          1526,
+          729,
+          1538,
+          857
+        ],
+        "textBox": [
+          1526.0078125,
+          731.1328125,
+          1538.0078125,
+          854.8671875
+        ],
+        "glyphRange": [
+          1527.0078125,
+          774.6640625,
+          1536.0078125,
+          854.8671875
+        ],
+        "size": "7.29804px",
+        "spacing": "12px",
+        "wrap": "pre",
+        "chars": 11
+      }
+    }
+  },
+  "before": {
+    "default": "16 passed (16)\n      Tests  171 passed (171)\n   Start at  11:36:22\n   Duration  118.67s (transform 1.19s, setup 0ms, import 2.22s, tests 135.25s, environment 1ms)",
+    "old337": [
+      "settings geometry 640,337,306.0625,306.0625,220.0625,306,640,640",
+      "Received: \"Error: settings overflow settings 0,306.0625,640,306.0625 header 306.0625 dock 220.0625,306 scroll 640\""
+    ],
+    "transition": [
+      "Progress { height: 1165, notice: '文献库暂时无法更新' }",
+      "Capture { height: 1163, notice: '文献库暂时无法更新' }",
+      "Capture { height: 1196 }",
+      "Expected: \"[\"1\",0.7769607843137255,[[674,1163,419,294.5,634,820.46875]]]\"",
+      "Received: \"[\"1\",0.7769607843137255,[[674,1196,419,278,634,820.46875]]]\""
+    ]
+  }
+}

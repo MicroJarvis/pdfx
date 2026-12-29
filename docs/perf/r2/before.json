@@ -1,0 +1,187 @@
+{
+  "angles.pdf": [
+    "174f8939a599ee8c33d33ab0e19ad0f271c91ed448d5fe6bc8f42801c9eb55ee",
+    23769,
+    1798474261289886732
+  ],
+  "long.pdf": [
+    "3aaa071150dc6b5b1ca00f4ebe10c315269129c8c7a2dff55a903fb82b76a131",
+    6964789,
+    1798474261254537018
+  ],
+  "mixed.pdf": [
+    "a0678c48bf49f24cab7eaeb9139292298bd33b1b048ec83014503c5d34f12c08",
+    1445140,
+    1798474261237208871
+  ],
+  "paper.pdf": [
+    "6fc8d666de4f9bdb0461154b7d3b780465d845519f2de178df603d15b9c0909f",
+    101812,
+    1798474261233647324
+  ],
+  "scan.pdf": [
+    "85501edbc90c0df9fa01e04d08cfe6e9e9402b8a1937e9445e2f74bf8f579b8e",
+    67184573,
+    1798474261273127126
+  ],
+  "ten.pdf": [
+    "abe049cbbf64501d8e317577de37a26b05ffa3aa87f5011e983211985e6357f7",
+    3278198,
+    1798474261289512148
+  ],
+  "tests/abstract.pdf": [
+    "501648f6ee490dc303b2a616624df59d496b53a244d3f16a897f86336f43d4e9",
+    5655,
+    1798472614880024377
+  ],
+  "tests/access/quartz-empty-allow.pdf": [
+    "1903c6365554373ab1baf42d6c64578c1a4da67664060bcf6889d8f58213e84d",
+    1360,
+    1798472614880886252
+  ],
+  "tests/access/quartz-empty-deny.pdf": [
+    "155114d3d8ffb7a8440c260218a7225e2097e6ffff53f027ec0bb2d56233d308",
+    1376,
+    1798472614880986086
+  ],
+  "tests/access/quartz-plain.pdf": [
+    "dc1239bdf92d3592b1a9ef5b445caf8cffd67c17d2c8fc75b6dc7ffb270ba9c5",
+    829,
+    1798472614881115044
+  ],
+  "tests/access/quartz-user-allow.pdf": [
+    "822461ec41c308fffbf27e79c275e13196a48634996a24d837f0f779730f016a",
+    1361,
+    1798472614881260378
+  ],
+  "tests/access/quartz-user-deny.pdf": [
+    "ec9955c364d47468d42bb2ff5682c1cf62278171e774c3ebb8ff351bc266b9ae",
+    1362,
+    1798472614881377878
+  ],
+  "tests/access/reportlab-empty-allow.pdf": [
+    "7beef756cd0c263f13ecb968932d832bad22a094677784407a2d5e1869356229",
+    1852,
+    1798472614881496128
+  ],
+  "tests/access/reportlab-empty-deny.pdf": [
+    "8443149d6b52f968ad224edebf6a032c167b1812b2e3ca68694fcd7dedf42c01",
+    1780,
+    1798472614881597170
+  ],
+  "tests/access/reportlab-plain.pdf": [
+    "c50e8b0edafd8cfc211ee03e985b571b0b041d95a8baa5d8a13c8de21056b5b3",
+    1336,
+    1798472614881689836
+  ],
+  "tests/access/reportlab-user-allow.pdf": [
+    "3c6d5d0cb88e61c5a0a4c8ddaff87c845b8608d36fba997ba3ff10470a5866fd",
+    1794,
+    1798472614881814711
+  ],
+  "tests/access/reportlab-user-deny.pdf": [
+    "247ca9cab92eb45f3ae5175b0afb1ed1acadd52bd8ed830386d6de5c3fffa42d",
+    1811,
+    1798472614881931003
+  ],
+  "tests/adjacent.pdf": [
+    "6555a353d98864594d36826cc3972a7f329dae9facdd8bc0076684beb3cd1da9",
+    3331,
+    1798472614882141545
+  ],
+  "tests/annual.pdf": [
+    "39ec7f657321c642e3e295f2f2fef1aba7f2c7bfd9c11e3f62291a6e6f300c4a",
+    2687,
+    1798472614893217429
+  ],
+  "tests/bracketBody.pdf": [
+    "7abff90140f9b5e3c9e1589deeea3f5fd3953d94f87609f22db232e117a0ddcc",
+    2713,
+    1798472614893483512
+  ],
+  "tests/compact.pdf": [
+    "672d70ee8cadd57040f7b6c2ab11b6e66ae32d9c4e7aab56266aaaa736436b08",
+    2871,
+    1798472614895014722
+  ],
+  "tests/constant.pdf": [
+    "04fbf39c8e93a76b28df952ea32d40eb959ccc623c4399fb1688e3f3831f7273",
+    5001,
+    1798472614895130722
+  ],
+  "tests/control.pdf": [
+    "644f255e1aad8643e96d83052845d9a5c9819bdbf4874b5e7b983d295b3319e8",
+    5747,
+    1798472614895658555
+  ],
+  "tests/cycle.pdf": [
+    "998d5be73174714314ea88635de5b56c6b2231a4e89df6983ac195a9391d60c5",
+    5037,
+    1798472614895810014
+  ],
+  "tests/footers.pdf": [
+    "81f159973434d50ca55a746d582bd5150df27042c2c448b5fe453eb595f651de",
+    1835,
+    1798472614895916056
+  ],
+  "tests/interior.pdf": [
+    "ab9131b6ca6d93bf5670ef31fed35b1dc125708f9ea2b329af3accf17c34db94",
+    2691,
+    1798472614896856765
+  ],
+  "tests/margins-long.pdf": [
+    "22c7713804c0275d39524223233fce77f7e8aebb2f51348795420198603fc9d2",
+    52284,
+    1798472614897117223
+  ],
+  "tests/odd.pdf": [
+    "bf33025d655651388d2f600c27a6cb52f1c8146b24ac353d3b0fd963d22e0eb6",
+    30910,
+    1798472614897821265
+  ],
+  "tests/paper.pdf": [
+    "6fc8d666de4f9bdb0461154b7d3b780465d845519f2de178df603d15b9c0909f",
+    101812,
+    1798472614898284474
+  ],
+  "tests/plain.pdf": [
+    "b9fbff32fd5932616a19645a8264a2eb6bb3d010071d506a0b6be7a34da7ff64",
+    2891,
+    1798472614898396307
+  ],
+  "tests/ref.pdf": [
+    "cc64d34b9c9504fd5c81d42928eda712ac35e565c53798bb9238a0762785eb39",
+    2899,
+    1798472614899920725
+  ],
+  "tests/revisions.pdf": [
+    "3f01c4feecafacd76ef85de0a6efb2af81ea4e702c7601574757f04e0e914401",
+    976,
+    1798472614900029059
+  ],
+  "tests/rotations.pdf": [
+    "426377988a1ac61fb58b5e0b323b22216f5853e0ccee2c9d6988a891fe286a2a",
+    3302,
+    1798472614900131725
+  ],
+  "tests/small.pdf": [
+    "953e000737ce2fdb3890c80a317c93bbe6b2281e83e5da2f5235650a1c174aab",
+    3571,
+    1798472614900339850
+  ],
+  "tests/spaced.pdf": [
+    "ce520b0015c6f400a45615e8e347ff8bd6878aff0de503b77312355ae5bae96f",
+    3351,
+    1798472614900450059
+  ],
+  "tests/units.pdf": [
+    "063c0ec9d6032b5b859fad658fae478809901e2572fdcc79d347e7a93f2606d4",
+    1068,
+    1798472614901795768
+  ],
+  "tests/yearGap.pdf": [
+    "b19210a9cc0b55df258a7ae8fbc30d5b820faa1eb600805f68103ae0c467e132",
+    2687,
+    1798472614901921518
+  ]
+}
