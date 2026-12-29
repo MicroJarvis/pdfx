@@ -276,7 +276,10 @@ const PageTile = memo(function PageTile({ doc, tile, view, schedule, retry, fail
         if (abort.signal.aborted) return;
         canvas.width = image.width;
         canvas.height = image.height;
-        canvas.getContext("2d", { alpha: false })!.putImageData(image, 0, 0);
+        // Tiles are uploaded as raw pixels and sampled by paperColors for
+        // every translated line. Prefer a CPU-readable surface to repeated
+        // synchronous GPU readbacks. The backing dimensions stay unchanged.
+        canvas.getContext("2d", { alpha: false, willReadFrequently: true })!.putImageData(image, 0, 0);
         painted.current = view;
         canvas.dataset.view = String(view.viewRev);
         // putImageData copies synchronously. Discard the single-use IPC

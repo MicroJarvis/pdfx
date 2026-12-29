@@ -6,7 +6,9 @@
   const writing = new Set();
   let seq = 0, failure;
   function record(...fields) {
-    const report = "TRACE " + JSON.stringify([++seq,performance.now(),...fields]);
+    send("TRACE " + JSON.stringify([++seq,performance.now(),...fields]));
+  }
+  function send(report) {
     const sent = window.__TAURI_INTERNALS__.invoke("smoke_exit",{report,passed:null});
     writing.add(sent);
     sent.catch(e => { failure = String(e); }).finally(() => writing.delete(sent));
@@ -29,10 +31,30 @@
       return buffer;
     }, error => { record("reject",id,cmd); throw error; });
   };
+  function diagnostic(...detail) {
+    send("PROBE " + JSON.stringify([performance.now(),...detail]));
+  }
+  document.addEventListener("visibilitychange",()=>diagnostic("visibility",document.visibilityState));
+  const get = CanvasRenderingContext2D.prototype.getImageData;
+  let first=true;
+  CanvasRenderingContext2D.prototype.getImageData = function(...args) {
+    const t=performance.now();
+    const data=get.apply(this,args);
+    const elapsed=performance.now()-t;
+    if (first || elapsed>=16) {
+      diagnostic("read",elapsed,this.getContextAttributes?.().willReadFrequently,
+        this.canvas.closest("section")?.dataset.page,this.canvas.dataset.view);
+      first=false;
+    }
+    return data;
+  };
   const put = CanvasRenderingContext2D.prototype.putImageData;
   CanvasRenderingContext2D.prototype.putImageData = function(image,...args) {
     const id = buffers.get(image.data.buffer);
+    const t=performance.now();
     const result = put.call(this,image,...args);
+    const elapsed=performance.now()-t;
+    if (elapsed>=16) diagnostic("write",elapsed,id);
     const c = this.canvas;
     // PageTile stamps data-view synchronously after putImageData.
     if (c.closest("main.viewport")) queueMicrotask(() => {

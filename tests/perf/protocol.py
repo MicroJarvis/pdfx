@@ -72,7 +72,7 @@ def collect(out,key,plan,sample,visible=False):
     file=out/(key+'.json')
     assert not file.exists()
     verify(out)
-    wait_for_idle()
+    wait_for_idle(30 if plan in ("endurance","desktop") else 0)
     state=desktop_state if visible else screen
     initial=state()
     print('Starting',out.name,key,initial,flush=True)
@@ -84,9 +84,16 @@ def collect(out,key,plan,sample,visible=False):
     return record
 
 
-def wait_for_idle():
+def wait_for_idle(quiet=0):
     deadline=time.monotonic()+900
-    while compiler_count():
+    # A brief gap between compiler processes is not an idle baseline.
+    # Do not pause, restart or truncate a sweep after its clock starts.
+    since=time.monotonic()
+    while True:
+        if compiler_count():
+            since=time.monotonic()
+        elif time.monotonic()-since>=quiet:
+            return
         if time.monotonic()>deadline:
             raise RuntimeError('Compiler still active')
         time.sleep(1)
