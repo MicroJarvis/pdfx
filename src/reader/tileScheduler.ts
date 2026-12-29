@@ -2,7 +2,7 @@
 // Queued tiles disappear on unmount before crossing IPC.
 export function scheduler() {
   let active = 0;
-  const queue = new Map<HTMLCanvasElement, () => Promise<void>>();
+  const queue = new Map<HTMLCanvasElement, { run: () => Promise<void>; queuedAt: number }>();
   function pump(afterLongTask = false) {
     if (active >= 2 || !queue.size) return;
     // Read each candidate at most once. Prefer the actual scrollport, even
@@ -33,21 +33,22 @@ export function scheduler() {
     }
     // Keep one slot available for visible work while prefetching.
     if (!canvas || (active && best >= 0)) return;
-    // A slow upload can leave input queued behind the promise reaction.
-    // Yield one event-loop turn before speculative IPC, then measure again.
-    // Visible work and normal completions never wait for this timer.
-    if (afterLongTask && best >= 0) {
+    const { run, queuedAt } = queue.get(canvas)!;
+    // A blocked upload can leave scroll input queued behind the promise
+    // reaction. Even a visible tile may be from a stale layout after a
+    // long stall. Let queued input run once, then measure again. Fresh
+    // visible work from a new scroll still dispatches immediately.
+    if (afterLongTask && (best >= 0 || performance.now() - queuedAt >= 250)) {
       setTimeout(pump, 0);
       return;
     }
-    const run = queue.get(canvas)!;
     queue.delete(canvas);
     active++;
     const start = performance.now();
     void run().finally(() => { active--; pump(performance.now() - start >= 50); });
   }
   const enqueue = (canvas: HTMLCanvasElement, run: () => Promise<void>) => {
-    queue.set(canvas, run);
+    queue.set(canvas, { run, queuedAt: performance.now() });
     queueMicrotask(pump);
     return () => queue.delete(canvas);
   };

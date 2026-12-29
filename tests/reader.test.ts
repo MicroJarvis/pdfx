@@ -472,3 +472,32 @@ it("rechecks pending input before prefetch after a slow upload without delaying 
     vi.useRealTimers();
   }
 });
+
+it("rechecks old visible tiles after a stalled upload and still paints a retained target", async () => {
+  vi.useFakeTimers();
+  try {
+    const schedule = scheduler();
+    const viewport = { clientHeight: 678, clientWidth: 881, getBoundingClientRect: () => ({ top: 0, left: 0 }) };
+    const tile = () => ({
+      isConnected: true, closest: () => viewport,
+      getBoundingClientRect: () => ({ top: 0, bottom: 512, left: 0, right: 512 }),
+    } as unknown as HTMLCanvasElement);
+    const calls: string[] = [];
+    let finish!: () => void;
+    const busy = new Promise<void>(resolve => { finish = resolve; });
+    schedule(tile(), () => busy);
+    schedule(tile(), () => busy);
+    const remove = schedule(tile(), async () => { calls.push("obsolete"); });
+    schedule(tile(), async () => { calls.push("retained"); });
+    await Promise.resolve();
+    vi.advanceTimersByTime(1175);
+    finish();
+    await busy;
+    expect(calls).toEqual([]);
+    expect(remove()).toBe(true);
+    await vi.runAllTimersAsync();
+    expect(calls).toEqual(["retained"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
