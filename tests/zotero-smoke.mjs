@@ -92,7 +92,19 @@ async function run(direction) {
   try {
     const outputs = [];
     for (const phase of ["create", "restart"]) {
-      const app = spawn("target/debug/pdfx", [], { env: {
+      if (phase === "restart") {
+        // Legacy rows bypass today's edit validation. Exercise real IPC, including
+        // both record serialization and a snippet from the pre-existing index.
+        const values = ["Note `/usr/local/share/demo/secret.pdf`", "路径为/data/demo/secret.pdf"];
+        for (const [i, value] of values.entries()) {
+          execFileSync("sqlite3", [join(root, "cache", "papers.sqlite")], { input: `
+            INSERT INTO papers(doc_id,path,title,user_title,author,author_custom,venue,tags,body_text,
+              page_index,page_count,first_opened,last_opened,offline,metadata_done)
+            VALUES('sha256:${String(i).repeat(64)}','legacy${i}.pdf','Old','${value}','${value}',1,'${value}',
+              '${JSON.stringify([value,"one,two","IEEE/ACM"])}','redtest ${value}',0,1,1,1,1,1);` });
+        }
+      }
+      const app = spawn(join(process.env.CARGO_TARGET_DIR || "target", "debug", "pdfx"), [], { env: {
         ...process.env, DYLD_INSERT_LIBRARIES: observer, HOME: root, CFFIXED_USER_HOME: root, PDFX_SETTINGS_PATH: settings,
         PDFX_SMOKE_PROFILE: profile, PDFX_SMOKE_FIXTURE: "zotero", PDFX_SMOKE_ROOT: root,
         PDFX_MOCK_PORT: api.address().port, PDFX_SMOKE_MODE: direction + "-" + phase,

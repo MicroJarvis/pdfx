@@ -1,4 +1,17 @@
 use super::safe;
+use pdfx_paper::Glyph;
+
+/// PDFium can coalesce consecutive blanks into one glyph, or generate a
+/// logical space with no glyph for a TJ offset. Compare with the measured
+/// space advance or ink height, not a fixed page-coordinate distance.
+pub(super) fn column_gap(prev: &Glyph, next: &Glyph) -> bool {
+    let gap = next.bbox[0] - prev.bbox[2];
+    if prev.ch.is_whitespace() {
+        gap > (prev.bbox[2] - prev.bbox[0]) * 0.7
+    } else {
+        gap > (next.bbox[3] - next.bbox[1]).max(prev.bbox[3] - prev.bbox[1])
+    }
+}
 
 fn particle(s: &str) -> bool {
     matches!(
@@ -142,6 +155,24 @@ pub fn first_author(input: &str) -> Option<String> {
     if !safe(line) || line.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
     }
+    // Only end a column after a plausible complete name. Extra spacing
+    // inside a name or after a surname particle is not a list delimiter.
+    for (i, _) in line.match_indices(['\t', ' ']) {
+        let (left, right) = line.split_at(i);
+        if (right.starts_with('\t') || right.starts_with("  "))
+            && left
+                .split_whitespace()
+                .filter(|w| !particle(w))
+                .take(2)
+                .count()
+                == 2
+            && !left.split_whitespace().next_back().is_some_and(particle)
+            && right.split_whitespace().take(2).count() == 2
+        {
+            line = left.trim_end();
+            break;
+        }
+    }
     // A group credit may precede the byline in the Info author list.
     let line = line
         .split([';', '；', '&'])
@@ -266,7 +297,10 @@ pub(super) fn byline(line: &str) -> Option<String> {
     }
     if !(2..=4).contains(&words.len())
         || words.iter().any(|s| !s.starts_with(char::is_uppercase))
-        || (words.len() == 4 && words.iter().all(|s| s.len() > 2))
+        || (words.len() == 4
+            && words
+                .iter()
+                .all(|s| s.chars().count() >= 2 && !s.ends_with('.')))
         || author.contains(['(', ')'])
     {
         return None;

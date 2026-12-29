@@ -128,19 +128,53 @@ fn canonical(line: &str) -> Option<String> {
     if let Some((_, name)) = ALIASES.iter().find(|(key, _)| lower.contains(key)) {
         return Some((*name).to_owned());
     }
-    let words = line.split(|c: char| !c.is_ascii_alphanumeric());
-    for word in words {
-        match word {
-            "CVPR" | "ICCV" | "ECCV" | "NeurIPS" | "NIPS" | "ICML" | "ICLR" | "SIGGRAPH"
-            | "AAAI" | "IJCAI" | "ACL" | "EMNLP" | "NAACL" | "KDD" | "WWW" | "OSDI" | "SOSP"
-            | "IJCV" | "Nature" | "Science" | "JMLR" | "TMLR" => return Some(word.into()),
-            "TPAMI" => return Some("IEEE TPAMI".into()),
-            "TOG" => return Some("ACM TOG".into()),
-            "NEURIPS" => return Some("NeurIPS".into()),
-            _ => {}
-        }
+    line.split(|c: char| !c.is_alphanumeric() && c != '-')
+        .find_map(|w| match w {
+            "Nature" | "Science" | "WWW" => Some(w),
+            _ => acronym(w).or_else(|| w.split('-').find_map(acronym)),
+        })
+        .map(str::to_owned)
+}
+
+fn acronym(word: &str) -> Option<&str> {
+    match word {
+        "CVPR" | "ICCV" | "ECCV" | "NeurIPS" | "NIPS" | "ICML" | "ICLR" | "SIGGRAPH" | "AAAI"
+        | "IJCAI" | "ACL" | "EMNLP" | "NAACL" | "NAACL-HLT" | "KDD" | "OSDI" | "SOSP" | "IJCV"
+        | "JMLR" | "TMLR" => Some(word),
+        "TPAMI" => Some("IEEE TPAMI"),
+        "TOG" => Some("ACM TOG"),
+        "NEURIPS" => Some("NeurIPS"),
+        _ => None,
     }
-    None
+}
+
+/// PDFium may lose the spaces around an acronym. Only repair whole
+/// recognized tokens, never ordinary words containing a venue or a year.
+pub(super) fn publication_line(line: &str) -> std::borrow::Cow<'_, str> {
+    let line = line.trim();
+    let (prefix, rest) = match line
+        .strip_prefix("Proceedings of")
+        .or_else(|| line.strip_prefix("of"))
+    {
+        Some(value) => ("Proceedings of ", value.trim_start()),
+        None => ("", line),
+    };
+    let token = rest
+        .split(|c: char| !c.is_alphanumeric() && c != '-')
+        .next()
+        .unwrap_or_default();
+    let name = token.trim_end_matches(|c: char| c.is_ascii_digit());
+    let digits = &token[name.len()..];
+    if acronym(name).is_none() {
+        return line.into();
+    }
+    if year(digits).is_some() {
+        return format!("{prefix}{name} {}", &rest[name.len()..]).into();
+    }
+    if digits.is_empty() && !prefix.is_empty() {
+        return format!("{prefix}{rest}").into();
+    }
+    line.into()
 }
 
 /// A venue name in prose, a URL or a reference is not publication evidence.
@@ -159,9 +193,6 @@ pub(super) fn venue(line: &str, dedicated: bool) -> Option<String> {
         || lower.starts_with("references")
     {
         return None;
-    }
-    if let Some((name, _, _)) = arxiv_line(line) {
-        return Some(name);
     }
     let named = canonical(line);
     let publication = [

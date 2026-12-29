@@ -118,7 +118,7 @@ async function withPointerPage(dir, page, run) {
     await send("Emulation.setDeviceMetricsOverride", { width: 1200, height: 850, deviceScaleFactor: 1, mobile: false });
     await send("Page.navigate", { url: pathToFileURL(page).href });
     await waitFor(".paper-library");
-    await run({ evaluate, settle, resize, waitFor, move, click, clickText, key, dragWithin, dragRegion });
+    await run({ insertText: text => send("Input.insertText", { text }), evaluate, settle, resize, waitFor, move, click, clickText, key, dragWithin, dragRegion });
   } finally {
     child.kill();
     await exited;
@@ -484,7 +484,7 @@ it.runIf(chrome)("keeps the bottom anchor when fit removes a horizontal scrollba
   })), 30000);
 
 it.runIf(chrome)("shows six library columns and saves only edited metadata, including explicit blanks", () =>
-  withFixture((dir, page) => withPointerPage(dir, page, async ({ click, clickText, evaluate, key, resize, settle, waitFor }) => {
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ click, clickText, evaluate, insertText, key, resize, settle, waitFor }) => {
     const cells = () => evaluate("[...document.querySelectorAll('tbody tr:first-child td')].map(c => c.innerText)");
     const edit = "tbody tr:first-child [aria-haspopup=dialog]";
     await waitFor(edit);
@@ -507,15 +507,19 @@ it.runIf(chrome)("shows six library columns and saves only edited metadata, incl
     expect(await evaluate("!!document.querySelector('dialog')")).toBe(false);
     await resize(1200);
     await click(edit);
+    // Use Chrome's editing path. Assigning .value bypasses maxlength.
     const input = async year => {
-      await evaluate(`(() => { const el = document.querySelector("#metadata-publishedYear");
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, "${year}");
-        el.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+      await evaluate('document.querySelector("#metadata-publishedYear").select()');
+      await insertText(year);
       await settle();
+      expect(await evaluate('document.querySelector("#metadata-publishedYear").value')).toBe(year);
     };
-    for (const year of ["1899", "2100", "199", "20a0"]) {
+    for (const year of ["20000", "1899", "2100", "199", "20a0", "２０２２"]) {
       await input(year);
       expect(await evaluate("document.querySelector('dialog .open').disabled")).toBe(true);
+      expect(await evaluate("document.querySelector('dialog [role=alert]').innerText")).toContain("1900");
+      await key("Enter");
+      expect(await evaluate("fixture.metadataPatch()")).toBeUndefined();
     }
     await input("1900");
     await evaluate('fixture.update({venue:"Updated", author:"Updated Name"})');

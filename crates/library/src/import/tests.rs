@@ -438,6 +438,7 @@ fn v5_preserves_text_and_custom_flags_across_reopen_and_late_sources() {
         "2100",
         "202",
         "02020",
+        "20000",
         "-999",
         "19x9",
         "2020 ",
@@ -518,4 +519,33 @@ fn legacy_paths_and_body_snippets_are_redacted() {
     assert_eq!(hit.tags, ["a,b"]);
     assert!(!hit.match_summary.unwrap().contains("hidden"));
     assert!(store.set_title("one", "/private/path").is_err());
+    for bad in [
+        "Note `/usr/local/share/demo/secret.pdf`",
+        "路径为/data/demo/secret.pdf",
+        "中文「/任意/目录/secret.pdf」",
+        "“/unlisted/secret.pdf”",
+        "'/custom/secret.pdf'",
+    ] {
+        assert!(store.set_title("one", bad).is_err());
+        assert!(store.set_tags("one", &[bad.into()]).is_err());
+        db.execute("UPDATE papers SET user_title=?1,author=?1,venue=?1,tags=json_array(?1,'a,b','IEEE/ACM')", [bad]).unwrap();
+        let text = format!("doi:10.1234/demo arXiv:1706.03762 redtest {bad}");
+        store.set_index_text("one", &text).unwrap();
+        let hit = store.search("redtest").unwrap().remove(0);
+        assert!(hit.title.is_empty() && hit.author.is_empty() && hit.venue.is_empty());
+        assert_eq!(hit.tags, ["a,b", "IEEE/ACM"]);
+        assert_eq!(hit.match_summary.as_deref(), Some("正文匹配（已隐藏路径）"));
+        for term in ["10.1234/demo", "1706.03762"] {
+            assert_eq!(
+                store.search(term).unwrap()[0].match_source.as_deref(),
+                Some("identifier")
+            );
+        }
+    }
+    let normal = "期刊/会议 IEEE/ACM https://doi.org/10.5555/demo https://arxiv.org/abs/1706.03762";
+    store.set_index_text("one", normal).unwrap();
+    assert_eq!(
+        store.search("期刊").unwrap()[0].match_summary.as_deref(),
+        Some(normal)
+    );
 }

@@ -66,7 +66,7 @@ function MetadataEditor({ record, close, refresh }: {
         return <div key={key} className="metadata-field">
           <label htmlFor={"metadata-" + key}>{fields[key]}</label>
           <input id={"metadata-" + key} aria-label={fields[key]} disabled={saving}
-            maxLength={year ? 4 : 512} inputMode={year ? "numeric" : "text"}
+            maxLength={year ? undefined : 512} inputMode={year ? "numeric" : "text"}
             aria-invalid={year && !valid} placeholder={year ? "1900–2099" : "—"}
             value={edit[key] ?? record[key] ?? ""} onChange={event => update(event.target.value)} />
           <button type="button" disabled={saving} aria-label={"清除" + fields[key]} onClick={() => update("")}>清除</button>

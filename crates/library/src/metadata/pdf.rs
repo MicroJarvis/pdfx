@@ -10,6 +10,8 @@ pub(super) struct Info {
     pub created: Option<u16>,
     pub modified: Option<u16>,
     pub issued: Option<u16>,
+    pub published: Option<u16>,
+    pub date: Option<u16>,
 }
 
 fn decode(bytes: Vec<u8>) -> Option<String> {
@@ -132,10 +134,13 @@ impl Info {
             "Title" if self.title.is_none() => self.title = crate::clean_title(s),
             "dc:title" => self.title = crate::clean_title(s).or(self.title.take()),
             "Author" if self.author.is_none() => self.author = super::first_author(s),
+            "Published" => self.published = date(s),
+            "Date" => self.date = date(s),
             "CreationDate" => self.created = date(s),
             "ModDate" => self.modified = date(s),
             "prism:coverDate" | "prism:publicationDate" | "dc:date" => self.issued = date(s),
-            "Journal"
+            "Book"
+            | "Journal"
             | "JournalTitle"
             | "PublicationTitle"
             | "ConferenceName"
@@ -250,7 +255,7 @@ impl Info {
                     && ch == b'/'
                     && matches!(
                         rest.first(),
-                        Some(b'A' | b'T' | b'S' | b'K' | b'J' | b'P' | b'C' | b'M')
+                        Some(b'B' | b'D' | b'A' | b'T' | b'S' | b'K' | b'J' | b'P' | b'C' | b'M')
                     )
                 {
                     let n = rest
@@ -267,6 +272,9 @@ impl Info {
                             | "Title"
                             | "Subject"
                             | "Keywords"
+                            | "Book"
+                            | "Published"
+                            | "Date"
                             | "Journal"
                             | "JournalTitle"
                             | "PublicationTitle"

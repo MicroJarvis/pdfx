@@ -38,9 +38,19 @@ pub fn safe(s: &str) -> bool {
     .iter()
     .any(|p| lower.contains(p))
         && !s
-            .split(|c: char| c.is_whitespace() || "([{\"'=<>,;|‘’“”【】：".contains(c))
+            .split(|c: char| {
+                c.is_whitespace()
+                    || "([{\"'=<>,;|`‘’“”【】：「」『』《》〈〉（）。，；、！？«»".contains(c)
+            })
             .any(|word| {
-                (word.len() > 1 && word.starts_with('/'))
+                // CJK prose often has no space before an absolute path.
+                // Keep ordinary slash pairs such as 期刊/会议 or IEEE/ACM.
+                let embedded = word.match_indices('/').any(|(i, _)| {
+                    word[..i].ends_with(|c: char| !c.is_ascii() && c.is_alphanumeric())
+                        && word[i + 1..].contains(['/', '.'])
+                });
+                embedded
+                    || (word.len() > 1 && word.starts_with('/'))
                     || (word.as_bytes().get(1..3) == Some(b":/"))
                     || (word.contains(":/") && !word.contains("://"))
             })
@@ -73,6 +83,11 @@ impl Metadata {
     }
 
     fn publication(&mut self, line: &str, dedicated: bool, rank: u8) -> bool {
+        if line.len() > 512 {
+            return false;
+        }
+        let normalized = venue::publication_line(line);
+        let line = normalized.as_ref();
         let Some(value) = venue(line, dedicated) else {
             return false;
         };
@@ -104,11 +119,17 @@ impl Metadata {
             author_rank: 2,
             ..Self::default()
         };
+        // Explicit publication fields outrank generic dates, independent
+        // of the order of keys in the Info dictionary.
+        result.set_year(info.published, 6);
         for (field, dedicated) in info.venues {
+            if result.arxiv(&field, 3) {
+                continue;
+            }
             result.publication(&field, dedicated, 3);
             result.set_year(copyright_year(&field), 4);
         }
-        result.set_year(info.issued, 6);
+        result.set_year(info.issued.or(info.date), 6);
         result.set_year(
             filename
                 .split(|c: char| c.is_whitespace() || "_-()[]".contains(c))
@@ -130,27 +151,30 @@ impl Metadata {
         result
     }
 
-    fn absorb_line(&mut self, line: &str, edge: bool) -> bool {
-        if !safe(line) {
-            return false;
-        }
+    fn arxiv(&mut self, line: &str, venue_rank: u8) -> bool {
         if let Some((label, encoded, date)) = arxiv_line(line) {
-            if self.venue_rank < 1 {
+            if self.venue_rank < venue_rank {
                 self.venue = Some(label);
-                self.venue_rank = 1;
+                self.venue_rank = venue_rank;
             }
             self.set_year(date, 3);
             self.set_year(Some(encoded), 2);
             return true;
         }
-        if edge {
-            self.set_year(arxiv_id(line), 2);
-            self.set_year(copyright_year(line), 4);
-            if self.publication(line, false, 2) {
-                return true;
-            }
+        let encoded = arxiv_id(line);
+        self.set_year(encoded, 2);
+        encoded.is_some()
+    }
+
+    fn absorb_line(&mut self, line: &str, edge: bool) -> bool {
+        if !edge || !safe(line) {
+            return false;
         }
-        false
+        if self.arxiv(line, 1) {
+            return true;
+        }
+        self.set_year(copyright_year(line), 4);
+        self.publication(line, false, 2)
     }
 
     pub fn with_page(mut self, page: &PageText) -> Self {
@@ -160,7 +184,19 @@ impl Metadata {
         // Work only with surviving, validated glyphs. Logical text restores
         // layout spaces. Running heads can be absent from the searchable body.
         let mut lines = Vec::new();
+        // Classify the title before consuming publication candidates. A
+        // venue-like title must remain the anchor for the author window.
+        let title = page
+            .lines
+            .iter()
+            .filter(|line| line.role == Role::Body)
+            .map(|line| &page.glyphs[line.glyphs.start as usize..line.glyphs.end as usize])
+            .filter(|row| row[0].turn == 0 && row[0].bbox[1] < 0.36 && row.len() >= 5)
+            .filter(|row| !super::is_noise(&row.iter().map(|g| g.ch).collect::<String>()))
+            .map(|row| &row[0])
+            .max_by(|a, b| a.em.total_cmp(&b.em).then(b.bbox[1].total_cmp(&a.bbox[1])));
         let mut references = false;
+        let mut body = false;
         let mut offsets = page.source.iter().zip(page.text.chars()).peekable();
         for l in &page.lines {
             let glyphs = &page.glyphs[l.glyphs.start as usize..l.glyphs.end as usize];
@@ -172,6 +208,18 @@ impl Metadata {
                         break;
                     }
                     if idx.is_none_or(|n| n >= l.glyphs.start) {
+                        if let Some(i) = *idx
+                            && first.turn == 0
+                            && first.bbox[1] < 0.55
+                            && i > l.glyphs.start
+                            && !ch.is_whitespace()
+                            && author::column_gap(
+                                &page.glyphs[i as usize - 1],
+                                &page.glyphs[i as usize],
+                            )
+                        {
+                            text.push('\t');
+                        }
                         text.push(ch)
                     }
                     offsets.next();
@@ -186,7 +234,8 @@ impl Metadata {
                     last = g.bbox[2];
                 }
             }
-            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let raw = text;
+            let text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
             if text.is_empty() {
                 continue;
             }
@@ -198,20 +247,25 @@ impl Metadata {
             if references && first.turn == 0 {
                 continue;
             }
-            let edge = first.turn != 0
-                || !(0.22..0.78).contains(&top)
-                || lower.starts_with("published ")
+            let rotated = first.turn != 0;
+            if !rotated && body_heading(&lower) {
+                body = true;
+            }
+            let heading = title.is_some_and(|t| t.raw == first.raw);
+            let header = !body && top < 0.22 && title.is_none_or(|t| top < t.bbox[1]);
+            let footer = top >= 0.90 || l.role == Role::MarginArtifact;
+            let imprint = lower.starts_with("published ")
                 || lower.starts_with("accepted at ")
-                || lower.starts_with("©")
+                || lower.starts_with('©')
                 || lower.starts_with("copyright ");
-            if self.absorb_line(&text, edge)
-                || first.turn != 0
+            if self.absorb_line(&text, !heading && (rotated || header || footer || imprint))
+                || rotated
                 || l.role != Role::Body
                 || top > 0.55
             {
                 continue;
             }
-            lines.push((top, first.bbox[0], first.em, text));
+            lines.push((top, first.bbox[0], first.em, raw.trim().to_owned()));
         }
         lines.sort_by(|a, b| a.0.total_cmp(&b.0));
         // Letter ascenders vary within one baseline. Read across a byline
@@ -229,35 +283,47 @@ impl Metadata {
     }
 }
 
+fn body_heading(lower: &str) -> bool {
+    [
+        "abstract",
+        "introduction",
+        "1 introduction",
+        "1. introduction",
+        "references",
+        "摘要",
+        "引言",
+    ]
+    .iter()
+    .any(|p| lower.starts_with(p))
+}
+
 fn page_author(lines: &[(f64, f64, f64, String)]) -> Option<String> {
-    let mut candidates = lines.iter().take(35).take_while(|l| {
-        let s = l.3.to_ascii_lowercase();
-        ![
-            "abstract",
-            "introduction",
-            "1 introduction",
-            "1. introduction",
-            "references",
-            "摘要",
-            "引言",
-        ]
+    let mut candidates = lines
         .iter()
-        .any(|p| s.starts_with(p))
-    });
+        .take(35)
+        .take_while(|l| !body_heading(&l.3.to_ascii_lowercase()));
     let title = candidates
         .clone()
         .filter(|l| l.0 < 0.36 && l.3.len() >= 5 && !super::is_noise(&l.3))
         .max_by(|a, b| a.2.total_cmp(&b.2).then(b.0.total_cmp(&a.0)))?;
-    for line in candidates
+    for (i, line) in candidates
         .by_ref()
-        .filter(|l| l.0 > title.0 + 0.003)
+        .enumerate()
+        .filter(|(_, l)| l.0 > title.0 + 0.003)
         .take(10)
     {
         if line.0 - title.0 > 0.22 {
             break;
         }
         let s = &line.3;
-        if line.2 >= title.2 * 0.94 && !s.contains(['†', '*', '‡', ';']) && !s.contains("Team:")
+        let adjacent = lines.get(i + 1).is_some_and(|other| {
+            (other.0 - line.0).abs() < 0.003 && author::byline(&other.3).is_some()
+        });
+        if line.2 >= title.2 * 0.94
+            && !s.contains(['†', '*', '‡', ';', ',', '\t'])
+            && !s.contains("Team:")
+            && !s.contains("  ")
+            && !adjacent
         {
             continue;
         }

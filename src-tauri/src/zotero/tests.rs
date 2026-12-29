@@ -4,33 +4,80 @@ use std::{
     fs,
     io::{BufRead, BufReader, Write},
     net::TcpListener,
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
     thread,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
-            "pdfx-z7-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(root.join("storage/FILE0001")).unwrap();
-        Self(root)
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        Self::allocate(&std::env::temp_dir().canonicalize().unwrap(), &NEXT)
     }
+
+    fn allocate(parent: &Path, next: &AtomicUsize) -> Self {
+        loop {
+            let id = next.fetch_add(1, Ordering::Relaxed);
+            let root = parent.join(format!("pdfx-z7-{}-{id}", std::process::id()));
+            match fs::create_dir(&root) {
+                Ok(()) => {
+                    let owned = Self(root);
+                    fs::create_dir_all(owned.0.join("storage/FILE0001")).unwrap();
+                    return owned;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("cannot create Zotero fixture: {e}"),
+            }
+        }
+    }
+
     fn storage(&self) -> Storage {
         Storage::grant(&self.0.join("storage")).unwrap()
     }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        if let Err(e) = fs::remove_dir_all(&self.0) {
+            if thread::panicking() {
+                eprintln!("Zotero fixture cleanup failed during unwind: {e}");
+            } else {
+                panic!("Zotero fixture cleanup failed: {e}");
+            }
+        }
     }
+}
+
+#[test]
+fn fixtures_own_distinct_roots_and_retry_existing_directories() {
+    let parent = Fixture::new();
+    let existing = parent.0.join(format!("pdfx-z7-{}-0", std::process::id()));
+    fs::create_dir(&existing).unwrap();
+    fs::write(existing.join("keep"), b"sentinel").unwrap();
+    let next = AtomicUsize::new(0);
+    let mut fixtures = thread::scope(|scope| {
+        let jobs: Vec<_> = (0..16)
+            .map(|_| scope.spawn(|| Fixture::allocate(&parent.0, &next)))
+            .collect();
+        jobs.into_iter()
+            .map(|job| job.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let roots: std::collections::HashSet<_> = fixtures.iter().map(|f| f.0.clone()).collect();
+    assert_eq!(roots.len(), 16);
+    let first = fixtures.pop().unwrap();
+    let removed = first.0.clone();
+    drop(first);
+    assert!(!removed.exists());
+    assert!(
+        fixtures
+            .iter()
+            .all(|f| f.0.join("storage/FILE0001").is_dir())
+    );
+    drop(fixtures);
+    assert!(roots.iter().all(|root| !root.exists()));
+    assert_eq!(fs::read(existing.join("keep")).unwrap(), b"sentinel");
 }
 
 // Close-delimited HTTP/1.0 like Zotero 7.0.15. Record every request line.

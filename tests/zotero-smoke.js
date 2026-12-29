@@ -33,9 +33,25 @@
   const close = () => click(() => find(".close-tab"));
   const digest = () => find("footer code")?.title;
   const localButton = () => find('tr[data-file-name="origin.pdf"] .paper-library-open');
+  async function checkLegacyPrivacy() {
+    const hits = await invoke("paper_library_search", { query: "redtest" });
+    const list = await invoke("paper_library_list");
+    check(hits.length === 2 && !JSON.stringify([hits, list]).includes("secret.pdf"), "redacted IPC");
+    await input('[type="search"]', "redtest");
+    await wait("redacted results", () => all("tbody tr").length === 2 && all("tbody tr").every(row =>
+      row.innerText.includes("正文匹配（已隐藏路径）") && row.innerText.includes("#one,two") && row.innerText.includes("#IEEE/ACM")));
+    for (const row of all("tbody tr")) {
+      check(!row.outerHTML.includes("secret.pdf"), "redacted cells, hints and labels");
+      await click(() => row.querySelector('[aria-haspopup="dialog"]'));
+      check(find("dialog") && all("dialog input").every(el => !el.value.includes("secret.pdf")), "redacted editor");
+      await click("取消");
+    }
+    await input('[type="search"]', "");
+  }
   async function setup() {
     await wait("start", () => button("连接 Zotero"));
     check(all("th").map(th => th.innerText).join("|") === "标题|作者|期刊 / 会议|年份|阅读进度|操作", "six columns");
+    if (window.smokeMode.endsWith("-restart")) await checkLegacyPrivacy();
     await click("连接 Zotero");
     if (window.smokeMode.endsWith("-create")) {
       await wait("403", () => find('[role="alert"]'));

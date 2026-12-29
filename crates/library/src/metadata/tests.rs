@@ -195,3 +195,166 @@ fn paths_are_never_bibliographic_fields() {
         );
     }
 }
+
+#[test]
+fn glued_imprints_and_publication_date_precedence() {
+    for (line, expected, year) in [
+        (
+            "Proceedings ofNAACL-HLT2019, pages 4171–4186",
+            "NAACL-HLT",
+            2019,
+        ),
+        ("Proceedings of NAACL-HLT 2019", "NAACL-HLT", 2019),
+        ("ofNAACL-HLT2019", "NAACL-HLT", 2019),
+        ("CVPR2024", "CVPR", 2024),
+        ("ICML-2020", "ICML", 2020),
+        ("NeurIPS2022", "NeurIPS", 2022),
+    ] {
+        let mut data = Metadata::default();
+        assert!(data.absorb_line(line, true), "{line}");
+        assert_eq!(data.venue.as_deref(), Some(expected));
+        assert_eq!(data.published_year, Some(year));
+    }
+    for bad in [
+        "Science2020",
+        "offCVPR2024",
+        "CVPR20240",
+        "CVPR2024data",
+        "ICML2100",
+        "https://site/CVPR2024",
+    ] {
+        let mut data = Metadata::default();
+        assert!(!data.absorb_line(bad, true), "{bad}");
+        assert_eq!(data, Metadata::default());
+    }
+    for (fields, expected) in [
+        ("/Published (2012)", 2012),
+        ("/Date (2011)", 2011),
+        ("/Published (2012) /Date (2011)", 2012),
+        ("/Date (2011) /Published (2012)", 2012),
+        ("/Published (2100) /Date (D:20110101)", 2011),
+        ("/Published (20123) /Date (1899)", 2018),
+    ] {
+        let raw = format!(
+            "7 0 obj\n<< /Book (Advances in Neural Information Processing Systems 25)
+          /Subject (Neural Information Processing Systems http://nips.cc/) {fields}
+          /CreationDate (D:20180101) /ModDate (D:20140423) >>\nendobj\ntrailer << /Info 7 0 R >>"
+        );
+        let data = Metadata::pdf(raw.as_bytes(), "plain.pdf");
+        assert_eq!(data.venue.as_deref(), Some("NeurIPS"));
+        assert_eq!(data.published_year, Some(expected), "{fields}");
+    }
+}
+
+#[test]
+fn info_arxiv_is_evidence_at_the_same_rank_as_a_margin_id() {
+    for (value, label, expected) in [
+        ("arXiv:1706.03762 [cs.CL]", Some("arXiv (cs.CL)"), 2017),
+        (
+            "arXiv:1706.03762v2 [cs.CL] 8 Dec 2026",
+            Some("arXiv (cs.CL)"),
+            2026,
+        ),
+        ("2612.12474", None, 2026),
+        ("arXiv:2613.12474", None, 2024),
+        ("arXiv:2612.12474v0", None, 2024),
+        ("2612.12474v", None, 2024),
+    ] {
+        for key in ["Subject", "Keywords"] {
+            let raw = format!("/{key} ({value}) /CreationDate (D:20240101)");
+            let mut data = Metadata::pdf(raw.as_bytes(), "plain.pdf");
+            assert_eq!(data.venue.as_deref(), label);
+            assert_eq!(data.published_year, Some(expected), "{value}");
+            data.absorb_line("© 2021 IEEE", true);
+            assert_eq!(data.published_year, Some(2021));
+            data.absorb_line("CVPR2020", true);
+            assert_eq!(data.venue.as_deref(), label.or(Some("CVPR")));
+            assert_eq!(data.published_year, Some(2020));
+        }
+    }
+}
+
+fn front_page(title: &str, author: &str, body: &str) -> PageText {
+    use pdfx_paper::{Glyph, Line};
+    let mut page = PageText {
+        diagnostic: Default::default(),
+        page_index: 0,
+        glyphs: vec![],
+        lines: vec![],
+        text: String::new(),
+        source: vec![],
+    };
+    for (text, top, em) in [
+        (title, 0.09, 21.),
+        (author, 0.16, 14.),
+        ("Abstract", 0.29, 15.),
+        (body, 0.47, 11.),
+    ] {
+        let start = page.glyphs.len() as u32;
+        for (i, ch) in text.chars().enumerate() {
+            let x = 0.1 + 0.01 * i as f64;
+            let raw = page.glyphs.len() as u32;
+            page.glyphs.push(Glyph {
+                raw,
+                ch,
+                bbox: [x, top, x + 0.01, top + 0.015],
+                turn: 0,
+                baseline: top,
+                em,
+            });
+            page.source.push(Some(raw));
+            page.text.push(ch);
+        }
+        page.lines.push(Line {
+            overlaps_graphic: false,
+            role: Role::Body,
+            glyphs: start..page.glyphs.len() as u32,
+        });
+        page.source.push(None);
+        page.text.push('\n');
+    }
+    page
+}
+
+#[test]
+fn title_and_abstract_are_not_publication_evidence() {
+    for title in [
+        "CVPR 2021 Revisited",
+        "CVPR2024 Highlights",
+        "Science 2020 Challenge",
+    ] {
+        let page = front_page(title, "Ada Lovelace, Alan Turing", "arXiv:1706.03762");
+        let data = Metadata::default().with_page(&page);
+        assert_eq!(data.author.as_deref(), Some("Ada Lovelace"));
+        assert_eq!((data.venue, data.published_year), (None, None));
+    }
+}
+
+#[test]
+fn byline_separators_survive_logical_space_normalization() {
+    for (byline, expected) in [
+        ("Alice Li  Bob Jones", Some("Alice Li")),
+        ("Alice Smith  Bob Jones", Some("Alice Smith")),
+        ("Alice Li Bob Jones", None),
+        ("Jian-Yuan Wang  Alice Li", Some("Jian-Yuan Wang")),
+        ("Laurens van der  Maaten", Some("Laurens van der Maaten")),
+    ] {
+        let page = front_page("Learning Under Shifts", byline, "Example");
+        assert_eq!(
+            Metadata::default().with_page(&page).author.as_deref(),
+            expected
+        );
+    }
+    // A single space in both streams, but a second blank's worth of advance
+    // before the next author, as observed in the PDFium glyphs.
+    let mut page = front_page("Learning Under Shifts", "Alice Li Bob Jones", "Example");
+    let range = page.lines[1].glyphs.clone();
+    for g in &mut page.glyphs[range.start as usize + 9..range.end as usize] {
+        g.bbox[0] += 0.01;
+        g.bbox[2] += 0.01;
+    }
+    assert_eq!(
+        Metadata::default().with_page(&page).author.as_deref(),
+        Some("Alice Li")
+    );
+}
