@@ -14,6 +14,7 @@ from run import (BASE, ROOT, LIB, compiler_count, fixtures, fingerprints, identi
 from prepare import diagnostic
 from native import bench
 
+R1='d497e95af80ea4b52efe97b278784036d6c1c784'
 FIRST='e0b617f2d2057025c4a17475e9134bb66a5e6705'
 SETS=('mixed','long','scan')
 VERSIONS=('base','first','revised')
@@ -24,7 +25,7 @@ def export(d, version):
         return ROOT
     dest=d/('export-'+version)
     dest.mkdir()
-    ref=BASE if version=='base' else FIRST
+    ref={'base':BASE,'first':FIRST,'r1':R1}[version]
     with subprocess.Popen(['git','archive',ref,'Cargo.toml','Cargo.lock','contracts',
                             'crates','src-tauri','src','package.json','package-lock.json','tsconfig.json',
                             'index.html','tests/reader-trace.js','tests/zotero-smoke.js'],stdout=subprocess.PIPE) as proc:

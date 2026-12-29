@@ -77,6 +77,33 @@ fn open(engine: &Pdfium, bytes: Vec<u8>, epoch: u32) -> Result<Open<'_>, ErrorCo
     })
 }
 
+// Render into the actual pipe/encoder buffer. Four-channel rows are already
+// 32-bit aligned. Explicit RGB byte order matches as_rgba_bytes() without
+// keeping a second full-size PDFium bitmap alive during PNG compression.
+fn raster(
+    page: &PdfPage<'_>,
+    config: PdfRenderConfig,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, ErrorCode> {
+    let len = width
+        .checked_mul(height)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or(ErrorCode::Limit)?;
+    let mut rgba = vec![0; len as usize];
+    let mut bitmap = PdfBitmap::from_bytes(
+        width as i32,
+        height as i32,
+        PdfBitmapFormat::BGRA,
+        &mut rgba,
+    )
+    .map_err(|_| ErrorCode::Limit)?;
+    page.render_into_bitmap_with_config(&mut bitmap, &config.set_reverse_byte_order(true))
+        .map_err(|_| ErrorCode::Corrupt)?;
+    drop(bitmap);
+    Ok(rgba)
+}
+
 fn render(doc: &mut Open<'_>, args: Render, pixels: &mut Vec<u8>) -> Reply {
     let info = args.bitmap(&doc.pages)?;
     if let Some(hit) = doc.tiles.take(&info) {
@@ -104,11 +131,7 @@ fn render(doc: &mut Open<'_>, args: Render, pixels: &mut Vec<u8>) -> Reply {
         .set_target_size(w as i32, h as i32)
         .set_origin(-(x as i32), -(y as i32))
         .render_annotations(true);
-    let mut tile = PdfBitmap::empty(info.width as i32, info.height as i32, PdfBitmapFormat::BGRA)
-        .map_err(|_| ErrorCode::Limit)?;
-    page.render_into_bitmap_with_config(&mut tile, &config)
-        .map_err(|_| ErrorCode::Corrupt)?;
-    *pixels = tile.as_rgba_bytes();
+    *pixels = raster(&page, config, info.width, info.height)?;
     Ok(Response::Rendered(info))
 }
 
@@ -140,11 +163,7 @@ fn crop(doc: &Open<'_>, args: CropRequest, png_bytes: &mut Vec<u8>) -> Reply {
         )
         .set_origin(-(x0 as i32), -(y0 as i32))
         .render_annotations(true);
-    let mut bitmap = PdfBitmap::empty(info.width as i32, info.height as i32, PdfBitmapFormat::BGRA)
-        .map_err(|_| ErrorCode::Limit)?;
-    page.render_into_bitmap_with_config(&mut bitmap, &config)
-        .map_err(|_| ErrorCode::Corrupt)?;
-    let rgba = bitmap.as_rgba_bytes();
+    let rgba = raster(&page, config, info.width, info.height)?;
     let mut encoder = png::Encoder::new(&mut *png_bytes, info.width, info.height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);

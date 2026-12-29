@@ -42,8 +42,19 @@ it.runIf(chrome)("keeps tabs isolated, resizes the left dock and preserves trans
         "--user-data-dir=" + join(dir, String(width)), "--window-size=" + width + (width === 640 ? ",480" : ",800"),
         "--dump-dom", "--virtual-time-budget=14000", pathToFileURL(page).href,
       ], { timeout: 15000 });
+      console.log("settings geometry",stdout.match(/data-geometry="([^"]+)"/)?.[1]);
       expect(stdout.match(/data-result="([^"]+)"/)?.[1], "width " + width + " " + stdout.slice(0, 400)).toEqual("pass");
     }
+    // Window decorations vary. Reproduce the short content area directly.
+    await withPointerPage(dir,page,async ({resize,evaluate}) => {
+      await resize(640,337);
+      await evaluate("fixture.dock()");
+      const sizes=await evaluate("document.body.dataset.geometry.split(',').map(Number)");
+      console.log("settings geometry",sizes.join(","));
+      expect(sizes.slice(0,2)).toEqual([640,337]);
+      expect(sizes[3]).toBeGreaterThan(sizes[2]);
+      expect(sizes[3]).toBeLessThanOrEqual(sizes[5]);
+    });
   }), 60000);
 
 it.runIf(chrome)("uses one accessible sidebar switch and four dock views", () =>
@@ -500,6 +511,51 @@ nativeBrowser("protects a sparse PDFium booktabs table with whitespace below the
 nativeBrowser("translates prose between PDFium header and footer separators",
   () => checkPages("separators", "separators_graphics", "PDFX_SEPARATORS_DIR"), 30000);
 
+// Observe both columns and every PDFium tile. A mode switch can leave
+// one old column, or a new layout with the last committed raster zoom.
+async function settlePage(width,height,dual,page) {
+  const deadline=performance.now()+3000;
+  const frame=()=>new Promise(requestAnimationFrame);
+  let last;
+  await document.fonts.ready;
+  do {
+    await frame();
+    const m=document.querySelector("main.viewport");
+    const target=document.querySelector('[aria-label="PDF 原址译文"]');
+    const panes=[...document.querySelectorAll(".pdf-pane .viewport")];
+    if (document.querySelector(".library-notice")) throw Error("Unexpected progress error during raster capture");
+    if (!target || (target!==m)!==dual || panes.length!==(dual?2:1) ||
+        innerWidth!==width || innerHeight!==height || devicePixelRatio!==1 ||
+        !target.querySelector(".page-ink") || !+m.dataset.view || m.dataset.zoom!==m.dataset.renderZoom) continue;
+    const column=document.querySelector(".reading-split").clientWidth;
+    const fit=(dual?(column-1)/2:column)-(m.offsetWidth-m.clientWidth)-40;
+    const zoom=fit/(page.width*(4/3));
+    if (+m.dataset.zoom!==zoom) continue;
+    const [w,h]=[page.width,page.height].map(n=>Math.round(n*(4/3*zoom)));
+    const centered=Math.round((m.scrollHeight-m.clientHeight)/2);
+    if (m.scrollTop!==centered) { m.scrollTop=centered; continue; }
+    const geometry=[];
+    const complete=panes.every(pane=>{
+      const section=pane.querySelector('section[data-page="0"]');
+      if (!section || section.closest("[inert]") || pane.scrollTop!==centered ||
+          pane.scrollLeft!==m.scrollLeft || +pane.dataset.zoom!==zoom) return false;
+      const r=section.getBoundingClientRect();
+      geometry.push([pane.clientWidth,pane.clientHeight,r.left,r.top,r.width,r.height]);
+      if (Math.round(r.width)!==w || Math.round(r.height)!==h) return false;
+      for (let y=0;y<h;y+=1024) for (let x=0;x<w;x+=1024) {
+        const c=section.querySelector('canvas[data-origin="'+x+'-'+y+'"]');
+        if (!c || c.dataset.view!==m.dataset.view || c.width!==Math.min(w-x,1024) ||
+          c.height!==Math.min(h-y,1024)) return false;
+      }
+      return section.querySelectorAll("canvas").length===Math.ceil(w/1024)*Math.ceil(h/1024);
+    });
+    const current=JSON.stringify([m.dataset.view,zoom,geometry]);
+    if (complete && last===current && document.fonts.status==="loaded") return current;
+    last=complete ? current : undefined;
+  } while (performance.now()<deadline);
+  throw Error("Translation view did not paint: "+JSON.stringify([innerWidth,innerHeight,last,document.querySelector("main.viewport")?.dataset]));
+}
+
 // Force layout before waiting for fonts, then allow a paint after each
 // stylesheet change. Record line geometry to separate reflow from clipping.
 async function paintState() {
@@ -520,7 +576,9 @@ async function paintState() {
     return { box:rect(ink), textBox:rect(span), glyphRange:rect(range), size:style.fontSize,
       spacing:style.lineHeight, wrap:style.whiteSpace, chars:span.textContent.length };
   });
-  return { lines, overflow:[...new Set(inks.map(ink => getComputedStyle(ink).overflow))] };
+  const m=document.querySelector("main.viewport");
+  return { lines, geometry:[innerWidth,innerHeight,m.dataset.view,m.dataset.zoom,m.dataset.renderZoom,rect(section),m.scrollTop],
+    overflow:[...new Set(inks.map(ink => getComputedStyle(ink).overflow))] };
 }
 
 function checkPages(fixture, test, variable) {
@@ -538,55 +596,50 @@ function checkPages(fixture, test, variable) {
     for (const [sample, areas] of Object.entries(samples)) {
       const source=join(root, gutter || fixture === "continued" ? fixture : sample);
       await withPointerPage(dir,page,async ({evaluate,resize,pointer,screenshot}) => {
-        const pause=()=>evaluate("new Promise(resolve => setTimeout(resolve, 160))");
+        let stamp=0;
         for (let turn=0;turn<(gutter ? 1 : 4);turn++) {
           const file = gutter ? sample : fixture === "continued" ? sample+"-"+turn : turn;
           const metadata = JSON.parse(await readFile(join(source,file+".json"),"utf8"));
           const rgba = (await readFile(join(source,file+".rgba"))).toString("base64");
           const letterSize=sample!=="mixed";
-          await resize(letterSize ? (turn%2 ? 1261 : 1073) : (turn%2 ? 1139 : 989), letterSize ? 1320 : 1000);
+          let width=letterSize ? (turn%2 ? 1261 : 1073) : (turn%2 ? 1139 : 989);
+          const height=letterSize ? 1320 : 1000;
+          await resize(width,height);
           await evaluate('fixture.loadMixed('+JSON.stringify({...metadata,regions:areas})+',"'+rgba+'")');
           for (const mode of [2,3]) {
-            if (mode===3) await resize(letterSize ? 1650 : 1420, letterSize ? 1320 : 1000);
+            if (mode===3) { width=letterSize ? 1650 : 1420; await resize(width,height); }
             await pointer(".translation-modes button:nth-child("+mode+")");
-            await pause();
-            // Reader restores the viewport after a resize and updates tiles
-            // on a separate timer. Centre only after the active view painted.
-            await evaluate(`(async () => {
-              const main=document.querySelector("main.viewport");
-              const pane=document.querySelector('[aria-label="PDF 原址译文"]');
-              const ready=() => main.dataset.zoom === main.dataset.renderZoom &&
-                pane.querySelector("canvas[data-view]")?.dataset.view === main.dataset.view &&
-                pane.querySelector(".page-ink");
-              const deadline=performance.now()+3000;
-              while (!ready()) {
-                if (performance.now()>deadline) throw Error("Translation view did not paint");
-                await new Promise(requestAnimationFrame);
-              }
-              main.scrollTop=(main.scrollHeight-main.clientHeight)/2;
-            })()`);
-            await pause();
+            const layout=await evaluate("("+settlePage.toString()+")(..."+JSON.stringify([width,height,mode===3,metadata.page])+")");
             const name=sample+"-"+(90*turn)+(mode===2 ? "-inplace" : "-dual");
             // Alternate text and text-free frames so Chrome repaints the
             // rotated glyphs instead of reusing a previously clipped layer.
             const frame = async (suffix, css) => {
-              await evaluate('document.getElementById("capture-style").textContent='+JSON.stringify(css));
+              // The witness is outside the paper. A stale compositor frame
+              // cannot satisfy this style's unique code, even at equal size.
+              const style=css+" #capture-witness{background:rgb("+(++stamp)+",123,187)}";
+              await evaluate('document.getElementById("capture-style").textContent='+JSON.stringify(style));
               const state = await evaluate("("+paintState.toString()+")()");
-              return { state, png:await screenshot(name+suffix) };
+              const png=await screenshot(name+suffix);
+              const fresh=await evaluate("("+settlePage.toString()+")(..."+JSON.stringify([width,height,mode===3,metadata.page])+")");
+              expect(fresh,name+suffix).toEqual(layout);
+              return { state, png:{png,stamp} };
             };
+            await evaluate('Object.assign(document.body.appendChild(document.createElement("div")), {id:"capture-witness",style:"position:fixed;top:0;left:0;width:6px;height:6px;z-index:9999;pointer-events:none"});void 0');
             await evaluate('document.head.appendChild(document.createElement("style")).id="capture-style"');
             const { state:normal, png:painted } = await frame("", "");
             const { png:original } = await frame("-original", ".page-paragraph { visibility:hidden }");
             const { state:free, png:unclipped } = await frame("-unclipped", ".page-ink { overflow:visible !important }");
             const { png:masked } = await frame("-mask", ".page-ink span,.page-ink::after { visibility:hidden }");
             const { state:back, png:restored } = await frame("-restored", "");
-            await evaluate('document.getElementById("capture-style").remove()');
+            await evaluate('document.getElementById("capture-style").remove();document.getElementById("capture-witness").remove()');
             const frames = [original, masked, painted, unclipped, restored];
             const metrics = await evaluate('fixture.compare(...'+JSON.stringify(frames)+')');
             expect.soft(normal.overflow,name).toEqual(["hidden"]);
             expect.soft(free.overflow,name).toEqual(["visible"]);
+            expect.soft(free.geometry,name).toEqual(normal.geometry);
             expect.soft(free.lines,name).toEqual(normal.lines);
             expect.soft(back,name).toEqual(normal);
+            metrics.geometry=normal.geometry;
             metrics.rightmost = normal.lines.sort((a,b) => b.box[2]-a.box[2])[0];
             console.log(name, JSON.stringify(metrics));
             if (exported) await writeFile(join(root,name+".json"), JSON.stringify(metrics));

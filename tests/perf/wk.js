@@ -23,7 +23,7 @@
     const area = r => Math.max(0,Math.min(v.left+main.clientWidth,r.right)-Math.max(v.left,r.left)) *
       Math.max(0,Math.min(v.top+main.clientHeight,r.bottom)-Math.max(v.top,r.top));
     const page = el('main section[aria-label="第 '+n+' 页"]');
-    if (!page || !area(rect(page))) return false;
+    if (!page || page.closest("[inert]") || !area(rect(page))) return false;
     let ink = false;
     for (const section of main.querySelectorAll("section")) {
       const expected = area(rect(section));
@@ -32,7 +32,8 @@
       for (const c of section.querySelectorAll("canvas")) {
         const r = rect(c);
         if (!area(r)) continue;
-        if (c.dataset.view !== main.dataset.view || !c.width || !c.height) return false;
+        if (c.dataset.view !== main.dataset.view || !c.width || !c.height || c.closest("[inert]") ||
+            !c.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
         // WebKit snaps percentage offsets and sizes independently to 1/64 CSS px.
         // Check actual placement and count coverage in unrounded page coordinates.
         const p = rect(section);
@@ -70,15 +71,42 @@
     if (innerWidth!==1280 || innerHeight!==800 || devicePixelRatio!==2) throw Error("window");
   }
 
+  // During a smooth return the target can be selected in nav before the
+  // retained overlay reaches the scrollport. Check in the same task as ready().
+  function marked(main, page, view) {
+    if (el("main")!==main || main.dataset.view!==view) return false;
+    const target=main.querySelector('section[aria-label="第 '+page+' 页"]');
+    const mark=target?.querySelector(".selection-mark");
+    if (!mark || mark.closest("[inert]") || !mark.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
+    const v=rect(main), r=rect(mark), p=rect(target);
+    const x=v.left+main.clientLeft, y=v.top+main.clientTop;
+    const left=Math.max(x,p.left,r.left), top=Math.max(y,p.top,r.top);
+    const right=Math.min(x+main.clientWidth,p.right,r.right), bottom=Math.min(y+main.clientHeight,p.bottom,r.bottom);
+    const style=getComputedStyle(mark);
+    return left<right && top<bottom && parseFloat(style.outlineWidth)>0 && style.outlineStyle!=="none" &&
+      (left===r.left || top===r.top || right===r.right || bottom===r.bottom);
+  }
+
   async function turns(count,mark=false) {
     let page = 1;
+    const preview=mark && el(".context-pill img");
     for (let i=0; i<count*2; ++i) {
+      if (mark && !el("nav span").textContent.startsWith(page+" / ")) throw Error("return source");
       const next = mark ? page===1 : i<count;
       page += next ? 1 : -1;
+      const main=el("main"), view=main.dataset.view;
       const t = clock();
       el(next ? '[aria-label="下一页"]' : '[aria-label="上一页"]').click();
-      await wait("turn "+page, () => ready(page) && (!mark || next || el("main .selection-mark")));
-      await log([next?"next":"back",t,clock(),page,el("main").scrollTop]);
+      let firstReady=null, end;
+      await wait("turn "+page, () => {
+        if (!ready(page)) return false;
+        firstReady ??= clock();
+        if (mark && (preview!==el(".context-pill img") || !preview?.naturalWidth)) throw Error("stale preview");
+        if (mark && !next && !marked(main,page,view)) return false;
+        end=clock();
+        return true;
+      });
+      await log([next?"next":"back",t,end,page,main.scrollTop,...(mark?[firstReady,view]:[])]);
       if (plan!=="burst") await delay(Math.max(0,100-(clock()-t)));
     }
   }
@@ -116,6 +144,10 @@
       });
       const end = clock();
       await log(["crop",t,end,image.alt,decoded]);
+      if (plan==="guards") {
+        await log(["guards",guards(main,ready,marked)]);
+        return;
+      }
       if (i<19) {
         el('[aria-label="移除材料"]').click();
         await wait("remove",()=>!el(".context-pill"));
@@ -178,10 +210,12 @@
     if (plan==="turn" || plan==="burst") await turns(20);
     if (plan==="steady") await steady();
     if (plan==="tabs") await tabs();
-    if (plan==="crop") await crops();
+    if (plan==="crop" || plan==="guards") await crops();
     await delay(200);
+    await window.flushJournal?.();
     await log(["done"],true);
   } catch (e) {
+    try { await window.flushJournal?.(); } catch (error) { e=Error([e,error].join(" / ")); }
     await log(["failure",String(e),el("nav span")?.textContent,el("main")?.dataset.zoom,
       el('[role="alert"]')?.innerText,el("main")?.scrollTop,[...document.querySelectorAll("main canvas")].map(c=>[c.dataset.view,c.width,c.height])],false);
   }

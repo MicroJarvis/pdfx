@@ -3902,10 +3902,16 @@ fn packet(outcome: Outcome, phase: &str, initial_page: Option<u32>) -> Result<Re
         assert!(data.is_null() && pixels.is_empty());
         println!("Rejected IPC {}", String::from_utf8_lossy(&header));
     }
-    let mut bytes = Vec::with_capacity(4 + header.len() + pixels.len());
-    bytes.extend_from_slice(&(header.len() as u32).to_be_bytes());
-    bytes.extend(header);
-    bytes.extend(pixels);
+    // Reuse the tile buffer's spare capacity. An unusually large header
+    // still gets a checked Vec allocation, with the same wire format.
+    let mut bytes = pixels;
+    let len = bytes.len();
+    let prefix = 4 + header.len();
+    bytes.reserve_exact(prefix);
+    bytes.resize(len + prefix, 0);
+    bytes.copy_within(..len, prefix);
+    bytes[..4].copy_from_slice(&(header.len() as u32).to_be_bytes());
+    bytes[4..prefix].copy_from_slice(&header);
     Ok(Response::new(bytes))
 }
 

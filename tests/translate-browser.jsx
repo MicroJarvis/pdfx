@@ -276,9 +276,10 @@ async function dock() {
   }
   await click("配置");
   const settings = rect(".agent-settings-panel"), agent = rect(".agent-dock");
-  check(!find(".agent-compose") && settings.left >= agent.left && settings.right <= agent.right &&
+  document.body.dataset.geometry = [innerWidth,innerHeight,settings.top,settings.bottom,agent.top,agent.bottom,settings.width,find(".agent-settings-panel").scrollWidth].join(",");
+  check(!find(".agent-compose") && settings.height > 0 && settings.left >= agent.left && settings.right <= agent.right &&
     settings.top >= rect(".agent-header").bottom && settings.bottom <= agent.bottom &&
-    find(".agent-settings-panel").scrollWidth <= settings.width + 1, `settings overflow settings ${settings.left},${settings.top},${settings.right},${settings.bottom} header ${rect(".agent-header").bottom} dock ${agent.top},${agent.bottom} scroll ${find(".agent-settings-panel").scrollWidth}`);
+    find(".agent-settings-panel").scrollWidth <= settings.width, `settings overflow settings ${settings.left},${settings.top},${settings.right},${settings.bottom} header ${rect(".agent-header").bottom} dock ${agent.top},${agent.bottom} scroll ${find(".agent-settings-panel").scrollWidth}`);
   await click("返回对话");
 }
 
@@ -365,13 +366,21 @@ async function pointerFixture() {
     }, true);
   }
   window.fixture = {
-    closeEvents, ...full?.controls,
+    closeEvents, dock, ...full?.controls,
     async crop() { await pointer(true, 35); },
     async discoverVision() { await click("配置"); await click("返回对话"); },
     crops: () => cropCount,
     async loadMixed(data, rgba) {
+      const old = find("main.viewport");
       mixed = mixedPage(data, rgba, route, packet);
+      // The mock progress writer looks up the opened document's digest.
+      // A missing record raises a 33px error banner until the next refresh.
+      pick=mixed.doc.docId;
+      if (!papers.some(p=>p.docId===pick)) papers.push({
+        docId:pick, title:"Raster", fileName:"raster.pdf", pageCount:1, pageIndex:0, pathExists:true,
+      });
       await click(".open");
+      check(find("main.viewport") !== old, "wrong raster document");
     },
     compare: (...images) => mixed.compare(...images),
     typeQuestion: value => type("textarea", value),

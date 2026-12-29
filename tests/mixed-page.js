@@ -38,14 +38,18 @@ export function mixedPage({ page, blocks, raster, regions }, rgba, route, packet
         const a = el.getBoundingClientRect();
         return charts.some(([l,t,u,b]) => a.left<u && a.right>l && a.top<b && a.bottom>t);
       };
-      const pixels = async data => {
+      const pixels = async ({png,stamp}) => {
         const img=new Image();
-        img.src="data:image/png;base64,"+data;
+        img.src="data:image/png;base64,"+png;
         await img.decode();
+        if (img.naturalWidth!==innerWidth || img.naturalHeight!==innerHeight || r.top<6)
+          throw Error("Unexpected screenshot dimensions or overlapping witness");
         const canvas=document.createElement("canvas");
         canvas.width=img.width; canvas.height=img.height;
         const g=canvas.getContext("2d");
         g.drawImage(img,0,0);
+        const witness=g.getImageData(3,3,1,1).data;
+        if (witness.join()!==[stamp,123,187,255].join()) throw Error("Stale screenshot "+stamp+" observed "+witness.join());
         return new Uint32Array(g.getImageData(0,0,img.width,img.height).data.buffer);
       };
       const [a,m,c,free,back] = await Promise.all([original, masked, painted, unclipped, restored].map(pixels));

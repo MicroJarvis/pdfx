@@ -14,16 +14,12 @@ def diagnostic_script():
     action=(tests/'endurance.js').read_text()
     # Identical first minute, including the initial logging round trip, geometry,
     # initial page, speed, callback cadence and 15 s failure threshold.
-    action=action.replace('if (t-lastGood>15000) throw Error("persistent blank");','''if (t-lastGood>15000) {
-      await log(["pending", batch, [t-start,y,expected,actual,+ok,clock()-t]]);
-      throw Error("persistent blank");
-    }''')
     action=action.replace('elapsed===600000','elapsed>=60000')
     action=action[:action.index('  await wait("return to origin"')]+'''  const goal=Math.ceil((m.scrollTop+height/2-10)/(1056*z+20));
   await wait("final page",()=>ready(goal));
   await log(["final",goal,clock()-start]);
 }'''
-    assert 'if (t-lastGood>15000) {' in action and 'if (elapsed>=60000) break' in action
+    assert 'if (t-lastGood>15000) throw' in action and 'if (elapsed>=60000) break' in action
     shell=shell.replace('  async function open(',action+'\n  async function open(')
     shell=shell.replace('if (plan==="steady")','if (plan==="trace") await endurance();\n    if (plan==="steady")')
     return (tests/'audit.js').read_text()+(tests/'stall.js').read_text()+shell.replace(

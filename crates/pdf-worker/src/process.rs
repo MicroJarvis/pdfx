@@ -176,7 +176,10 @@ impl Process {
         match self.call(key, Command::Render(args), &[]).await? {
             Response::Rendered(bitmap) if bitmap == expected => {
                 // Allocate from the independently checked local tile budget.
-                let mut pixels = vec![0; (4 * bitmap.width * bitmap.height) as usize];
+                // Leave room to prepend the IPC envelope in the same allocation.
+                let size = (4 * bitmap.width * bitmap.height) as usize;
+                let mut pixels = Vec::with_capacity(size + 1024);
+                pixels.resize(size, 0);
                 self.output.read_exact(&mut pixels).await.map_err(broken)?;
                 Ok((bitmap, pixels))
             }

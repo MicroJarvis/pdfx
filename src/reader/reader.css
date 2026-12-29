@@ -265,7 +265,7 @@ aside {
 }
 .agent-dock-tabs button[aria-selected="true"] { background:#d9f0e3; color:#155949; font-weight:700; }
 .agent-dock-tabs .agent-dock-close { flex: 0 0 auto; color:#155949; }
-.agent-dock-panel { flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; }
+.agent-dock-panel { flex: 1 1 0; min-height: 0; min-width: 0; overflow: hidden; }
 .agent-sidebar {
   width: 100%;
   height: 100%;
@@ -306,7 +306,7 @@ aside {
   gap: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
   width: 100%;
   box-sizing: border-box;
@@ -391,11 +391,16 @@ aside {
   .pane-resizer { display: none; }
   .agent-dock {
     width: auto !important; flex-basis: 45% !important;
+    /* Tab strip and Agent header must leave a scrollport for settings. */
+    min-height: min(144px, 70%);
     border-right: 0; border-top: 1px solid #cbd9d2;
   }
   .agent-sidebar > :not(.agent-settings-panel) { flex-shrink: 0; }
   .agent-sidebar .agent-messages { min-height: 96px; }
   .agent-header { padding-block: 5px; }
+  .agent-sidebar:has(.agent-settings-panel) .agent-header > div {
+    flex-direction: row; align-items: center; gap: 8px;
+  }
   .agent-pills { padding-block: 3px; min-height: 20px; }
   .agent-compose textarea { min-height: 40px; height: 44px; }
 }

@@ -81,6 +81,9 @@ def wk(out, name, plan, files, *, visible=False):
     environment = dict(env(d),PERF_PLAN=plan,PERF_LIST=files)
     if visible:
         environment.pop('PDFX_TRACE_BACKGROUND')
+    # Preserve the last IPC and frame records even if the process watchdog
+    # fires before JSON assembly. No stderr, paths or arbitrary stdout.
+    trace = (out/(name+'.trace')).open('x', buffering=1) if plan in ('endurance','desktop','fault') else None
     start = now()
     p = subprocess.Popen([d/'launch', exe],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                          env=environment,text=True)
@@ -104,6 +107,8 @@ def wk(out, name, plan, files, *, visible=False):
     actions=[]
     def capture():
         for line in p.stdout:
+            if trace and line.startswith(('PERF ', 'PIPE ', 'QUEUE ', 'ACQUIRED ')):
+                trace.write(line)
             lines.append(line)
             if plan in ('turn','crop') and line.startswith('PERF ') and ' ["' in line and '["done"]' not in line:
                 t=now()
@@ -120,11 +125,13 @@ def wk(out, name, plan, files, *, visible=False):
         p.kill()
         p.wait()
     reader.join()
+    if trace:
+        trace.close()
     log=''.join(lines)
     thread.join()
     print(name, p.pid,p.returncode,log[-180:],errors,flush=True)
     (out/(name+'.json')).write_text(json.dumps(dict(pid=p.pid,start=start,rc=p.returncode,errors=errors,
-        events=[s for s in log.splitlines() if s.startswith(('PERF ','SCROLLER ','PIPE '))],memory=rows,actions=actions)))
+        events=[s for s in log.splitlines() if s.startswith(('PERF ','SCROLLER ','PIPE ','QUEUE ','ACQUIRED '))],memory=rows,actions=actions)))
     return p.returncode
 
 
