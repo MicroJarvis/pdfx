@@ -42,6 +42,16 @@ async function run(direction) {
   const settings = join(root, "settings.json");
   writeFileSync(settings, JSON.stringify({ primary: { modelId: "offline", protocol: "open-ai-chat-completions" }, translation: {} }));
   mkdirSync(join(root, "cache"), { mode: 0o700 });
+  const links = [
+    "http://example.org/a/-/b",
+    "https://gitlab.example.org/g/p/-/blob/main/paper.pdf",
+    "https://example.org/papers/foo_/bar.pdf",
+    "https://example.org/~/papers",
+    "https://example.org/_/demo",
+    "https://example.org/p%20a/%2F?q=a%2Fb&x=1#sec/2",
+    "HTTPS://example.org/a.b/?q=/a/b&v=2#part-1",
+    "https://example.org/a/./b/%25?p=q#f",
+  ];
   const profile = JSON.stringify([...randomBytes(16)]);
   const calls = [], model = [];
   let disabled = true;
@@ -99,13 +109,28 @@ async function run(direction) {
           "Note `/usr/local/share/demo/secret.pdf`", "路径为/data/demo/secret.pdf",
           "路径→/data/demo/secret.pdf", "**/usr/local/share/demo/secret.pdf**",
           "https://example.org/docs→C:/demo/secret.pdf", "→D:\\demo\\secret.pdf",
+          "https://example.org/a/-/b→/data/demo/secret.pdf",
+          "https://example.org/a/-/b **/usr/local/share/demo/secret.pdf**",
+          "https://example.org/a/-/b**/data/demo/secret.pdf**",
+          "https://example.org/a/-/b中文/data/demo/secret.pdf",
+          "https://example.org/a/-/b\"/data/demo/secret.pdf\"",
+          "https://example.org/a/-/b'/data/demo/secret.pdf'",
+          "https://example.org/a/-/b`/data/demo/secret.pdf`",
+          "https://example.org/a/-/b→C:/demo/secret.pdf",
+          "https://example.org/a/-/b**D:\\demo\\secret.pdf**",
         ];
-        for (const [i, value] of values.entries()) {
+        const quote = value => "'" + value.replaceAll("'", "''") + "'";
+        for (const [i, value] of [...values, ...links].entries()) {
+          const web = i >= values.length;
+          const name = web ? "link" + (i - values.length) : "legacy" + i;
+          const query = web ? "linkproof" : i === 2 ? "quasar" : "redtest";
+          const field = quote(web ? "Old" : value);
+          const tags = quote(JSON.stringify(web ? [] : [value, "one,two", "IEEE/ACM"]));
           execFileSync("sqlite3", [join(root, "cache", "papers.sqlite")], { input: `
             INSERT INTO papers(doc_id,path,title,user_title,author,author_custom,venue,tags,body_text,
               page_index,page_count,first_opened,last_opened,offline,metadata_done)
-            VALUES('sha256:${String(i).repeat(64)}','legacy${i}.pdf','Old','${value}','${value}',1,'${value}',
-              '${JSON.stringify([value,"one,two","IEEE/ACM"])}','${i === 2 ? 'quasar' : 'redtest'} ${value}',0,1,1,1,1,1);` });
+            VALUES('sha256:${i.toString(16).padStart(64,"0")}','${name}.pdf','Old',${field},${field},1,${field},
+              ${tags},${quote(query + " " + value)},0,1,1,1,1,1);` });
         }
       }
       const app = spawn(join(process.env.CARGO_TARGET_DIR || "target", "debug", "pdfx"), [], { env: {
@@ -135,6 +160,13 @@ async function run(direction) {
       console.log(phase, counts);
       if (code) console.error(access.replace(/^PDFX_ACCESS .*$/gm, "").trim());
       assert.equal(code, 0, phase);
+      if (phase === "restart") {
+        // Compare both independently written fields to the original URLs,
+        // so neither snippet normalization nor IPC rewriting can pass.
+        const rows = execFileSync("sqlite3", ["-json", join(root, "cache", "papers.sqlite"),
+          "SELECT user_title, tags FROM papers WHERE path LIKE 'link%.pdf' ORDER BY path"], { encoding: "utf8" });
+        assert.deepEqual(JSON.parse(rows), links.map(url => ({ user_title: url, tags: JSON.stringify([url]) })));
+      }
       assert.ok(counts.pdf && counts.catalog && counts.engine, "missing file observation control");
       assert.equal(counts.forbidden, 0);
       const snapshot = JSON.parse(report.match(/WebView smoke: result (.*)/)[1]);

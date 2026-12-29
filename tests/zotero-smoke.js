@@ -33,10 +33,47 @@
   const close = () => click(() => find(".close-tab"));
   const digest = () => find("footer code")?.title;
   const localButton = () => find('tr[data-file-name="origin.pdf"] .paper-library-open');
+  async function checkWebLinks() {
+    const query = "linkproof";
+    const hits = await invoke("paper_library_search", { query });
+    check(hits.length === 8, "web link fixtures");
+    const links = new Map();
+    for (const { docId, matchSource, matchSummary } of hits) {
+      check(matchSource === "body" && matchSummary.startsWith(query + " "), "web link snippet");
+      const url = matchSummary.slice(query.length + 1);
+      links.set(docId, url);
+      await invoke("paper_library_edit_metadata", { docId, edit: { title: url } });
+      await invoke("paper_library_edit_metadata", { docId, edit: { tags: [url] } });
+    }
+    const docId = hits[0].docId;
+    for (const edit of [
+      { title: "https://example.org/a/-/b→/data/demo/secret.pdf" },
+      { tags: ["https://example.org/a/-/b **/usr/local/share/demo/secret.pdf**"] },
+    ]) {
+      const rejected = await invoke("paper_library_edit_metadata", { docId, edit }).then(() => false, () => true);
+      check(rejected, "mixed path edit must fail");
+    }
+    const list = await invoke("paper_library_list");
+    await input('[type="search"]', query);
+    await wait("web link results", () => all("tbody tr").length === links.size);
+    for (const [docId, url] of links) {
+      const item = list.find(entry => entry.docId === docId);
+      check(item.title === url && item.tags.length === 1 && item.tags[0] === url, "web link IPC");
+      const row = find('tr[data-file-name="' + item.fileName + '"]');
+      check(row.querySelector(".paper-library-open").title === url &&
+        row.querySelector(".library-tags").title === url &&
+        row.innerText.includes("正文 · " + query + " " + url), "web link list and hints");
+      await click(() => row.querySelector('[aria-haspopup="dialog"]'));
+      check(find("#metadata-title").value === url && find('dialog input[aria-label="标签 1"]').value === url,
+        "web link editor");
+      await click("取消");
+    }
+    await input('[type="search"]', "");
+  }
   async function checkLegacyPrivacy() {
     const list = await invoke("paper_library_list");
     check(!JSON.stringify(list).includes("secret.pdf"), "redacted list IPC");
-    for (const [query, count] of [["quasar", 1], ["redtest", 5]]) {
+    for (const [query, count] of [["quasar", 1], ["redtest", 14]]) {
       const hits = await invoke("paper_library_search", { query });
       check(hits.length === count && !JSON.stringify(hits).includes("secret.pdf"), "redacted search IPC");
       await input('[type="search"]', query);
@@ -56,7 +93,10 @@
   async function setup() {
     await wait("start", () => button("连接 Zotero"));
     check(all("th").map(th => th.innerText).join("|") === "标题|作者|期刊 / 会议|年份|阅读进度|操作", "six columns");
-    if (window.smokeMode.endsWith("-restart")) await checkLegacyPrivacy();
+    if (window.smokeMode.endsWith("-restart")) {
+      await checkLegacyPrivacy();
+      await checkWebLinks();
+    }
     await click("连接 Zotero");
     if (window.smokeMode.endsWith("-create")) {
       await wait("403", () => find('[role="alert"]'));

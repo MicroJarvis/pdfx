@@ -14,49 +14,73 @@ pub fn safe(s: &str) -> bool {
         return true;
     }
     let lower = s.to_ascii_lowercase();
-    !["file:", "%2f", "%5c", ":\\", "\\\\"]
-        .iter()
-        .any(|p| lower.contains(p))
+    !["file:", ":\\", "\\\\"].iter().any(|p| lower.contains(p))
         && !lower.split_whitespace().any(has_local_path)
 }
 
+// Only consume the ASCII web token. Quotes, Markdown stars and non-ASCII
+// prose (even without whitespace) can introduce a separate local path.
+fn web_token_len(address: &str) -> usize {
+    let bytes = address.as_bytes();
+    if !bytes.first().is_some_and(u8::is_ascii_alphanumeric) {
+        return 0;
+    }
+    let mut end = 0;
+    loop {
+        end += match &bytes[end..] {
+            [b'%', a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit() => 3,
+            // Allow a port, but never swallow a drive's :/ separator.
+            [b':', b'0'..=b'9', ..] => 1,
+            [b, ..] if b.is_ascii_alphanumeric() || b"-._~/?#&=+".contains(b) => 1,
+            _ => break,
+        };
+    }
+    end
+}
+
 fn has_local_path(word: &str) -> bool {
-    // A web address may contain ordinary path components such as /home/.
-    // Only exempt the scheme separator, never skip the rest of the token:
-    // a local path can follow a URL without intervening whitespace.
-    let mut web = false;
-    word.match_indices('/').any(|(i, _)| {
-        let before = &word[..i];
-        let after = &word[i + 1..];
-        if (before.ends_with("http:") || before.ends_with("https:")) && after.starts_with('/') {
-            web = true;
+    let mut web_end = 0;
+    word.match_indices(['/', '%']).any(|(i, delimiter)| {
+        if i < web_end {
             return false;
         }
-        if web && (before.ends_with("http:/") || before.ends_with("https:/")) {
-            return false;
+        let before = &word[..i];
+        let after = &word[i + 1..];
+        if delimiter == "%" {
+            return after.starts_with("2f") || after.starts_with("5c");
+        }
+        if let Some(address) = after.strip_prefix('/')
+            && let Some(prefix) = before
+                .strip_suffix("https:")
+                .or_else(|| before.strip_suffix("http:"))
+            && !prefix.ends_with(|c: char| c.is_ascii_alphanumeric())
+        {
+            let len = web_token_len(address);
+            if len > 0 {
+                web_end = i + 2 + len;
+                return false;
+            }
         }
         match before.chars().next_back() {
             // Preserve ratios, DOI suffixes and ordinary text such as IEEE/ACM.
-            Some(c) if c.is_ascii_alphanumeric() => {
-                !web && [
-                    "users/",
-                    "home/",
-                    "private/",
-                    "var/",
-                    "tmp/",
-                    "volumes/",
-                    "mnt/",
-                    "documents/",
-                    "root/",
-                    "opt/",
-                    "etc/",
-                    "storage/",
-                    "applications/",
-                    "library/",
-                ]
-                .iter()
-                .any(|root| after.starts_with(root))
-            }
+            Some(c) if c.is_ascii_alphanumeric() => [
+                "users/",
+                "home/",
+                "private/",
+                "var/",
+                "tmp/",
+                "volumes/",
+                "mnt/",
+                "documents/",
+                "root/",
+                "opt/",
+                "etc/",
+                "storage/",
+                "applications/",
+                "library/",
+            ]
+            .iter()
+            .any(|root| after.starts_with(root)),
             // A single slash can also join words such as 期刊/会议.
             Some(c) if c.is_alphanumeric() => after.contains(['/', '.']),
             _ => !after.is_empty() || before.ends_with(':'),

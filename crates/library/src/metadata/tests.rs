@@ -418,8 +418,13 @@ fn local_paths_after_symbols_are_private_even_alongside_web_addresses() {
             r"D:\demo\secret.pdf",
         ] {
             for prefix in ["quasar 路径", "redtest **", "https://example.org/home/docs"] {
+                // URL punctuation followed by another path component belongs
+                // to the same web address. A drive separator still ends it.
+                let in_url = prefix.starts_with("https:")
+                    && "-._~/?#&=+".contains(boundary)
+                    && path.starts_with('/');
                 let text = format!("{prefix}{boundary}{path}");
-                assert!(!safe(&text), "{text}");
+                assert_eq!(safe(&text), in_url, "{text}");
             }
         }
     }
@@ -430,5 +435,47 @@ fn local_paths_after_symbols_are_private_even_alongside_web_addresses() {
         "见HTTPS://example.org/library/docs",
     ] {
         assert!(safe(text), "{text}");
+    }
+}
+
+#[test]
+fn web_links_end_before_adjacent_local_paths() {
+    for link in [
+        "http://example.org/a/-/b",
+        "https://gitlab.example.org/g/p/-/blob/main/paper.pdf",
+        "https://example.org/papers/foo_/bar.pdf",
+        "https://example.org/~/papers",
+        "https://example.org/_/demo",
+        "https://example.org/p%20a/%2F?q=a%2Fb&x=1#sec/2",
+        "HTTPS://example.org/a.b/?q=/a/b&v=2#part-1",
+        "https://example.org/a/./b/%25?p=q#f",
+        "http://localhost:8080/abc?q=x+y&next=https://example.org/a/-/b",
+    ] {
+        assert!(safe(link), "{link}");
+        assert!(safe(&format!("见{link}，另见**https://example.org/~/x**")));
+        for boundary in [
+            " ", "\t", "\n", "→", "中文", "\"", "'", "‘", "”", "`", "**", "(", "[",
+        ] {
+            for path in [
+                "/data/demo/secret.pdf",
+                "C:/demo/secret.pdf",
+                r"D:\demo\secret.pdf",
+                "%2fdata%2fsecret.pdf",
+            ] {
+                let text = format!("{link}{boundary}{path}");
+                assert!(!safe(&text), "{text}");
+                assert!(!safe(&format!("路径→{path} {link}")));
+            }
+        }
+    }
+    for bad in [
+        "https:///data/demo/secret.pdf",
+        "nothttp://example.org/a/-/b",
+        "https://example.org/q?path=C:/demo/secret.pdf",
+        "https://example.org/q?path=file:///data/demo/secret.pdf",
+        "https://example.org/a/-/b **/usr/local/share/demo/secret.pdf**",
+        "https://example.org/docs→/home/demo/secret.pdf https://example.org/_/b",
+    ] {
+        assert!(!safe(bad), "{bad}");
     }
 }
