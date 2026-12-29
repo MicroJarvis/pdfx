@@ -24,6 +24,7 @@ import { DocumentTabs, openTab, persistPosition, portalSource, useReopen, type R
 import { useZotero } from "./ZoteroLibrary";
 import { PaperLibraryList } from "./PaperLibraryList";
 import { browseReaderMode, escapeReaderMode, isReaderModePressed, toggleReaderMode, type ReaderMode, type SelectableReaderMode } from "./selectionMode";
+import { scheduler } from "./tileScheduler";
 import "./citation-portal.css";
 
 const errorCode = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -41,46 +42,6 @@ const message = (error: unknown) => {
     default: return "读取失败，请重新打开文档。";
   }
 };
-
-// Two in flight leaves room for transfer while the worker draws the next tile.
-// Queued tiles disappear on unmount before crossing IPC.
-function scheduler() {
-  let active = 0;
-  const queue = new Map<HTMLCanvasElement, () => Promise<void>>();
-  function pump() {
-    if (active >= 2 || !queue.size) return;
-    // Read each candidate at most once. Prefer the actual scrollport, even
-    // when the toolbar, dock or paired translation narrows the visible area.
-    let canvas: HTMLCanvasElement | undefined;
-    let best = Infinity;
-    for (const candidate of queue.keys()) {
-      const viewport = candidate.closest(".viewport");
-      if (!viewport || !candidate.isConnected) {
-        queue.delete(candidate);
-        continue;
-      }
-      const r = candidate.getBoundingClientRect();
-      const v = viewport.getBoundingClientRect();
-      const distance = Math.max(r.top - v.top - viewport.clientHeight, v.top - r.bottom,
-        r.left - v.left - viewport.clientWidth, v.left - r.right);
-      if (distance < best) {
-        best = distance;
-        canvas = candidate;
-      }
-    }
-    // Keep one slot available for visible work while prefetching.
-    if (!canvas || (active && best >= 0)) return;
-    const run = queue.get(canvas)!;
-    queue.delete(canvas);
-    active++;
-    void run().finally(() => { active--; pump(); });
-  }
-  return (canvas: HTMLCanvasElement, run: () => Promise<void>) => {
-    queue.set(canvas, run);
-    queueMicrotask(pump);
-    return () => queue.delete(canvas);
-  };
-}
 
 interface TileProps {
   doc: Document;
@@ -361,6 +322,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   // pending tiles, keep painted canvases, and resume if the picker is cancelled.
   const schedule = useMemo(() => opening ? null : scheduler(), [opening]);
   const [box, setBox] = useState<Bounds>({ width: 0, height: 0, top: 0, left: 0 });
+  useLayoutEffect(() => { schedule?.refresh(); }, [box, schedule]);
   const [dpr, setDpr] = useState(window.devicePixelRatio);
   const pinchStart = useRef(1);
   const [manual, setManual] = useState<number | null>(initial?.manual ?? null);
@@ -977,10 +939,10 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
           if ((event.target as Element).closest(".entity-portal header button")) event.stopPropagation();
         }}>
           <div className={pair ? "page-pair" : "page-single"}>
-            <main ref={ref} className="viewport" data-view={view.viewRev} data-zoom={zoom} data-render-zoom={view.zoom} data-height={pages.height} tabIndex={0} aria-label={translating && !pair ? "PDF 原址译文" : "PDF 原版页面"}>
+            <main ref={ref} className="viewport" onScroll={schedule?.refresh} data-view={view.viewRev} data-zoom={zoom} data-render-zoom={view.zoom} data-height={pages.height} tabIndex={0} aria-label={translating && !pair ? "PDF 原址译文" : "PDF 原版页面"}>
               {strip(false, translating && !pair)}
             </main>
-            {pair && <div ref={mirror} className="viewport" data-zoom={zoom} tabIndex={0} aria-label="PDF 原址译文">
+            {pair && <div ref={mirror} className="viewport" onScroll={schedule?.refresh} data-zoom={zoom} tabIndex={0} aria-label="PDF 原址译文">
               {strip(true, translating)}
             </div>}
           </div>

@@ -8,6 +8,7 @@ import vectors from "./contracts.json";
 import { documentPacket, tilePixels, type Page, type Tile } from "../src/ipc/pdf";
 import { filterPapers, paperProgress, type PaperRecord } from "../src/ipc/library";
 import { layout, pageAt, project, projectedPoint, readingPoint, visible, withReturnTiles } from "../src/reader/layout";
+import { scheduler } from "../src/reader/tileScheduler";
 import { browseReaderMode, escapeReaderMode, isReaderModePressed, toggleReaderMode, type ReaderMode } from "../src/reader/selectionMode";
 import { clampAgentPaneWidth, loadAgentPaneWidth, maxAgentPaneWidth, MIN_AGENT_PANE_WIDTH, MIN_PDF_PANE_WIDTH, resetAgentPaneWidth, saveAgentPaneWidth } from "../src/reader/agentPane";
 
@@ -386,4 +387,34 @@ it("keeps the neighboring selection overlay even outside the region raster margi
   expect(region[0]!.page).toBe(pages[0]);
   expect(region[0]!.tiles).toEqual([]);
   expect(region[1]!.tiles.length).toBeGreaterThan(0);
+});
+
+it("does not dispatch stale prefetch after a stalled write and resumes retained tiles", async () => {
+  const schedule = scheduler();
+  const viewport = { clientHeight: 678, clientWidth: 881, getBoundingClientRect: () => ({ top: 0, left: 0 }) };
+  let y = 0;
+  const tile = (top: number) => ({
+    isConnected: true, closest: () => viewport,
+    getBoundingClientRect: () => ({ top: top - y, bottom: top - y + 512, left: 0, right: 512 }),
+  } as unknown as HTMLCanvasElement);
+  const calls: string[] = [];
+  let finish!: () => void;
+  const busy = new Promise<void>(resolve => { finish = resolve; });
+  schedule(tile(0), () => busy);
+  const remove = schedule(tile(720), async () => { calls.push("old"); });
+  schedule(tile(1200), async () => { calls.push("retained"); });
+  await Promise.resolve();
+  y = 3000;
+  finish();
+  await busy;
+  await Promise.resolve();
+  expect(calls).toEqual([]);
+  remove();
+  schedule(tile(3100), async () => { calls.push("visible"); });
+  await Promise.resolve();
+  expect(calls).toEqual(["visible"]);
+  y = 1200;
+  schedule.refresh();
+  await Promise.resolve();
+  expect(calls).toEqual(["visible", "retained"]);
 });

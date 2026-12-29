@@ -39,7 +39,7 @@ def journal(x):
         elif kind == 'paint':
             assert key not in painted and key in replies and t >= replies[key][0]
             page, left, top, generation, current, w, h = values
-            assert [page, left, top, generation] == requests[key][1] and generation == current
+            assert [page, left, top, generation] == requests[key][1][:4] and generation == current
             queue, elapsed, size = native['PIPE'][key]
             assert [queue] == native['ACQUIRED'][key] and elapsed >= queue
             assert replies[key][1] > size == 4*w*h > 0
@@ -52,7 +52,7 @@ def journal(x):
                 cancelled=len(cancelled), rejected=len(failed), pending=len(keys-replies.keys()),
                 unpainted=len(keys-painted.keys()), mismatched=sum(len(keys ^ set(v)) for v in native.values()),
                 timeouts=sum('persistent blank' in line for line in x['events']),
-                views=sorted({v[1][-1] for v in requests.values()}),
+                views=sorted({v[1][3] for v in requests.values()}),
                 pages=sorted({v[1][0] for v in requests.values()}))
 
 

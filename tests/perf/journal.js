@@ -23,7 +23,9 @@
     const id = args.key.requestId;
     if (cmd === "render_page") {
       const a = args.args;
-      record("request",id,a.pageIndex+1,...a.tileOrigin,a.viewRev);
+      const main=document.querySelector("main.viewport");
+      record("request",id,a.pageIndex+1,...a.tileOrigin,a.viewRev,
+        main?.scrollTop,main?.clientHeight,parseInt(document.querySelector("nav span")?.textContent));
     } else record("cancel",id);
     return invoke(cmd,args,opts).then(buffer => {
       if (cmd === "render_page") buffers.set(buffer,id);
