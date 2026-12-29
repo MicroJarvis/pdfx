@@ -75,12 +75,15 @@ def sample(pid, exe):
     return result
 
 
-def wk(out, name, plan, files):
+def wk(out, name, plan, files, *, visible=False):
     d = out.parent
     exe = out/'wk/pdfx'
+    environment = dict(env(d),PERF_PLAN=plan,PERF_LIST=files)
+    if visible:
+        environment.pop('PDFX_TRACE_BACKGROUND')
     start = now()
     p = subprocess.Popen([d/'launch', exe],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-                         env=dict(env(d),PERF_PLAN=plan,PERF_LIST=files),text=True)
+                         env=environment,text=True)
     rows = []
     errors=[]
     def collect():
@@ -97,15 +100,31 @@ def wk(out, name, plan, files):
             time.sleep(max(0,(tick-now())/1000))
     thread = threading.Thread(target=collect)
     thread.start()
+    lines=[]
+    actions=[]
+    def capture():
+        for line in p.stdout:
+            lines.append(line)
+            if plan in ('turn','crop') and line.startswith('PERF ') and ' ["' in line and '["done"]' not in line:
+                t=now()
+                try:
+                    values=sample(p.pid,exe)
+                    actions.append([float(line.split()[1]),t,now(),values])
+                except Exception as error:
+                    errors.append(str(error))
+    reader=threading.Thread(target=capture)
+    reader.start()
     try:
-        log = p.communicate(timeout=180)[0]
+        p.wait(timeout=720 if plan in ('endurance','desktop') else 180)
     except subprocess.TimeoutExpired:
         p.kill()
-        log = p.communicate()[0]
+        p.wait()
+    reader.join()
+    log=''.join(lines)
     thread.join()
     print(name, p.pid,p.returncode,log[-180:],errors,flush=True)
     (out/(name+'.json')).write_text(json.dumps(dict(pid=p.pid,start=start,rc=p.returncode,errors=errors,
-        events=[s for s in log.splitlines() if s.startswith(('PERF ','SCROLLER '))],memory=rows)))
+        events=[s for s in log.splitlines() if s.startswith(('PERF ','SCROLLER ','PIPE '))],memory=rows,actions=actions)))
     return p.returncode
 
 

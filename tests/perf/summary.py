@@ -120,7 +120,7 @@ def summarize(records):
             if x.get("failure"):
                 failed.append(name)
             frames=x["frames"]
-            buckets=[0]*12
+            buckets=[0]*(x.get("duration",12000)//1000)
             prev_t=prev_y=None
             missed=stale=0
             for t,y,expected,actual,ok,dom,canvases,size,probe in frames:
@@ -142,7 +142,7 @@ def summarize(records):
             g["fps"]=buckets
             g["unready"]=[missed]
             g["staleNav"]=[stale]
-            g["lostSlots"]=[720-sum(buckets)]
+            g["lostSlots"]=[60*len(buckets)-sum(buckets)]
             for z,n,start,end,wait,expected,actual,ok,*_ in x["jumps"]:
                 if not (ok and expected==actual==n+1):
                     failed.append(name)

@@ -6,6 +6,7 @@ import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { build } from "vite";
 import { once } from "node:events";
 
+const long = process.argv[3] === "--endurance";
 const mock = process.argv[3] === "--mock";
 const out = resolve(process.argv[2]);
 const dir = mkdtempSync(join(out,"chrome-"));
@@ -39,7 +40,7 @@ chrome.stdio[4].setEncoding("utf8").on("data",chunk=>{
     else p.resolve(msg.result);
   }
 });
-const timeout=setTimeout(()=>chrome.kill(),180000);
+const timeout=setTimeout(()=>chrome.kill(),long ? 5700000 : 180000);
 try {
   const version=await send("Browser.getVersion");
   const { targetId }=await send("Target.createTarget",{url:"about:blank"});
@@ -47,13 +48,15 @@ try {
   await send("Emulation.setDeviceMetricsOverride",{width:1280,height:800,deviceScaleFactor:2,mobile:false});
   await send("Network.enable");
   await send("Network.emulateNetworkConditions",{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
-  for (const pages of mock ? [200] : [1000,10000]) {
-    await send("Page.navigate",{url:pathToFileURL(file).href+"?"+pages});
-    await new Promise(resolve=>setTimeout(resolve,350));
-    const data=await send("Runtime.evaluate",{expression:"window.measure()",awaitPromise:true,returnByValue:true});
-    if (!data.result.value) throw Error(JSON.stringify(data));
-    writeFileSync(join(out,mock ? "mock.json" : "chrome-"+pages+".json"),JSON.stringify({version:version.product,...data.result.value}));
-    if (data.result.value.failure) throw Error(data.result.value.failure);
+  for (let round=0; round<(long ? 3 : 1); round++) {
+    for (const pages of mock ? [200] : long ? [200,1000,10000] : [1000,10000]) {
+      await send("Page.navigate",{url:pathToFileURL(file).href+"?"+pages});
+      await new Promise(resolve=>setTimeout(resolve,350));
+      const data=await send("Runtime.evaluate",{expression:long ? "window.measure(600000)" : "window.measure()",awaitPromise:true,returnByValue:true});
+      if (!data.result.value) throw Error(JSON.stringify(data));
+      writeFileSync(join(out,mock ? "mock.json" : "chrome-"+pages+(long ? "-"+round : "")+".json"),JSON.stringify({version:version.product,...data.result.value}));
+      if (data.result.value.failure) throw Error(data.result.value.failure);
+    }
   }
 } finally {
   clearTimeout(timeout);

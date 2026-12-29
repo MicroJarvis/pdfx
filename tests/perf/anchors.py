@@ -15,7 +15,8 @@ def run(d):
     before=fingerprints(d)
     assert before==json.loads((d/'before.json').read_text())
     out=Path(tempfile.mkdtemp(prefix='anchors-',dir=d))
-    shutil.copy2(d/'final/pdfx-pdf-worker',out/'pdfx-pdf-worker')
+    product=d/('revised' if (d/'revised').is_dir() else 'final')
+    shutil.copy2(product/'pdfx-pdf-worker',out/'pdfx-pdf-worker')
     diagnostic(out,script='anchors.js')
     print("Shell",sha(out/'wk/pdfx'),flush=True)
     codes=[]

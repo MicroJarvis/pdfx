@@ -97,7 +97,7 @@ function inspect(m) {
   }
   return [expected,actual,ok,nodes.length,canvases.length,bytes];
 }
-window.measure=async()=>{
+window.measure=async(duration=12000)=>{
   try {
     await until(()=>el(".open:enabled"));
     el(".open").click();
@@ -105,11 +105,12 @@ window.measure=async()=>{
     const m=el("main");
     await until(()=>inspect(m)[2]);
     result.window=[innerWidth,innerHeight,devicePixelRatio,m.clientWidth,m.clientHeight,+m.dataset.zoom];
+    result.duration=duration;
     const start=await frame();
-    for(let t=start;t-start<12000;t=await frame()) {
+    for(let t=start;t-start<duration;t=await frame()) {
       const before=now(), check=inspect(m);
       result.frames.push([t,m.scrollTop,...check,now()-before]);
-      m.scrollTop=Math.round((6000-Math.abs(t-start-6000))*m.clientHeight/1000);
+      m.scrollTop=Math.round((duration/2-Math.abs(t-start-duration/2))*m.clientHeight/1000);
     }
     for(const z of [1,3.293364705882353,8]) {
       m.dispatchEvent(new Event("gesturestart",{bubbles:true}));

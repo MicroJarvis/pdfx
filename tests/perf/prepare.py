@@ -68,7 +68,7 @@ def patch(path, before, after):
     path.write_text(text.replace(before, after))
 
 
-def diagnostic(out, script="wk.js"):
+def diagnostic(out, script="wk.js", *, audit=False):
     src = out/'src'
     src.mkdir()
     for name in ("src-tauri", "contracts", "crates"):
@@ -105,9 +105,17 @@ def diagnostic(out, script="wk.js"):
         unsafe extern "C" { fn clock_gettime_nsec_np(id: u32) -> u64; }
         println!("PERF hash {}", unsafe {clock_gettime_nsec_np(8)} as f64 / 1e6);''')
     shutil.copyfile(ROOT/'tests/perf'/script, src/'tests/reader-smoke.js')
+    if audit:
+        from instrument import install
+        install(src)
+    compile_shell(out)
+
+
+def compile_shell(out):
+    src = out/'src'
     subprocess.run(['cargo','build','--offline','--release','--locked','-p','pdfx','--features','reader-trace',
                     '--target-dir',src/'target'], cwd=src, check=True)
-    (out/'wk').mkdir()
+    (out/'wk').mkdir(exist_ok=True)
     release = src/'target/release'
     dep = (release/'pdfx.d').read_text()
     for path in ('crates/library/src/lib.rs', 'crates/pdf-worker/src/supervisor.rs', 'src-tauri/src/main.rs'):
