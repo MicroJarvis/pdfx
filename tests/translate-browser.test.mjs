@@ -131,6 +131,60 @@ it.runIf(chrome)("B2 chooses either answer directly from the page before any for
     }
   },"?anchors")),15000);
 
+it.runIf(chrome)("B2 hides expired backlinks after reopening and counts only current answers", () =>
+  withFixture((dir,page) => withPointerPage(dir,page,async ({evaluate, pointer, resize}) => {
+    const link = 'section[data-page="1"] .page-backlink';
+    const scroll = async () => {
+      await evaluate('document.querySelector("main.viewport").scrollTop = 1500');
+      await resize(1024);
+    };
+    const status = () => evaluate(`({
+      ...fixture.pageLinks(), badge:document.querySelector('${link}')?.textContent ?? null,
+      top:document.querySelector("main.viewport").scrollTop,
+      dialog:!!document.querySelector("dialog[open]"),
+      forward:!!document.querySelector(".agent-return,.grounding-highlight")
+    })`);
+    const history = [["text0",7,"text0"], ["image1",7,"image1"]];
+    const old = ["text0","image1"];
+    await scroll();
+    expect(await status()).toEqual({ raw:{handle:"doc-7",epoch:7,ids:old}, saved:history,
+      badge:"2 条 Agent 反查", top:1500, dialog:false, forward:false });
+    await evaluate("fixture.openPair()");
+    await scroll();
+    const fresh = [];
+    for (let count=0; count<=2; count++) {
+      if (count) {
+        await evaluate('fixture.typeQuestion("Current ' + count + '")');
+        await pointer(".agent-compose [type=submit]");
+        const turn = await evaluate("fixture.agent().turns.at(-1)");
+        expect(turn).toMatchObject({docHandle:"doc-9",epoch:9,question:"Current " + count});
+        fresh.push(turn.messageId);
+      }
+      const expected = {raw:{handle:"doc-9",epoch:9,ids:[...old,...fresh]},
+        saved:[...history,...fresh.map((id,i) => [id,9,"current"+(i+1)])],
+        badge:count ? count + " 条 Agent 反查" : null, top:1500, dialog:false, forward:false};
+      expect(await status()).toEqual(expected);
+      if (!count) {
+        expect(await evaluate('document.querySelectorAll(".page-backlink,dialog[open]").length')).toBe(0);
+      }
+      for (const id of [...fresh].reverse()) {
+        await pointer(link);
+        if (count === 2) {
+          expect(await evaluate('Array.from(document.querySelectorAll("dialog[open] [data-answer]"), b => b.dataset.answer)'))
+            .toEqual(fresh);
+          await pointer('dialog[open] [data-answer="' + id + '"]');
+        }
+        expect(await status()).toEqual(expected);
+        expect(await evaluate(`(() => {
+          const a = document.activeElement;
+          const r = a.querySelector("button.grounding-citation")?.getBoundingClientRect();
+          const frame = document.querySelector(".agent-messages").getBoundingClientRect();
+          return [a.id, r?.top >= frame.top && r?.bottom <= frame.bottom];
+        })()`)).toEqual(["agent-message-" + id,true]);
+      }
+    }
+  },"?anchors")),15000);
+
 it.runIf(chrome)("B2 follows 20 low anchors, finds the right answer among siblings and returns", () =>
   withFixture((dir,page) => withPointerPage(dir,page,async ({evaluate}) => {
     expect(await evaluate(`(async () => {

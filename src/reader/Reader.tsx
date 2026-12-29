@@ -10,7 +10,7 @@ import { resolveAnchor, type GroundedCitation } from "../ipc/grounding";
 import { getDocumentOutline, type AcademicCitationMention, type AcademicEntity, type AcademicReference, type AcademicOutline } from "../ipc/academic";
 import { CitationHotspot, CitationPopover, citationCanJump } from "./CitationPopover";
 import { EntityPortal, type PortalTarget } from "./EntityPortal";
-import { AgentSidebar } from "./AgentSidebar";
+import { AgentSidebar, type PageBacklinks } from "./AgentSidebar";
 import { AnnotationLayer, AnnotationPanel } from "./annotations/Annotations";
 import { annotationPosition } from "./annotations/model";
 import { useAnnotations } from "./annotations/useAnnotations";
@@ -352,8 +352,8 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const [restored, setRestored] = useState(false);
   const [activeCitation, setActiveCitation] = useState<GroundedCitation>();
   const [academicHighlight, setAcademicHighlight] = useState<{ pageIndex: number; bbox: [number, number, number, number]; entityId?: string }>();
-  const [backlinks, setBacklinks] = useState<Record<number, string[]>>({});
-  const [backlink, setBacklink] = useState<{ page: number; ids: string[] }>();
+  const [backlinks, setBacklinks] = useState<PageBacklinks>({});
+  const [backlinkPage, setBacklinkPage] = useState<number>();
   const citationRequest = useRef(0);
   const [academic, setAcademic] = useState<AcademicOutline>();
   const [citationPreview, setCitationPreview] = useState<{ mention: AcademicCitationMention; reference?: AcademicReference; ambiguous: boolean }>();
@@ -379,7 +379,10 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const [resizingAgent, setResizingAgent] = useState(false);
   const dragOffset = useRef(0);
   const previousUserSelect = useRef<string | undefined>(undefined);
-  const updateBacklinks = useCallback((next: Record<number, string[]>) => setBacklinks(next), []);
+  const updateBacklinks = useCallback((next: PageBacklinks) => {
+    setBacklinks(next);
+    setBacklinkPage(page => page !== undefined && next[page] ? page : undefined);
+  }, []);
   const fail = useCallback((reason: unknown) => {
     if (!ref.current) return;
     const code = errorCode(reason);
@@ -662,7 +665,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     setAgentOpen(true);
     setSidebarMode("agent");
     const request = ++citationRequest.current;
-    setBacklink(undefined);
+    setBacklinkPage(undefined);
     if (citation.state !== "valid" || !citation.snapshot) {
       setError(citation.reason ?? "引用未核实，已阻止跳转。");
       return;
@@ -695,8 +698,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const onBacklink = (pageIndex: number) => {
     setAgentOpen(true);
     setSidebarMode("agent");
-    const ids = backlinks[pageIndex];
-    if (ids?.length) setBacklink({ page: pageIndex, ids });
+    setBacklinkPage(pageIndex);
   };
   const first = pageAt(pages, logicalTop);
   const last = pageAt(pages, logicalTop + box.height);
@@ -904,11 +906,11 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
             style={{ left: `${academicHighlight.bbox[0] * 100}%`, top: `${academicHighlight.bbox[1] * 100}%`, width: `${(academicHighlight.bbox[2] - academicHighlight.bbox[0]) * 100}%`, height: `${(academicHighlight.bbox[3] - academicHighlight.bbox[1]) * 100}%` }}
             aria-label="学术结构定位高亮"
           />}
-          {backlinks[page.pageIndex]?.length && <button type="button" className="page-backlink"
+          {!opening && backlinks[page.pageIndex] && <button type="button" className="page-backlink"
             style={{ top: 8 + Math.max(0, Math.min(height - 44, logicalTop - top)),
               right: 8 + Math.max(0, left + width - box.left - box.width) }}
             onClick={() => onBacklink(page.pageIndex)}>
-            {backlinks[page.pageIndex]!.length} 条 Agent 反查
+            {backlinks[page.pageIndex]!.answers.length} 条 Agent 反查
           </button>}
         </section>)}
       {!right && mode === "text" && <TextSelectionOverlay doc={doc} pages={pages} logicalTop={logicalTop} box={box}
@@ -944,7 +946,8 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
             removePill={removePill} onError={fail}
             onAnnotate={annotations.canAdd ? message => annotations.answer(message, current) : undefined}
             onCitation={onCitation}
-            onBacklinks={updateBacklinks} backlink={backlink} dismissBacklink={() => setBacklink(undefined)} />}
+            onBacklinks={updateBacklinks} backlink={backlinkPage === undefined ? undefined : backlinks[backlinkPage]}
+            dismissBacklink={() => setBacklinkPage(undefined)} />}
           {restored && !opening && sidebarMode === "annotations" && <AnnotationPanel state={annotations} current={current}
             jump={anchor => ref.current?.scrollTo({ ...annotationPosition(pages, box, anchor), behavior: "instant" })} />}
           {restored && !opening && (sidebarMode === "outline" || sidebarMode === "entities") && <AcademicPanel key={indexedHandle} doc={doc} mode={sidebarMode as AcademicPanelMode} jump={jumpAcademic} onPin={pinEntity} />}
@@ -1155,7 +1158,7 @@ export function Reader() {
     {libraryNotice && <div className="library-notice" role="status">{libraryNotice}</div>}
     {error && <div className="library-notice" role="alert">{error}</div>}
     {doc ? <div className="reader-center" inert={busy}>
-      <Viewer key={doc.docHandle} doc={doc} documentTitle={currentPaper?.title ?? doc.name}
+      <Viewer key={`${doc.docHandle}:${doc.epoch}`} doc={doc} documentTitle={currentPaper?.title ?? doc.name}
         capture={capture} initial={currentTab?.reading} opening={busy} revoke={revoke} onLibraryError={reportLibraryError} />
     </div> : <PaperLibraryList zotero={zotero} onAttachment={(id, key) => void activate(id, "tab", key)} records={papers} directories={directories} desktop={desktop} busy={busy}
       onOpen={record => void activate(record?.docId, record ? "tab" : "picker")}

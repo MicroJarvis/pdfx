@@ -20,6 +20,19 @@ const anchors = Array.from({ length: 20 }, (_, i) => ({
   parserVersion: "paper", textFingerprint: "fixture", epoch: 7,
 }));
 let epoch = 6, pick = docId;
+let lastBacklinks;
+
+function newSnapshot(anchorId, epoch, pageIndex) {
+  return { anchorId, docId, pageIndex, epoch, geometryVersion, bbox:[.2,.89,.32,.92],
+    parserVersion:"paper", textFingerprint:"fixture" };
+}
+
+// Layout tests need an actual eligible message behind the page-zero badge.
+function pageReply(id, epoch) {
+  const snapshot = newSnapshot(id, epoch, 0);
+  return { id, role:"assistant", text:"Reply", createdAt:1,
+    citations:[{ evidenceId:id, state:"valid", snapshot, startByte:0, endByte:5 }] };
+}
 let mixed, cropCount = 0;
 const diagnostic = ["?scan", "?corrupt"].includes(location.search);
 let discovery = "ready", releaseCatalogue;
@@ -77,6 +90,9 @@ window.__TAURI_INTERNALS__ = {
           pageCount: record.pageCount, lastPageIndex: record.pageIndex,
           pages: Array.from({ length: record.pageCount }, (_, pageIndex) => ({ ...page, pageIndex })) };
         if (mixed) Object.assign(doc,mixed.doc);
+        if (full && doc.docId === docId) {
+          saveAgentMessages(docId, [...loadAgentMessages(docId), pageReply("layout-" + key.epoch, key.epoch)]);
+        }
         opened.push({ ...doc, epoch: key.epoch });
         return packet(key, doc);
       }
@@ -98,6 +114,19 @@ window.__TAURI_INTERNALS__ = {
         const delta = (seq, text) => onEvent.onmessage({ v: 1, streamId, epoch, requestId, seq, type: "delta", data: { text } });
         if (discovery === "disconnected") throw "OFFLINE";
         turns.push({ input, delta });
+        if (anchorTest) {
+          const anchorId = "current" + turns.length;
+          const snapshot = newSnapshot(anchorId, epoch, 1);
+          turns.at(-1).snapshot = snapshot;
+          const marker = "[[cite:" + anchorId + "]]";
+          delta(0, "New " + marker);
+          onEvent.onmessage({ v:1, streamId, epoch, requestId, seq:1, type:"grounding", data:{ citations:[
+            { evidenceId:anchorId, state:"valid", snapshot, startByte:4, endByte:4+marker.length },
+          ] } });
+          onEvent.onmessage({ v:1, streamId, epoch, requestId, seq:2, type:"terminal",
+            data:{state:"completed", partial:false} });
+          return;
+        }
         if (discovery === "retry") {
           delta(0, "Partial");
           return new Promise(resolve => {
@@ -134,11 +163,21 @@ window.__TAURI_INTERNALS__ = {
       case "magpie_load_settings": return discovery === "retry"
         ? { primary:{modelId:"Mock",protocol:"open-ai-responses"},translation:{modelId:"Light",protocol:"open-ai-chat-completions"} }
         : { primary: {}, translation: {} };
-      case "resolve_anchor": return { state:"valid", snapshot:{
-        ...anchors.find(a => a.anchorId === args.anchorId), epoch:key.epoch,
-      }};
-      case "list_backlinks": if (anchorTest) return anchors.filter(a => a.pageIndex === args.pageIndex).map(a => a.anchorId);
-        return opened.at(-1).docId === docId ? ["reply"] : [];
+      case "resolve_anchor": {
+        const snapshot = anchors.find(a => a.anchorId === args.anchorId) ??
+          turns.find(t => t.snapshot?.anchorId === args.anchorId)?.snapshot;
+        return snapshot?.epoch === key.epoch ? { state:"valid", snapshot } : { state:"stale" };
+      }
+      case "list_backlinks": if (anchorTest) {
+        if (opened.at(-1).docId !== docId) return [];
+        const ids = anchors.filter(a => a.pageIndex === args.pageIndex).map(a => a.anchorId);
+        if (args.pageIndex === 1) {
+          ids.push(...turns.map(t => t.input.messageId));
+          lastBacklinks = { handle:args.docHandle, epoch:key.epoch, ids };
+        }
+        return ids;
+      }
+        return opened.at(-1).docId === docId && args.pageIndex === 0 ? [full ? "layout-" + key.epoch : "reply"] : [];
       case "select_text": return packet(key, { groupId: "group", evidence: [{ ordinal: 0, anchorId: "text_sample",
         pageIndex: 0, geometryVersion, bbox: [.2, .13, .34, .16], text: sourceText, quads: [] }] });
       case "crop_region":
@@ -393,7 +432,7 @@ async function pointerFixture() {
         { evidenceId:"forged", state:"missing", startByte:24+snapshot.anchorId.length, endByte:39+snapshot.anchorId.length }],
     }]));
   }
-  if (location.search === "?sidebar") saveAgentMessages(docId, [{ id:"reply",role:"assistant",text:"Reply",createdAt:1 }]);
+  if (location.search === "?sidebar") saveAgentMessages(docId, [pageReply("reply", 7)]);
   await act(async () => createRoot(find("#root")).render(<Reader />));
   await click(".open");
   const closeEvents = [];
@@ -473,6 +512,11 @@ async function pointerFixture() {
       await click("添加术语");
       await click(".page-dialog[open] form button");
     },
+    pageLinks() {
+      const saved = loadAgentMessages(docId).flatMap(m => (m.citations ?? [])
+        .filter(c => c.snapshot?.pageIndex === 1).map(c => [m.id, c.snapshot.epoch, c.snapshot.anchorId]));
+      return { raw:lastBacklinks, saved };
+    },
     async openPair() {
       pick = otherId;
       await click(".open");
@@ -508,7 +552,7 @@ async function pointerFixture() {
 }
 
 async function run() {
-  saveAgentMessages(docId, [{ id: "reply", role: "assistant", text: "Reply", createdAt: 1 }]);
+  saveAgentMessages(docId, [pageReply("reply", 7)]);
   await act(async () => createRoot(find("#root")).render(<Reader />));
   await wait();
   check(find('[role=tab]').textContent === "文献库" && find('[role=tab]').ariaSelected === "true" &&

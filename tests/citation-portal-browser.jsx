@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { pageFixture } from "./page-fixture";
 import { geometryVersion } from "../src/ipc/region";
-import { saveAgentMessages } from "../src/ipc/agent";
+import { loadAgentMessages, saveAgentMessages } from "../src/ipc/agent";
 import { Reader } from "../src/reader/Reader";
 import "../src/reader/reader.css";
 
@@ -114,6 +114,15 @@ window.__TAURI_INTERNALS__ = {
       case "open_document": {
         const record = records.find(item => item.docId === (args.docId ?? pick));
         if (!record) throw new Error("CANCELLED");
+        // Give each Alpha layout session its own page-zero evidence.
+        if (record.docId === docA) {
+          const id = "agent-backlink-" + args.key.epoch;
+          const snapshot = { anchorId:id, docId:docA, epoch:args.key.epoch, pageIndex:0, geometryVersion,
+            bbox:[.1,.1,.2,.2], parserVersion:"paper", textFingerprint:"fixture" };
+          const text = "[[cite:" + id + "]]";
+          saveAgentMessages(docA, [...loadAgentMessages(docA), { id, text, role:"assistant", createdAt:1,
+            citations:[{evidenceId:id, state:"valid", snapshot, startByte:0, endByte:text.length}] }]);
+        }
         return packet(args.key, { docHandle: "doc-" + (record.docId === docA ? "a" : "b") + "-" + (++epoch), docId: record.docId, name: record.fileName,
           pageCount: record.pageCount, lastPageIndex: record.pageIndex, pages: pages(record.pageCount) });
       }
@@ -140,7 +149,7 @@ window.__TAURI_INTERNALS__ = {
         return cropPacket(args.key, args.input, docId);
       }
       case "select_text": throw new Error("NOT_FOUND");
-      case "list_backlinks": return args.pageIndex === 0 ? ["agent-backlink-1"] : [];
+      case "list_backlinks": return args.pageIndex === 0 ? ["agent-backlink-" + args.key.epoch] : [];
       case "translation_page": return { geometryVersion, pageIndex: args.pageIndex, route, blocks: [] };
       case "magpie_models": return { data: [] };
       case "magpie_probe": throw new Error("OFFLINE");

@@ -39,6 +39,49 @@ import { groundingTextParts, listBacklinks, type GroundedCitation } from "../ipc
 
 import type { AgentDraft } from "./DocumentTabs";
 
+interface BacklinkAnswer {
+  id: string;
+  question: string;
+  excerpt: string;
+  evidence: string[];
+}
+
+export type PageBacklinks = Record<number, { page: number; answers: BacklinkAnswer[] }>;
+
+// The native lookup validates the open handle but returns historical turn IDs
+// by digest. Intersect them with the current grant before advertising a link.
+async function pageBacklinks(doc: Document, currentPage: number, messages: AgentStoredMessage[]) {
+  const pages = new Map<number, Map<string, BacklinkAnswer>>([[currentPage, new Map()]]);
+  messages.forEach((answer, i) => {
+    if (answer.role !== "assistant") return;
+    for (const citation of answer.citations ?? []) {
+      const hit = citation.snapshot;
+      if (citation.state !== "valid" || !hit || hit.docId !== doc.docId || hit.epoch !== doc.epoch ||
+          !Number.isInteger(hit.pageIndex) || hit.pageIndex < 0 || hit.pageIndex >= doc.pageCount) continue;
+      let answers = pages.get(hit.pageIndex);
+      if (!answers) {
+        answers = new Map();
+        pages.set(hit.pageIndex, answers);
+      }
+      let candidate = answers.get(answer.id);
+      if (!candidate) {
+        const question = messages[i - 1];
+        candidate = { id: answer.id, question: question?.role === "user" ? question.text : "查看回答",
+          excerpt: answer.text.split("[[cite:", 1)[0]!.slice(0, 100), evidence: [] };
+        answers.set(answer.id, candidate);
+      }
+      candidate.evidence.push(citation.quote || citation.evidenceId);
+    }
+  });
+  const result: PageBacklinks = {};
+  await Promise.all([...pages].map(async ([page, candidates]) => {
+    const ids = new Set(await listBacklinks(doc, page));
+    const answers = [...candidates.values()].filter(answer => ids.has(answer.id));
+    if (answers.length) result[page] = { page, answers };
+  }));
+  return result;
+}
+
 interface AgentSidebarProps {
   qualityHint?: string;
   selectRegion?: () => void;
@@ -51,8 +94,8 @@ interface AgentSidebarProps {
   onError: (error: unknown) => void;
   onCitation: (citation: GroundedCitation, messageId: string) => void;
   onAnnotate?: ((message: AgentStoredMessage) => void) | undefined;
-  onBacklinks: (backlinks: Record<number, string[]>) => void;
-  backlink: { page: number; ids: string[] } | undefined;
+  onBacklinks: (backlinks: PageBacklinks) => void;
+  backlink: PageBacklinks[number] | undefined;
   dismissBacklink: () => void;
 }
 
@@ -438,25 +481,12 @@ export function AgentSidebar({
     saveAgentMessages(doc.docId, messages);
     endRef.current?.scrollIntoView({ block: "nearest" });
     let active = true;
-    const pages = new Set<number>([currentPage]);
-    for (const message of messages) {
-      for (const citation of message.citations ?? []) {
-        if (citation.state === "valid" && citation.snapshot && citation.snapshot.pageIndex < doc.pageCount) {
-          pages.add(citation.snapshot.pageIndex);
-        }
-      }
-    }
-    void Promise.all([...pages].map(async page => [page, await listBacklinks(doc, page)] as const))
-      .then(entries => {
-        if (!active) return;
-        const backlinks: Record<number, string[]> = {};
-        for (const [page, messageIds] of entries) {
-          if (messageIds.length) backlinks[page] = messageIds;
-        }
-        onBacklinks(backlinks);
-      })
+    void pageBacklinks(doc, currentPage, messages)
+      .then(links => { if (active) onBacklinks(links); })
       .catch(error => {
-        if (active) onError(error);
+        if (!active) return;
+        onBacklinks({});
+        onError(error);
       });
     return () => { active = false; };
   }, [doc, currentPage, messages, busy, onBacklinks, onError]);
@@ -473,7 +503,7 @@ export function AgentSidebar({
   useEffect(() => {
     if (!backlink) return;
     if (view !== "conversation") setView("conversation");
-    else if (backlink.ids.length === 1) revealAnswer(backlink.ids[0]!);
+    else if (backlink.answers.length === 1) revealAnswer(backlink.answers[0]!.id);
     else chooser.current?.showModal();
   }, [backlink, view]);
 
@@ -861,21 +891,15 @@ export function AgentSidebar({
   </AgentSettingsPanel>;
 
   return <div className="agent-sidebar" aria-label="Agent 侧栏">
-    {backlink && backlink.ids.length > 1 && <dialog ref={chooser} className="backlink-chooser"
+    {backlink && backlink.answers.length > 1 && <dialog ref={chooser} className="backlink-chooser"
       aria-label={`第 ${backlink.page + 1} 页关联问答`} onCancel={dismissBacklink}>
       <strong>第 {backlink.page + 1} 页 · 选择关联问答</strong>
-      {messages.map((answer, i) => {
-        if (answer.role !== "assistant" || !backlink.ids.includes(answer.id)) return null;
-        const question = messages[i - 1];
-        const evidence = answer.citations?.filter(c => c.state === "valid" && c.snapshot?.docId === doc.docId &&
-          c.snapshot.epoch === doc.epoch && c.snapshot.pageIndex === backlink.page);
-        if (!evidence?.length) return null;
-        return <button type="button" key={answer.id} data-answer={answer.id} onClick={() => revealAnswer(answer.id)}>
-          {question?.role === "user" ? question.text : "查看回答"}
-          <small>{answer.text.split("[[cite:")[0]?.slice(0, 100)}</small>
-          <small>证据 · {evidence.map(c => c.quote || c.evidenceId).join("、")}</small>
-        </button>;
-      })}
+      {backlink.answers.map(answer =>
+        <button type="button" key={answer.id} data-answer={answer.id} onClick={() => revealAnswer(answer.id)}>
+          {answer.question}
+          <small>{answer.excerpt}</small>
+          <small>证据 · {answer.evidence.join("、")}</small>
+        </button>)}
       <button type="button" onClick={dismissBacklink}>关闭</button>
     </dialog>}
     <header className="agent-header">

@@ -170,11 +170,12 @@ def main():
         result = out / "vitest.json"
         run(out, "browser", ["node_modules/.bin/vitest", "run", "--reporter=json", "--outputFile", result], env, 480)
         suite = json.loads(result.read_text())
-        assert suite["success"] and suite["numPassedTests"] == suite["numTotalTests"] >= 185
+        assert suite["success"] and suite["numPassedTests"] == suite["numTotalTests"] >= 186
         names = {Path(row["name"]).name for row in suite["testResults"]}
         assert {p.name for p in Path("tests").glob("*browser.test.mjs")} <= names
         cases = [t["title"] for row in suite["testResults"] for t in row["assertionResults"]]
         assert "B2 chooses either answer directly from the page before any forward jump" in cases
+        assert "B2 hides expired backlinks after reopening and counts only current answers" in cases
         assert "B2 follows 20 low anchors, finds the right answer among siblings and returns" in cases
         print("Vitest", suite["numPassedTests"], flush=True)
         output = run(out, "zotero", ["node", "tests/zotero-smoke.mjs"],
