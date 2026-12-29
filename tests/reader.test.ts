@@ -8,7 +8,7 @@ import vectors from "./contracts.json";
 import { documentPacket, tilePixels, type Page, type Tile } from "../src/ipc/pdf";
 import { filterPapers, paperProgress, type PaperRecord } from "../src/ipc/library";
 import { layout, pageAt, project, projectedPoint, readingPoint, visible, withReturnTiles } from "../src/reader/layout";
-import { scheduler } from "../src/reader/tileScheduler";
+import { scheduler, TileSurfaces } from "../src/reader/tileScheduler";
 import { browseReaderMode, escapeReaderMode, isReaderModePressed, toggleReaderMode, type ReaderMode } from "../src/reader/selectionMode";
 import { clampAgentPaneWidth, loadAgentPaneWidth, maxAgentPaneWidth, MIN_AGENT_PANE_WIDTH, MIN_PDF_PANE_WIDTH, resetAgentPaneWidth, saveAgentPaneWidth } from "../src/reader/agentPane";
 
@@ -417,4 +417,28 @@ it("does not dispatch stale prefetch after a stalled write and resumes retained 
   schedule.refresh();
   await Promise.resolve();
   expect(calls).toEqual(["visible", "retained"]);
+});
+
+it("clears and detaches surfaces, evicts by bytes, and drains at document retirement", () => {
+  const pool = new TileSurfaces();
+  let detached = 0, cleared = 0;
+  const create = () => ({
+    width: 1024, height: 1024, dataset: { view: "5" },
+    remove() { detached++; },
+    getContext: () => ({ clearRect: () => cleared++ }),
+  } as unknown as HTMLCanvasElement);
+  pool.limit(4 << 20);
+  const first = create(), next = create();
+  pool.release(first);
+  pool.release(next);
+  expect([detached, cleared, first.width, first.height]).toEqual([2, 2, 0, 0]);
+  expect(pool.take(1024, 1024)).toBe(next);
+  expect(next.dataset.view).toBeUndefined();
+  next.dataset.view = "6";
+  pool.release(next);
+  pool.limit(0);
+  expect([next.width, next.height]).toEqual([0, 0]);
+  const late = create();
+  pool.release(late);
+  expect(late.width).toBe(0);
 });

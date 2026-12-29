@@ -50,6 +50,7 @@
     }
     return data;
   };
+  const surfaces=new WeakSet();
   const put = CanvasRenderingContext2D.prototype.putImageData;
   CanvasRenderingContext2D.prototype.putImageData = function(image,...args) {
     const id = buffers.get(image.data.buffer);
@@ -62,7 +63,8 @@
     if (c.closest("main.viewport")) queueMicrotask(() => {
       const page = c.closest("section");
       record("paint",id,+page?.dataset.page+1,...c.dataset.origin.split("-").map(Number),
-        +c.dataset.view,+c.closest("main.viewport")?.dataset.view,c.width,c.height);
+        +c.dataset.view,+c.closest("main.viewport")?.dataset.view,c.width,c.height,+surfaces.has(c));
+      surfaces.add(c);
     });
     return result;
   };

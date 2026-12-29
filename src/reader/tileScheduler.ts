@@ -49,3 +49,52 @@ export function scheduler() {
     },
   });
 }
+
+// Only blank, detached surfaces may be reused. The owning Viewer sets a
+// budget after charging its active tiles. Never keep a document or a bitmap
+// response in the queue, or share canvases between document handles.
+export class TileSurfaces {
+  private free: HTMLCanvasElement[] = [];
+  private budget = 0;
+  private used = 0;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+
+  limit(bytes: number) {
+    this.budget = Math.max(0, Math.min(16 << 20, bytes));
+    while (this.free.length > 8 || this.used > this.budget) {
+      const canvas = this.free.shift()!;
+      this.used -= canvas.width * canvas.height * 4;
+      canvas.width = canvas.height = 0;
+    }
+    if (!this.free.length) clearTimeout(this.timer);
+  }
+
+  take(width: number, height: number) {
+    const index = this.free.findIndex(c => c.width === width && c.height === height);
+    if (index < 0) return document.createElement("canvas");
+    const canvas = this.free.splice(index, 1)[0]!;
+    this.used -= width * height * 4;
+    if (!this.free.length) clearTimeout(this.timer);
+    return canvas;
+  }
+
+  release(canvas: HTMLCanvasElement) {
+    canvas.remove();
+    const bytes = canvas.width * canvas.height * 4;
+    if (!canvas.dataset.view || !bytes || bytes > this.budget) {
+      canvas.width = canvas.height = 0;
+      return;
+    }
+    delete canvas.dataset.view;
+    canvas.getContext("2d")!.clearRect(0, 0, canvas.width, canvas.height);
+    this.free.push(canvas);
+    this.used += bytes;
+    this.limit(this.budget);
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      const previous = this.budget;
+      this.limit(0);
+      this.budget = previous;
+    }, 3000);
+  }
+}

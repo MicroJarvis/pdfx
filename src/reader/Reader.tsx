@@ -24,7 +24,7 @@ import { DocumentTabs, openTab, persistPosition, portalSource, useReopen, type R
 import { useZotero } from "./ZoteroLibrary";
 import { PaperLibraryList } from "./PaperLibraryList";
 import { browseReaderMode, escapeReaderMode, isReaderModePressed, toggleReaderMode, type ReaderMode, type SelectableReaderMode } from "./selectionMode";
-import { scheduler } from "./tileScheduler";
+import { scheduler, TileSurfaces } from "./tileScheduler";
 import "./citation-portal.css";
 
 const errorCode = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -47,6 +47,7 @@ interface TileProps {
   doc: Document;
   tile: Tile;
   view: View;
+  surfaces: TileSurfaces;
   schedule: ReturnType<typeof scheduler> | null;
   retry: number;
   fail: (error: unknown) => void;
@@ -215,34 +216,43 @@ function PillPreview({ pill, remove, translate, annotate }: { pill: EvidencePill
   </article>;
 }
 
-const PageTile = memo(function PageTile({ doc, tile, view, schedule, retry, fail }: TileProps) {
-  const ref = useRef<HTMLCanvasElement>(null);
+const PageTile = memo(function PageTile({ doc, tile, view, schedule, surfaces, retry, fail }: TileProps) {
+  const slot = useRef<HTMLSpanElement>(null);
   const painted = useRef<View>(undefined);
   const [x, y] = tile.tileOrigin;
   const [w, h] = tile.fullSize;
   useLayoutEffect(() => {
-    const canvas = ref.current!;
-    // Release WebKit backing stores at unmount. A view change or an open
-    // dialog still needs the old pixels until the replacement is ready.
-    return () => { canvas.width = canvas.height = 0; };
-  }, []);
+    const canvas = surfaces.take(tile.width, tile.height);
+    canvas.style.visibility = "hidden";
+    slot.current!.appendChild(canvas);
+    painted.current = undefined;
+    return () => surfaces.release(canvas);
+  }, [surfaces]);
+  useLayoutEffect(() => {
+    const canvas = slot.current!.firstElementChild as HTMLCanvasElement;
+    canvas.dataset.origin = tile.tileOrigin.join("-");
+    Object.assign(canvas.style, { left: x / w * 100 + "%", top: y / h * 100 + "%",
+      width: tile.width / w * 100 + "%", height: tile.height / h * 100 + "%" });
+  }, [surfaces, x, y, w, h, tile.width, tile.height]);
   useLayoutEffect(() => {
     if (!schedule) return;
-    const canvas = ref.current!;
+    const canvas = slot.current!.firstElementChild as HTMLCanvasElement;
     if (painted.current === view && canvas.width && canvas.height) return;
     const abort = new AbortController();
     const remove = schedule(canvas, async () => {
       try {
         const image = await renderTile(doc, tile, view, abort.signal);
         if (abort.signal.aborted) return;
-        canvas.width = image.width;
-        canvas.height = image.height;
+        // Assigning even the current width or height discards the backing store.
+        if (canvas.width !== image.width) canvas.width = image.width;
+        if (canvas.height !== image.height) canvas.height = image.height;
         // Tiles are uploaded as raw pixels and sampled by paperColors for
         // every translated line. Prefer a CPU-readable surface to repeated
         // synchronous GPU readbacks. The backing dimensions stay unchanged.
         canvas.getContext("2d", { alpha: false, willReadFrequently: true })!.putImageData(image, 0, 0);
         painted.current = view;
         canvas.dataset.view = String(view.viewRev);
+        canvas.style.visibility = "";
         // putImageData copies synchronously. Discard the single-use IPC
         // response now instead of waiting for WebKit to collect each 4 MiB
         // packet. Unsupported/non-transferable buffers can still be GC'd.
@@ -255,10 +265,9 @@ const PageTile = memo(function PageTile({ doc, tile, view, schedule, retry, fail
       }
     });
     return () => { remove(); abort.abort(); };
-  }, [doc, tile.pageIndex, x, y, view, retry, schedule, fail]);
-  return <canvas ref={ref} data-origin={tile.tileOrigin.join("-")} style={{ left: x / w * 100 + "%", top: y / h * 100 + "%",
-    width: tile.width / w * 100 + "%", height: tile.height / h * 100 + "%" }} />;
-}, (a, b) => a.doc === b.doc && a.view === b.view && a.schedule === b.schedule &&
+  }, [doc, tile.pageIndex, x, y, view, retry, schedule, surfaces, fail]);
+  return <span ref={slot} style={{ display: "contents" }} />;
+}, (a, b) => a.doc === b.doc && a.view === b.view && a.schedule === b.schedule && a.surfaces === b.surfaces &&
   a.retry === b.retry && a.fail === b.fail && a.tile.pageIndex === b.tile.pageIndex &&
   a.tile.width === b.tile.width && a.tile.height === b.tile.height &&
   a.tile.tileOrigin[0] === b.tile.tileOrigin[0] && a.tile.tileOrigin[1] === b.tile.tileOrigin[1] &&
@@ -738,6 +747,12 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const paintRows = previous && previous.layout === pages && previous.view === view &&
     previous.target === current && pills.length && !opening && !pair && !translating
     ? withReturnTiles(rows, previous.row, { ...box, top: logicalTop }) : rows;
+  const surfaces = useMemo(() => new TileSurfaces(), [doc]);
+  useLayoutEffect(() => () => surfaces.limit(0), [surfaces]);
+  useLayoutEffect(() => {
+    const active = paintRows.reduce((n, row) => row.tiles.reduce((a, t) => a + 4 * t.width * t.height, n), 0);
+    surfaces.limit(opening || pair || translating || pills.length || mode === "region" ? 0 : (96 << 20) - active);
+  }, [surfaces, paintRows, opening, pair, translating, pills.length, mode]);
   const queue = usePageTranslation(doc, translating ? viewportPages(rows, { ...box, top: logicalTop }) : [], translationMode);
   // Both panes share one layout, zoom and logical track. Only the primary
   // drives projection. A scroll on the right feeds the same primary viewport.
@@ -852,7 +867,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     <div className="strip" style={{ width: pages.width, height: pages.track }}>
       {paintRows.map(({ page, top, left, width, height, tiles }) =>
         <section key={page.pageIndex} data-page={page.pageIndex} inert={tiles === previous?.row.tiles} aria-label={`第 ${page.pageIndex + 1} 页`} style={{ top: top - logicalTop + box.top, left, width, height }}>
-          {tiles.map(tile => <PageTile key={tile.tileOrigin.join("-")} {...{ tile, doc, view, retry, fail }} schedule={tiles === previous?.row.tiles ? null : schedule} />)}
+          {tiles.map(tile => <PageTile key={tile.tileOrigin.join("-")} {...{ tile, doc, view, retry, fail, surfaces }} schedule={tiles === previous?.row.tiles ? null : schedule} />)}
           {translated && <PageTranslation queue={queue} pageIndex={page.pageIndex} width={width} height={height} />}
           <AnnotationLayer state={annotations} page={page.pageIndex} />
           <SelectionOverlay doc={doc} pageIndex={page.pageIndex} pills={pills} onSelection={addSelection}

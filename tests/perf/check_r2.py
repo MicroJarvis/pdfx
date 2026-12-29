@@ -7,6 +7,7 @@ from review import detail, events, frames, peak, read, stats
 
 def journal(x):
     entries = {}
+    reused = 0
     native = {name: {} for name in ('QUEUE', 'ACQUIRED', 'PIPE')}
     for line in x['events']:
         if line.startswith('PERF ') and ' TRACE ' in line:
@@ -38,7 +39,9 @@ def journal(x):
                 assert values[0] == 'cancel_stream' and key in cancelled
         elif kind == 'paint':
             assert key not in painted and key in replies and t >= replies[key][0]
-            page, left, top, generation, current, w, h = values
+            page, left, top, generation, current, w, h, *reuse = values
+            assert reuse in ([],[0],[1])
+            reused += sum(reuse)
             assert [page, left, top, generation] == requests[key][1][:4] and generation == current
             queue, elapsed, size = native['PIPE'][key]
             assert [queue] == native['ACQUIRED'][key] and elapsed >= queue
@@ -47,7 +50,7 @@ def journal(x):
         else:
             raise ValueError(kind)
     keys = set(requests)
-    return dict(requests=len(keys), queued=len(native['QUEUE']), acquired=len(native['ACQUIRED']),
+    return dict(reused=reused, requests=len(keys), queued=len(native['QUEUE']), acquired=len(native['ACQUIRED']),
                 worker=len(native['PIPE']), replies=len(replies), paints=len(painted),
                 cancelled=len(cancelled), rejected=len(failed), pending=len(keys-replies.keys()),
                 unpainted=len(keys-painted.keys()), mismatched=sum(len(keys ^ set(v)) for v in native.values()),
