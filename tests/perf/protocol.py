@@ -68,13 +68,15 @@ def verify(out):
     assert fingerprints(d)==json.loads((d/'before.json').read_text())
 
 
-def collect(out,key,plan,sample,visible=False):
+def collect(out,key,plan,sample,visible=False,*,lit=False):
     file=out/(key+'.json')
     assert not file.exists()
     verify(out)
-    wait_for_idle(30 if plan in ("endurance","desktop") else 0)
+    wait_for_idle(30 if plan in ("endurance","desktop") else 0,lit=lit)
     state=desktop_state if visible else screen
     initial=state()
+    if lit and (initial['locked'] or initial['asleep']):
+        raise RuntimeError('Display changed before launch')
     print('Starting',out.name,key,initial,flush=True)
     rc,load=observe(lambda: wk(out,key,plan,sample,visible=visible),out)
     record=json.loads(file.read_text())
@@ -84,18 +86,19 @@ def collect(out,key,plan,sample,visible=False):
     return record
 
 
-def wait_for_idle(quiet=0):
+def wait_for_idle(quiet=0,*,lit=False):
     deadline=time.monotonic()+900
     # A brief gap between compiler processes is not an idle baseline.
     # Do not pause, restart or truncate a sweep after its clock starts.
     since=time.monotonic()
     while True:
-        if compiler_count():
+        status=screen() if lit else None
+        if compiler_count() or (status and (status['locked'] or status['asleep'])):
             since=time.monotonic()
         elif time.monotonic()-since>=quiet:
             return
         if time.monotonic()>deadline:
-            raise RuntimeError('Compiler still active')
+            raise RuntimeError('No idle launch window' + (' with an awake, unlocked display' if lit else ''))
         time.sleep(1)
 
 

@@ -59,6 +59,25 @@ def journal(x):
                 pages=sorted({v[1][0] for v in requests.values()}))
 
 
+def lit_state(x):
+    """Screen endpoints and observed WebKit visibility, never infer VSync."""
+    start=next(events(x))[1]
+    if not all(not state['locked'] and not state['asleep'] for state in x['screen']):
+        return False
+    if start[3]!='visible':
+        return False
+    if x['plan']=='crop':
+        return all(r[-1]['visibility']=='visible' and not r[-1]['reduced']
+                   for _,r in events(x) if r[0]!='done')
+    # Navigation timestamps include initial visibility changes before open.
+    for line in x['events']:
+        if ' PROBE ' in line:
+            t,kind,*values=json.loads(line.split(' PROBE ',1)[1])
+            if t>=start[2] and kind=='visibility' and values[0]!='visible':
+                return False
+    return True
+
+
 def check_endurance(x):
     assert x['sample']=='long' and x['plan']=='endurance'
     log=list(events(x))
@@ -112,10 +131,8 @@ def check_crops(records, enforce):
         crop=[r[2]-r[1] for _,r in log if r[0]=='crop']
         warm=[r[2]-r[1] for _,r in log if r[0]=='warm']
         assert len(warm)==len(crop)==20
-        status=log[0][1][3]
-        states={r[-1]['visibility'] for _,r in log[:-1]}
-        lit=status=='visible' and states=={'visible'} and all(not s['locked'] and not s['asleep'] for s in x['screen'])
-        smooth+=int(lit and not any(r[-1]['reduced'] for _,r in log[:-1]))
+        lit=lit_state(x)
+        smooth+=int(lit)
         print(i, 'lit' if lit else 'restricted', stats(turns),stats(crop),stats(warm),
               'peak',peak(x['memory'])['footprint'],data['peak']['footprint'],
               'cropPeak',data['throughCrop']['footprint'],'load',data['load'])
@@ -177,12 +194,31 @@ if __name__=='__main__':
         return read(root/(name+'.jsonl.gz') if archived else root/name)
     assert json.loads((root/'before.json').read_text())==json.loads((root/'after.json').read_text())
     new=group('revised')
-    check_diag(new)
+    if archived:
+        rejected=group('rejected-return')
+        assert rejected['identity']==new['identity']
+        check_diag(rejected)
+        check_crops(rejected,False)
+        failed=[r[2]-r[1] for _,r in events(rejected['crop-mixed-2']) if r[0]=='back'][1:]
+        assert stats(failed)[3]>300
+        print('retained FAIL: locked returns',stats(failed))
+    else:
+        check_diag(new)
     if archived or (root/'r1').is_dir():
         old=group('r1')
         check_pair(old,new)
     if archived:
+        assert group('rejected-control')['identity']==old['identity']
+        assert group('rejected-control')['raster']==rejected['raster']==new['raster']
         check_history(root)
+        for path in sorted(root.glob('earlier-*.jsonl.gz')):
+            trial=read(path)
+            print(path.name)
+            x,=[v for k,v in trial.items() if k.startswith('endurance-long-')]
+            check_endurance(x)
+        prior=group('yield-lit-revisedb')
+        assert prior['identity']==group('yield')['identity']
+        assert check_pair(group('yield-lit-oldb'),prior)==(3,3)
         for path in sorted(root.glob('lit-old*.jsonl.gz')):
             a=read(path)
             b=read(path.with_name(path.name.replace('lit-old','lit-revised')))

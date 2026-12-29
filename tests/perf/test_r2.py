@@ -1,6 +1,6 @@
 import json
 import unittest
-from check_r2 import journal, check_fault
+from check_r2 import journal, check_fault, lit_state
 
 
 def fixture():
@@ -17,6 +17,22 @@ def fixture():
 
 
 class Tail(unittest.TestCase):
+    def test_lit_requires_screen_and_webkit(self):
+        x=dict(plan='endurance',screen=[dict(locked=False,asleep=0) for _ in range(2)],
+               events=['PERF 1 ["cold",5,10,"visible"]'])
+        self.assertTrue(lit_state(x))
+        x['events'].extend(['PERF 2 PROBE [11,"visibility","hidden"]',
+                            'PERF 3 PROBE [12,"visibility","visible"]'])
+        self.assertFalse(lit_state(x))
+        x['events']=['PERF 1 ["cold",5,10,"visible",{"visibility":"visible","reduced":false}]']
+        x['plan']='crop'
+        self.assertTrue(lit_state(x))
+        x['screen'][1]['asleep']=1
+        self.assertFalse(lit_state(x))
+        x['screen'][1]['asleep']=0
+        x['events'].append('PERF 2 ["back",5,10,{"visibility":"hidden","reduced":false}]')
+        self.assertFalse(lit_state(x))
+
     def test_complete_tail(self):
         check_fault(fixture())
 
