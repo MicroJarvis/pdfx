@@ -29,9 +29,12 @@ fn web_token_len(address: &str) -> usize {
     loop {
         end += match &bytes[end..] {
             [b'%', a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit() => 3,
-            // Allow a port, but never swallow a drive's :/ separator.
-            [b':', b'0'..=b'9', ..] => 1,
-            [b, ..] if b.is_ascii_alphanumeric() || b"-._~/?#&=+".contains(b) => 1,
+            // Keep drive separators and parenthesized local paths private.
+            [b':', b'/', ..] if bytes[..end].last().is_some_and(u8::is_ascii_alphabetic) => break,
+            [b'(' | b'[', b'/', ..]
+            | [b'(' | b'[' | b':', b'%', b'2', b'f', ..]
+            | [b'(' | b'[' | b':', b'%', b'5', b'c', ..] => break,
+            [b, ..] if b.is_ascii_alphanumeric() || b"-._~/?#&=+@;:,!$()[]".contains(b) => 1,
             _ => break,
         };
     }

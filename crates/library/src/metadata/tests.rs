@@ -421,7 +421,7 @@ fn local_paths_after_symbols_are_private_even_alongside_web_addresses() {
                 // URL punctuation followed by another path component belongs
                 // to the same web address. A drive separator still ends it.
                 let in_url = prefix.starts_with("https:")
-                    && "-._~/?#&=+".contains(boundary)
+                    && "-._~/?#&=+@;,!$)]".contains(boundary)
                     && path.starts_with('/');
                 let text = format!("{prefix}{boundary}{path}");
                 assert_eq!(safe(&text), in_url, "{text}");
@@ -449,12 +449,19 @@ fn web_links_end_before_adjacent_local_paths() {
         "https://example.org/p%20a/%2F?q=a%2Fb&x=1#sec/2",
         "HTTPS://example.org/a.b/?q=/a/b&v=2#part-1",
         "https://example.org/a/./b/%25?p=q#f",
+        "https://example.org/@alice/library/paper.pdf",
+        "https://example.org/a;b/home/doc",
+        "https://example.org/Foo_(bar)/home",
+        "https://example.org/10.1000/a+b:c/data",
+        "https://example.org/a,b![c]$/library/doc",
+        "https://example.org/?k=A;b@c:d+e,f=g!$&z=[q]/home/a",
+        "HTTPS://example.org/#x@y;z:t+e,f=g!$&A(B)[C]/library/doc",
         "http://localhost:8080/abc?q=x+y&next=https://example.org/a/-/b",
     ] {
         assert!(safe(link), "{link}");
         assert!(safe(&format!("见{link}，另见**https://example.org/~/x**")));
         for boundary in [
-            " ", "\t", "\n", "→", "中文", "\"", "'", "‘", "”", "`", "**", "(", "[",
+            " ", "\t", "\n", "→", "中文", "\"", "'", "‘", "”", "`", "**", "(", "[", "*",
         ] {
             for path in [
                 "/data/demo/secret.pdf",
@@ -472,10 +479,35 @@ fn web_links_end_before_adjacent_local_paths() {
         "https:///data/demo/secret.pdf",
         "nothttp://example.org/a/-/b",
         "https://example.org/q?path=C:/demo/secret.pdf",
+        "https://example.org/q?path=C:%2Fdemo%2Fsecret.pdf",
+        "https://example.org/q?path=D:%5Cdemo%5Csecret.pdf",
+        "https://example.org/a;b/home/doc[%5Cdemo%5Csecret.pdf]",
         "https://example.org/q?path=file:///data/demo/secret.pdf",
         "https://example.org/a/-/b **/usr/local/share/demo/secret.pdf**",
         "https://example.org/docs→/home/demo/secret.pdf https://example.org/_/b",
     ] {
         assert!(!safe(bad), "{bad}");
+    }
+}
+
+#[test]
+fn web_punctuation_before_common_local_roots() {
+    for part in ["p/", "?q=", "#"] {
+        for middle in [
+            "AZ09", "@", ";", ":", "a:b", "+", ",", "=", "!", "$", "&", "%2F", "?", "#", "/", "-",
+            ".", "_", "~", "(x)", "[y]",
+        ] {
+            for root in ["home", "library"] {
+                let url = format!("https://example.org/{part}{middle}/{root}/paper.pdf");
+                assert!(safe(&url), "{url}");
+                for suffix in [
+                    "**/usr/share/secret.pdf**",
+                    "→C:/demo/secret.pdf",
+                    "中文/data/demo/secret.pdf",
+                ] {
+                    assert!(!safe(&format!("{url}{suffix}")));
+                }
+            }
+        }
     }
 }

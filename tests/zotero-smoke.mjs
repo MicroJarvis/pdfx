@@ -51,6 +51,18 @@ async function run(direction) {
     "https://example.org/p%20a/%2F?q=a%2Fb&x=1#sec/2",
     "HTTPS://example.org/a.b/?q=/a/b&v=2#part-1",
     "https://example.org/a/./b/%25?p=q#f",
+    "https://example.org/@alice/library/paper.pdf",
+    "https://example.org/a;b/home/doc",
+    "https://example.org/Foo_(bar)/home",
+    "https://example.org/10.1000/a+b:c/data",
+    "https://example.org/x,y/library/report",
+    "https://example.org/a!b$c/home/doc",
+    "https://example.org/v[2]/library/a",
+    "https://example.org/ab@/home/Doc",
+    "https://example.org/a;/library/doc",
+    "https://example.org/?k=A;b@c:d+e,f=g!$&z=[q]/home/a",
+    "HTTPS://example.org/#x@y;z:t+e,f=g!$&A(B)[C]/library/doc",
+    "https://example.org/a%2Fb/%3A/-._~?x=1&k=Y#tag/home/doc",
   ];
   const profile = JSON.stringify([...randomBytes(16)]);
   const calls = [], model = [];
@@ -101,7 +113,7 @@ async function run(direction) {
   });
   try {
     const outputs = [];
-    for (const phase of ["create", "restart"]) {
+    for (const phase of ["create", "restart", "reopen"]) {
       if (phase === "restart") {
         // Legacy rows bypass today's edit validation. Exercise real IPC, including
         // both record serialization and a snippet from the pre-existing index.
@@ -118,11 +130,20 @@ async function run(direction) {
           "https://example.org/a/-/b`/data/demo/secret.pdf`",
           "https://example.org/a/-/b→C:/demo/secret.pdf",
           "https://example.org/a/-/b**D:\\demo\\secret.pdf**",
+          "https://example.org/@alice/library/paper.pdf→/data/demo/secret.pdf",
+          "https://example.org/a;b/home/doc**/usr/demo/secret.pdf**",
+          "https://example.org/Foo_(bar)/home中文/data/demo/secret.pdf",
+          "https://example.org/a+b:c/data\"/data/demo/secret.pdf\"",
+          "https://example.org/a!$b/library/a'/data/demo/secret.pdf'",
+          "https://example.org/v[2]/library/a`/data/demo/secret.pdf`",
+          "https://example.org/x,y/home/doc*C:/demo/secret.pdf",
+          "https://example.org/a;b/home/doc→D:\\demo\\secret.pdf",
+          "https://example.org/@alice/library/paper.pdf /data/demo/secret.pdf",
         ];
         const quote = value => "'" + value.replaceAll("'", "''") + "'";
         for (const [i, value] of [...values, ...links].entries()) {
           const web = i >= values.length;
-          const name = web ? "link" + (i - values.length) : "legacy" + i;
+          const name = web ? "link" + String(i - values.length).padStart(2, "0") : "legacy" + i;
           const query = web ? "linkproof" : i === 2 ? "quasar" : "redtest";
           const field = quote(web ? "Old" : value);
           const tags = quote(JSON.stringify(web ? [] : [value, "one,two", "IEEE/ACM"]));
@@ -160,6 +181,12 @@ async function run(direction) {
       console.log(phase, counts);
       if (code) console.error(access.replace(/^PDFX_ACCESS .*$/gm, "").trim());
       assert.equal(code, 0, phase);
+      assert.equal(counts.forbidden, 0);
+      if (phase === "reopen") {
+        // A fresh process reads the edited metadata without opening PDFs.
+        assert.ok(counts.catalog && report.includes("web links persisted"));
+        continue;
+      }
       if (phase === "restart") {
         // Compare both independently written fields to the original URLs,
         // so neither snippet normalization nor IPC rewriting can pass.
@@ -168,7 +195,6 @@ async function run(direction) {
         assert.deepEqual(JSON.parse(rows), links.map(url => ({ user_title: url, tags: JSON.stringify([url]) })));
       }
       assert.ok(counts.pdf && counts.catalog && counts.engine, "missing file observation control");
-      assert.equal(counts.forbidden, 0);
       const snapshot = JSON.parse(report.match(/WebView smoke: result (.*)/)[1]);
       assert.equal(snapshot.docId, "sha256:" + before[0].sha256);
       outputs.push(snapshot);

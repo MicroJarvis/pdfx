@@ -33,25 +33,31 @@
   const close = () => click(() => find(".close-tab"));
   const digest = () => find("footer code")?.title;
   const localButton = () => find('tr[data-file-name="origin.pdf"] .paper-library-open');
-  async function checkWebLinks() {
+  async function checkWebLinks(write) {
     const query = "linkproof";
     const hits = await invoke("paper_library_search", { query });
-    check(hits.length === 8, "web link fixtures");
+    check(hits.length === 20, "web link fixtures");
     const links = new Map();
     for (const { docId, matchSource, matchSummary } of hits) {
       check(matchSource === "body" && matchSummary.startsWith(query + " "), "web link snippet");
       const url = matchSummary.slice(query.length + 1);
       links.set(docId, url);
-      await invoke("paper_library_edit_metadata", { docId, edit: { title: url } });
-      await invoke("paper_library_edit_metadata", { docId, edit: { tags: [url] } });
+      if (write) {
+        await invoke("paper_library_edit_metadata", { docId, edit: { title: url } });
+        await invoke("paper_library_edit_metadata", { docId, edit: { tags: [url] } });
+      }
     }
-    const docId = hits[0].docId;
-    for (const edit of [
-      { title: "https://example.org/a/-/b→/data/demo/secret.pdf" },
-      { tags: ["https://example.org/a/-/b **/usr/local/share/demo/secret.pdf**"] },
-    ]) {
-      const rejected = await invoke("paper_library_edit_metadata", { docId, edit }).then(() => false, () => true);
-      check(rejected, "mixed path edit must fail");
+    if (write) {
+      const docId = hits[0].docId;
+      for (const edit of [
+        { title: "https://example.org/a/-/b→/data/demo/secret.pdf" },
+        { tags: ["https://example.org/a/-/b **/usr/local/share/demo/secret.pdf**"] },
+        { title: "https://example.org/@alice/library/paper.pdf→/data/demo/secret.pdf" },
+        { tags: ["https://example.org/a;b/home/doc**/usr/demo/secret.pdf**"] },
+      ]) {
+        const rejected = await invoke("paper_library_edit_metadata", { docId, edit }).then(() => false, () => true);
+        check(rejected, "mixed path edit must fail");
+      }
     }
     const list = await invoke("paper_library_list");
     await input('[type="search"]', query);
@@ -73,7 +79,7 @@
   async function checkLegacyPrivacy() {
     const list = await invoke("paper_library_list");
     check(!JSON.stringify(list).includes("secret.pdf"), "redacted list IPC");
-    for (const [query, count] of [["quasar", 1], ["redtest", 14]]) {
+    for (const [query, count] of [["quasar", 1], ["redtest", 23]]) {
       const hits = await invoke("paper_library_search", { query });
       check(hits.length === count && !JSON.stringify(hits).includes("secret.pdf"), "redacted search IPC");
       await input('[type="search"]', query);
@@ -95,7 +101,7 @@
     check(all("th").map(th => th.innerText).join("|") === "标题|作者|期刊 / 会议|年份|阅读进度|操作", "six columns");
     if (window.smokeMode.endsWith("-restart")) {
       await checkLegacyPrivacy();
-      await checkWebLinks();
+      await checkWebLinks(true);
     }
     await click("连接 Zotero");
     if (window.smokeMode.endsWith("-create")) {
@@ -210,6 +216,11 @@
     const fit = first === "zotero";
     const second = fit ? "local" : "zotero";
     await log(window.smokeMode);
+    if (phase === "reopen") {
+      await wait("library reopened", () => button("连接 Zotero"));
+      await checkWebLinks(false);
+      return await log("web links persisted", true);
+    }
     await setup();
     if (phase === "create") {
       if (!fit) await click("添加文件夹");
