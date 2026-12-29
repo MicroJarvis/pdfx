@@ -20,4 +20,4 @@ it.runIf(chrome)("runs the annotations sidebar and exact highlight regression in
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   }
-}, 25_000);
+});
