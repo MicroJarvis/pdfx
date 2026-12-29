@@ -36,7 +36,7 @@ def env(d):
                 PDFX_TRACE_BACKGROUND='1')
 
 
-def sample(pid, exe):
+def sample(pid, exe, *, cpu=False):
     ids = (c.c_int*8192)()
     n = lib.proc_listallpids(ids,c.sizeof(ids))
     assert 0 < n < len(ids)
@@ -72,6 +72,9 @@ def sample(pid, exe):
                     continue  # exited mid-sample
                 assert bsd[4]==pid
             result[p] = [role, info[8], info[9], fds//8, info[10]]
+            if cpu:
+                # Existing rusage snapshot, user + system CPU in Mach ticks.
+                result[p].append(info[2]+info[3])
     return result
 
 
@@ -83,6 +86,8 @@ def wk(out, name, plan, files, *, visible=False):
         environment.pop('PDFX_TRACE_BACKGROUND')
     # Preserve the last IPC and frame records even if the process watchdog
     # fires before JSON assembly. No stderr, paths or arbitrary stdout.
+    timebase = (c.c_uint32*2)()
+    assert lib.mach_timebase_info(c.byref(timebase))==0 and timebase[1]
     trace = (out/(name+'.trace')).open('x', buffering=1) if plan in ('endurance','desktop','fault') else None
     start = now()
     p = subprocess.Popen([d/'launch', exe],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
@@ -94,7 +99,7 @@ def wk(out, name, plan, files, *, visible=False):
         while p.poll() is None:
             t = now()
             try:
-                values = sample(p.pid,exe)
+                values = sample(p.pid,exe,cpu=trace is not None)
             except Exception as error:
                 errors.append(str(error))
                 break
@@ -131,6 +136,7 @@ def wk(out, name, plan, files, *, visible=False):
     thread.join()
     print(name, p.pid,p.returncode,log[-180:],errors,flush=True)
     (out/(name+'.json')).write_text(json.dumps(dict(pid=p.pid,start=start,rc=p.returncode,errors=errors,
+        cpuTimebase=list(timebase) if trace else None,
         events=[s for s in log.splitlines() if s.startswith(('PERF ','SCROLLER ','PIPE ','QUEUE ','ACQUIRED '))],memory=rows,actions=actions)))
     return p.returncode
 
