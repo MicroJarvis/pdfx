@@ -76,7 +76,7 @@ export function launchBrowser(dir, timeout) {
       }
     }
   });
-  function send(method, params = {}, sessionId) {
+  function request(method, params = {}, sessionId, limit = timeout) {
     if (failure) return Promise.reject(failure);
     return new Promise((resolve, reject) => {
       const requestId = ++id;
@@ -86,10 +86,29 @@ export function launchBrowser(dir, timeout) {
         if (error) reject(error);
         else resolve(result);
       };
-      const timer = setTimeout(() => finish(new Error(method + " timed out")), timeout);
+      const timer = setTimeout(() => finish(new Error(method + " timed out")), limit);
       pending.set(requestId, finish);
       child.stdio[3].write(JSON.stringify({ id: requestId, sessionId, method, params }) + "\0");
     });
+  }
+  // The pipe accepts writes before Chrome starts reading. Only the private
+  // startup probe gets a launch budget. No target command is queued until
+  // Chrome replies, and every caller still gets the original command timer.
+  let ready;
+  async function handshake() {
+    try {
+      const version = await request("Browser.getVersion", {}, undefined, 10_000);
+      if (!version?.protocolVersion) throw new Error("Missing CDP protocol version");
+    } catch (error) {
+      fail(new Error("Chrome startup failed: " + error.message, { cause: error }));
+      child.kill("SIGKILL");
+      throw failure;
+    }
+  }
+  async function send(method, params, sessionId) {
+    ready ??= handshake();
+    await ready;
+    return request(method, params, sessionId);
   }
   async function close() {
     closing = true;
@@ -98,7 +117,7 @@ export function launchBrowser(dir, timeout) {
       child.kill("SIGKILL");
     }, 15_000);
     try {
-      await send("Browser.close");
+      await request("Browser.close");
     } finally {
       await closed;
       clearTimeout(timer);
