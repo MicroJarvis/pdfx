@@ -33,7 +33,7 @@ def raster(scan):
                         "/BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /RunLengthDecode")
 
 
-def make(i, row):
+def make(i, row, *, header=None, reference=None):
     layout = row["layout"]
     hard = layout in HARD
     count = {"long1000": 1000, "mixed200": 200}.get(layout, 1 if hard else 4)
@@ -92,7 +92,7 @@ def make(i, row):
             venue = row["venue"] + " " + row["year"]
             if layout == "math":
                 venue = f'arXiv:{row["year"][2:]}06.1010{i%10}v1 [{row["venue"][7:-1]}] 2 Jun {row["year"]}'
-            ink = (line(60, 750, venue) + line(60, 705, row["title"], 19)
+            ink = (line(60, 750, header or venue) + line(60, 705, row["title"], 19)
                    + line(60, 673, row["author"] + " and Ben Bell", 13)
                    + line(60, 625, HEADINGS[0], 16) + line(60, 590, row["claim"]))
             if layout == "double":
@@ -132,7 +132,7 @@ def make(i, row):
             if layout == "table":
                 ink += table(1)
         elif p == count-1:
-            ink = line(60, 710, "References", 16) + line(60, 665, f"[1] A. Stone. Notes on {row['field']}. 2015.")
+            ink = line(60, 710, "References", 16) + line(60, 665, reference or f"[1] A. Stone. Notes on {row['field']}. 2015.")
         else:
             ink = line(60, 680, f"Trial {p} in {row['field']}. Observed count {i*p}.")
             if layout == "mixed200":

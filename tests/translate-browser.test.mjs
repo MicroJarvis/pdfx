@@ -93,6 +93,7 @@ it.runIf(chrome)("uses one accessible sidebar switch and four dock views", () =>
       expect(await state()).toMatchObject(closed);
       await evaluate('document.querySelector(".page-backlink").scrollIntoView({block:"center"})');
       await pointer(".page-backlink");
+      expect(await evaluate('document.activeElement.id')).toBe("agent-message-reply");
       expect(await state()).toMatchObject({...opened,active:"AI 问答",agent:true});
       await pointer(".annotate-answer");
       expect(await state()).toMatchObject({...opened,active:"批注",draft:"Reply"});
@@ -107,6 +108,28 @@ it.runIf(chrome)("D1 completes a sentence, long passage and image without moving
   withFixture((dir,page) => withPointerPage(dir,page,async ({evaluate}) => {
     expect(await evaluate("fixture.translateSamples()")).toEqual([3,0,true,68]);
   })),15000);
+
+it.runIf(chrome)("B2 chooses either answer directly from the page before any forward jump", () =>
+  withFixture((dir,page) => withPointerPage(dir,page,async ({evaluate, pointer, resize}) => {
+    await evaluate('document.querySelector("main.viewport").scrollTop = 1500');
+    await resize(1024);
+    const link = 'section[data-page="1"] .page-backlink';
+    const dialog = 'dialog.backlink-chooser[open]';
+    for (const id of ["image1", "text0"]) {
+      await pointer(link);
+      expect(await evaluate(`Array.from(document.querySelectorAll('${dialog} [data-answer]'), b => b.innerText)`))
+        .toEqual([expect.stringMatching(/Question 0.*Answer 0.*证据 · text0/s), expect.stringMatching(/Question 1.*Answer 1.*证据 · image1/s)]);
+      await pointer(dialog + ' [data-answer="' + id + '"]');
+      expect(await evaluate(`(() => {
+        const article = document.activeElement;
+        const token = article.querySelector("button.grounding-citation");
+        const frame = document.querySelector(".agent-messages").getBoundingClientRect();
+        const r = token?.getBoundingClientRect();
+        return [article.id, token?.textContent, r?.top >= frame.top && r?.bottom <= frame.bottom,
+          document.querySelector("main.viewport").scrollTop, !!document.querySelector("dialog[open],.agent-return,.grounding-highlight")];
+      })()`)).toEqual(["agent-message-" + id, "[P2]", true, 1500, false]);
+    }
+  },"?anchors")),15000);
 
 it.runIf(chrome)("B2 follows 20 low anchors, finds the right answer among siblings and returns", () =>
   withFixture((dir,page) => withPointerPage(dir,page,async ({evaluate}) => {
@@ -139,6 +162,10 @@ it.runIf(chrome)("B2 follows 20 low anchors, finds the right answer among siblin
         const r = link.getBoundingClientRect();
         if (r.top<frame.top || r.bottom>frame.bottom) return "backlink offscreen " + i;
         link.click();
+        await settle();
+        const choice = document.querySelector('dialog[open] [data-answer="' + id.slice("agent-message-".length) + '"]');
+        if (!choice) return "missing choice " + i;
+        choice.click();
         await settle();
         if (focused.at(-1)!==id) return "wrong answer " + i;
         document.querySelector(".agent-return").click();

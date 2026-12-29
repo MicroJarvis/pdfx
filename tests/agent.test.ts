@@ -82,7 +82,8 @@ it("opens in the conversation view without exposing model configuration controls
     onError: () => {},
     onCitation: () => {},
     onBacklinks: () => {},
-    focusMessageId: undefined,
+    backlink: undefined,
+    dismissBacklink: () => {},
   }));
   expect(markup).toContain("配置");
   expect(markup).toContain("打开配置");

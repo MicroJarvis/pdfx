@@ -119,11 +119,17 @@ fn first_author(text: &str) -> Option<String> {
     // before the following title can contribute a capitalized word.
     for (i, _) in author.match_indices(". ") {
         let segment = &author[..i];
-        if segment
+        // A bibliography can include full given names, unlike a narrative
+        // citation. Require a surname at the boundary, not just initials.
+        if segment.split_whitespace().next_back().is_some_and(|word| {
+            is_capitalized_word(word)
+                && !word
+                    .split(['.', '-'])
+                    .filter(|part| !part.is_empty())
+                    .all(is_initial)
+        }) && segment
             .split_whitespace()
-            .last()
-            .is_some_and(|s| !is_initial(s))
-            && simple_author_phrase(segment)
+            .all(|word| is_initial(word) || is_particle(word) || is_capitalized_word(word))
         {
             return surname_from_segment(segment);
         }
@@ -547,6 +553,50 @@ mod tests {
         assert_eq!(
             first_author("[2] J. P. de Vries. Studies. 2020.").as_deref(),
             Some("de vries")
+        );
+    }
+
+    #[test]
+    fn bibliography_names_stop_before_titles_and_bind_only_the_right_year_and_author() {
+        for (author, expected) in [
+            ("Alice Stone", "stone"),
+            ("Alice M. Stone", "stone"),
+            ("Alice van der Maaten", "van der maaten"),
+            ("Alice Stone and Bob Bell", "stone"),
+            ("Alice Stone, Ben Hall & Dan Brown", "stone"),
+            ("Stone, A.", "stone"),
+            ("van der Maaten, L.", "van der maaten"),
+            ("J. P. de Vries", "de vries"),
+            ("J.P. Stone", "stone"),
+            ("J.-P. Stone", "stone"),
+        ] {
+            let entry = format!(
+                "[1] {}. Fresh Perspectives. 2015.",
+                author.trim_end_matches('.')
+            );
+            assert_eq!(first_author(&entry).as_deref(), Some(expected), "{entry}");
+        }
+        let lines = [
+            line(0, 0, "(Stone, 2015)", 0.1),
+            line(0, 1, "(Notes, 2015)", 0.2),
+            line(0, 2, "(Stone, 2016)", 0.3),
+            line(1, 0, "References", 0.1),
+            line(1, 1, "[1] Alice", 0.2),
+            line(1, 2, "Stone. Notes on shapes.", 0.3),
+            line(1, 3, "2015.", 0.4),
+        ];
+        let (refs, mentions, _) = bind(&lines, &BTreeMap::from([(0, Features::default())]), 0.01);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].authors, ["stone"]);
+        assert_eq!(refs[0].year, Some(2015));
+        assert_eq!(mentions.len(), 3);
+        assert!(mentions[0].confirmed);
+        assert_eq!(mentions[0].reference_ids, [refs[0].id.clone()]);
+        assert_eq!(refs[0].mentions, [mentions[0].id.clone()]);
+        assert!(
+            mentions[1..]
+                .iter()
+                .all(|m| !m.confirmed && m.reference_ids.is_empty())
         );
     }
 

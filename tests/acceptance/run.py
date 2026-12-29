@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 
+from controls import generate_variants, check_variants
 from fixtures import generate
 from gateway import loopback, offline_reader
 from score import score
@@ -84,6 +85,10 @@ def main():
             f.write(generated.read_bytes())
     assert stamp(long)[0] == stamp(generated)[0]
     samples = generate(root)
+    variants = home / "variants"
+    generate_variants(variants, samples[17])
+    extra = {str(p): stamp(p) for p in variants.glob("*.pdf")}
+    (out / "variants-before.json").write_text(json.dumps(extra, indent=2))
     before = stamps(root)
     assert len(before) >= 56
     (out / "before.json").write_text(json.dumps(before, indent=2))
@@ -130,6 +135,8 @@ def main():
 
         native("corpus", "golden_corpus")
         score(root, samples)
+        native("variants", "golden_variants", PDFX_GOLDEN_ROOT=str(variants))
+        check_variants(variants)
         manifest = out / "backfill.tsv"
         with manifest.open("x") as table:
             for row in samples:
@@ -143,6 +150,7 @@ def main():
         for phase in ("write", "read"):
             native("anchors-" + phase, "reopen_twenty", PDFX_GOLDEN_PHASE=phase)
         run(out, "project", ["node", "tests/acceptance/project.mjs", root], env)
+        run(out, "controls", ["python3", "-B", "tests/acceptance/controls.py", root], env)
         with loopback(root) as port:
             native("protocols", "gateway_matrix", PDFX_MATRIX_PORT=port)
         native("carrier", "isolated_carrier")
@@ -162,9 +170,12 @@ def main():
         result = out / "vitest.json"
         run(out, "browser", ["node_modules/.bin/vitest", "run", "--reporter=json", "--outputFile", result], env, 480)
         suite = json.loads(result.read_text())
-        assert suite["success"] and suite["numPassedTests"] == suite["numTotalTests"] >= 184
+        assert suite["success"] and suite["numPassedTests"] == suite["numTotalTests"] >= 185
         names = {Path(row["name"]).name for row in suite["testResults"]}
         assert {p.name for p in Path("tests").glob("*browser.test.mjs")} <= names
+        cases = [t["title"] for row in suite["testResults"] for t in row["assertionResults"]]
+        assert "B2 chooses either answer directly from the page before any forward jump" in cases
+        assert "B2 follows 20 low anchors, finds the right answer among siblings and returns" in cases
         print("Vitest", suite["numPassedTests"], flush=True)
         output = run(out, "zotero", ["node", "tests/zotero-smoke.mjs"],
                      dict(env, CARGO_TARGET_DIR=str(shell.parent)), 780)
@@ -173,6 +184,10 @@ def main():
     finally:
         after = stamps(root)
         (out / "after.json").write_text(json.dumps(after, indent=2))
+        end = {str(p): stamp(p) for p in variants.glob("*.pdf")}
+        (out / "variants-after.json").write_text(json.dumps(end, indent=2))
+        assert extra == end and len(extra) == 8, "variant bytes or nanosecond mtime changed"
+        print("variants preserved", len(end), flush=True)
         assert before == after, "PDF bytes or nanosecond mtime changed"
         print("preserved", len(before), flush=True)
     print("PASS", out)

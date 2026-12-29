@@ -33,6 +33,26 @@ fn visual([x, y]: [f64; 2], angle: u16) -> [f64; 2] {
     }
 }
 
+// Each test uses a fresh supervisor and opens its document at epoch 1.
+fn check_epoch(epoch: &Value) {
+    assert_eq!(epoch, &json!(1), "snapshot epoch");
+}
+
+#[test]
+#[ignore = "python3 tests/acceptance/run.py"]
+fn replay_snapshot_epochs() {
+    let path = std::env::var("PDFX_GOLDEN_ROOT").unwrap();
+    for i in 1..=10 {
+        let bytes = fs::read(Path::new(&path).join(format!("{i}.json"))).unwrap();
+        let sample: Value = serde_json::from_slice(&bytes).unwrap();
+        let anchors = sample["targets"]["anchors"].as_array().unwrap();
+        assert_eq!(anchors.len(), 2);
+        for anchor in anchors {
+            check_epoch(&anchor["epoch"]);
+        }
+    }
+}
+
 async fn targets(host: &Supervisor, doc: &Document, root: &Path, number: usize) -> Value {
     let handle = &doc.doc_handle;
     let id = doc.doc_id.as_str();
@@ -100,6 +120,7 @@ async fn targets(host: &Supervisor, doc: &Document, root: &Path, number: usize) 
         assert_eq!(parsed.citations.len(), 2);
         assert!(parsed.citations[1].snapshot.is_none());
         let hit = parsed.citations[0].snapshot.as_ref().unwrap();
+        check_epoch(&json!(hit.epoch));
         assert_eq!(hit.anchor_id, anchor);
         assert_eq!(hit.page_index, 1);
         assert_eq!(hit.bbox, expected);
@@ -113,6 +134,7 @@ async fn targets(host: &Supervisor, doc: &Document, root: &Path, number: usize) 
         assert!(links[&(id.to_owned(), 1)].contains(&turn));
         let resolved = resolve_registered_anchor(&registry, handle, id, 1, anchor).unwrap();
         assert_eq!(resolved["state"], "valid");
+        check_epoch(&resolved["snapshot"]["epoch"]);
         assert_eq!(resolved["snapshot"]["bbox"], json!(expected));
         assert_eq!(resolved["snapshot"]["pageIndex"], 1);
         assert_eq!(
@@ -137,8 +159,23 @@ async fn golden_corpus() {
     let manifest: Vec<Value> =
         serde_json::from_str(include_str!("../../../tests/acceptance/gold.json")).unwrap();
     assert_eq!(manifest.len(), 24);
+    measure(root, &manifest, 1).await;
+}
+
+#[tokio::test]
+#[ignore = "python3 tests/acceptance/run.py"]
+async fn golden_variants() {
+    let root = std::env::var("PDFX_GOLDEN_ROOT").unwrap();
+    let root = Path::new(&root);
+    let manifest: Vec<Value> =
+        serde_json::from_slice(&fs::read(root.join("variants.json")).unwrap()).unwrap();
+    assert_eq!(manifest.len(), 8);
+    measure(root, &manifest, 25).await;
+}
+
+async fn measure(root: &Path, manifest: &[Value], start_number: usize) {
     for (i, label) in manifest.iter().enumerate() {
-        let number = i + 1;
+        let number = i + start_number;
         println!("indexing {number} {}", label["field"]);
         let file = root.join(format!("{number:02}.pdf"));
         let bytes = fs::read(&file).unwrap();

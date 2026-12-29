@@ -52,7 +52,8 @@ interface AgentSidebarProps {
   onCitation: (citation: GroundedCitation, messageId: string) => void;
   onAnnotate?: ((message: AgentStoredMessage) => void) | undefined;
   onBacklinks: (backlinks: Record<number, string[]>) => void;
-  focusMessageId: string | undefined;
+  backlink: { page: number; ids: string[] } | undefined;
+  dismissBacklink: () => void;
 }
 
 function errorText(error: unknown) {
@@ -375,7 +376,8 @@ export function AgentSidebar({
   onCitation,
   onAnnotate,
   onBacklinks,
-  focusMessageId,
+  backlink,
+  dismissBacklink,
 }: AgentSidebarProps) {
   const [messages, setMessages] = useState<AgentStoredMessage[]>(() => loadAgentMessages(doc.docId));
   const [question, setQuestion] = useState(() => draft?.current.question ?? "");
@@ -459,10 +461,21 @@ export function AgentSidebar({
     return () => { active = false; };
   }, [doc, currentPage, messages, busy, onBacklinks, onError]);
 
+  const chooser = useRef<HTMLDialogElement>(null);
+  function revealAnswer(id: string) {
+    chooser.current?.close();
+    dismissBacklink();
+    const answer = document.getElementById(`agent-message-${id}`);
+    answer?.focus({ preventScroll: true });
+    answer?.scrollIntoView({ block: "center" });
+  }
+
   useEffect(() => {
-    if (!focusMessageId) return;
-    document.getElementById(`agent-message-${focusMessageId}`)?.scrollIntoView({ block: "center" });
-  }, [focusMessageId]);
+    if (!backlink) return;
+    if (view !== "conversation") setView("conversation");
+    else if (backlink.ids.length === 1) revealAnswer(backlink.ids[0]!);
+    else chooser.current?.showModal();
+  }, [backlink, view]);
 
   async function refresh() {
     setMagpieAvailable(undefined);
@@ -848,6 +861,23 @@ export function AgentSidebar({
   </AgentSettingsPanel>;
 
   return <div className="agent-sidebar" aria-label="Agent 侧栏">
+    {backlink && backlink.ids.length > 1 && <dialog ref={chooser} className="backlink-chooser"
+      aria-label={`第 ${backlink.page + 1} 页关联问答`} onCancel={dismissBacklink}>
+      <strong>第 {backlink.page + 1} 页 · 选择关联问答</strong>
+      {messages.map((answer, i) => {
+        if (answer.role !== "assistant" || !backlink.ids.includes(answer.id)) return null;
+        const question = messages[i - 1];
+        const evidence = answer.citations?.filter(c => c.state === "valid" && c.snapshot?.docId === doc.docId &&
+          c.snapshot.epoch === doc.epoch && c.snapshot.pageIndex === backlink.page);
+        if (!evidence?.length) return null;
+        return <button type="button" key={answer.id} data-answer={answer.id} onClick={() => revealAnswer(answer.id)}>
+          {question?.role === "user" ? question.text : "查看回答"}
+          <small>{answer.text.split("[[cite:")[0]?.slice(0, 100)}</small>
+          <small>证据 · {evidence.map(c => c.quote || c.evidenceId).join("、")}</small>
+        </button>;
+      })}
+      <button type="button" onClick={dismissBacklink}>关闭</button>
+    </dialog>}
     <header className="agent-header">
       <div><strong>Agent</strong><small>{documentTitle} · {modelSummary} · {permissionSummary}</small></div>
       {view === "conversation"
@@ -867,7 +897,7 @@ export function AgentSidebar({
         {pills.length ? pills.map(pill => <button key={pill.id} onClick={() => removePill(pill.id)} title="移除材料">{pill.image ? "截图" : "选区"} · P{pill.pageIndex + 1} ×</button>) : <span>未附原文或截图</span>}
       </div>
       <div className="agent-messages" aria-live="polite">
-        {messages.map(message => <article id={`agent-message-${message.id}`} key={message.id} className={`agent-message ${message.role}`}>
+        {messages.map(message => <article tabIndex={-1} id={`agent-message-${message.id}`} key={message.id} className={`agent-message ${message.role}`}>
           <div className="agent-message-label">{message.role === "user" ? "你" : message.role === "tool" ? message.toolName ?? "本地工具" : "PDFX"}
             {message.role === "assistant" && message.text.trim() && <button type="button" className="annotate-answer"
               disabled={busy || !onAnnotate} onClick={() => onAnnotate?.(message)}>添加到批注</button>}

@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = process.argv[2];
+const expectedEpoch = 1; // Fixture opens one fresh document per supervisor.
 const bundle = await build({
   configFile: false, logLevel: "error",
   build: { write: false, minify: false,
@@ -34,14 +35,16 @@ for (let n=1; n<=10; n++) {
   const raw = read("companions/" + targets.anchors[0].docId.slice(7) + ".pdfx.json");
   for (const hit of targets.anchors) {
     const { anchorId, pageIndex, geometryVersion, docId, epoch, bbox } = hit;
+    assert.equal(epoch,expectedEpoch,"snapshot epoch");
     const part = raw.annotations.find(a => a.id === anchorId);
     const [saved] = raw.anchors.find(a => a.anchor_id === part.anchors[0]).rects;
     assert.equal(saved.page, pageIndex + 1);
     assert.deepEqual(saved.rect, bbox);
     const region = parseRegion({ pageIndex, geometryVersion, bbox:saved.rect },4);
     const { citations } = parseGroundingCitations("[[cite:" + anchorId + "]] [[cite:forged]]",
-      new Map([[anchorId,{...hit,evidenceId:anchorId,text:part.excerpt}]]),docId,epoch);
+      new Map([[anchorId,{...hit,evidenceId:anchorId,text:part.excerpt}]]),docId,expectedEpoch);
     assert.equal(citations[0].state,"valid");
+    assert.equal(citations[0].snapshot.epoch,expectedEpoch);
     assert.deepEqual(citations[0].snapshot.bbox,bbox);
     assert.equal(citations[1].snapshot,undefined);
     // Rotate the already visual snapshot as a fixed-canvas test control.

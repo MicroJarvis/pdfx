@@ -151,6 +151,18 @@ canvas { position: absolute; display: block; }
   animation: grounding-pulse .8s ease-in-out 2;
 }
 .agent-return { position: absolute; z-index: 9; bottom: 12px; left: 12px; background: #fff; }
+.backlink-chooser {
+  width: min(400px, 85vw);
+  max-height: 70vh;
+  border: 1px solid #a8cdb9;
+  border-radius: 12px;
+  color: #203832;
+}
+.backlink-chooser::backdrop { background: #20383240; }
+.backlink-chooser button { display: block; margin-top: 10px; }
+.backlink-chooser [data-answer] { width: 100%; padding: 10px; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.backlink-chooser small { display: block; margin-top: 4px; color: #50655f; }
+.agent-message:focus { outline: 2px solid #258065; }
 .page-backlink {
   position: absolute;
   z-index: 8;

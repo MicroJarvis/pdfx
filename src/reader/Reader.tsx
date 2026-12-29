@@ -353,7 +353,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const [activeCitation, setActiveCitation] = useState<GroundedCitation>();
   const [academicHighlight, setAcademicHighlight] = useState<{ pageIndex: number; bbox: [number, number, number, number]; entityId?: string }>();
   const [backlinks, setBacklinks] = useState<Record<number, string[]>>({});
-  const [focusMessageId, setFocusMessageId] = useState<string>();
+  const [backlink, setBacklink] = useState<{ page: number; ids: string[] }>();
   const citationRequest = useRef(0);
   const [academic, setAcademic] = useState<AcademicOutline>();
   const [citationPreview, setCitationPreview] = useState<{ mention: AcademicCitationMention; reference?: AcademicReference; ambiguous: boolean }>();
@@ -363,7 +363,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const citationHover = useRef<{ mentionId: string; docId: string; docHandle: string } | undefined>(undefined);
   const [portal, setPortal] = useState<PortalTarget | undefined>(initial?.portal);
   const [citationReturn, setCitationReturn] = useState<{ point: ReturnType<typeof readingPoint>; manual: number | null; top: number; left: number }>();
-  const [agentReturn, setAgentReturn] = useState<{ origin: NonNullable<typeof citationReturn>; page: number; answer: string }>();
+  const [agentReturn, setAgentReturn] = useState<typeof citationReturn>();
   const [citationRestore, setCitationRestore] = useState<{ point: ReturnType<typeof readingPoint>; manual: number | null; top: number; left: number }>();
   const portalRevision = useRef(0);
   const reopened = useReopen(doc, initial, setManual, setPortal, portalRevision);
@@ -658,11 +658,11 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     window.addEventListener("pagehide", save);
     return () => { window.clearTimeout(timer); window.removeEventListener("pagehide", save); };
   }, [doc.docId, current, manual, portal, opening, restored, reopened, onLibraryError]);
-  const onCitation = async (citation: GroundedCitation, messageId: string) => {
+  const onCitation = async (citation: GroundedCitation) => {
     setAgentOpen(true);
     setSidebarMode("agent");
     const request = ++citationRequest.current;
-    setFocusMessageId(undefined);
+    setBacklink(undefined);
     if (citation.state !== "valid" || !citation.snapshot) {
       setError(citation.reason ?? "引用未核实，已阻止跳转。");
       return;
@@ -683,8 +683,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
       setError("");
       const { pageIndex, bbox } = resolution.snapshot;
       const start = bounds(ref.current);
-      setAgentReturn({ origin: { point: readingPoint(pages, start), manual, top: start.top, left: start.left },
-        page: pageIndex, answer: messageId });
+      setAgentReturn({ point: readingPoint(pages, start), manual, top: start.top, left: start.left });
       ref.current.scrollTo({ ...annotationPosition(pages, start, { pageIndex, bbox, quads: [] }), behavior: "instant" });
       setActiveCitation(resolvedCitation);
       window.setTimeout(() => setActiveCitation(current => current === resolvedCitation ? undefined : current), 900);
@@ -696,13 +695,8 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const onBacklink = (pageIndex: number) => {
     setAgentOpen(true);
     setSidebarMode("agent");
-    const answers = backlinks[pageIndex];
-    const messageId = agentReturn?.page === pageIndex && answers?.includes(agentReturn.answer)
-      ? agentReturn.answer : answers?.[0];
-    if (!messageId) return;
-    if (focusMessageId === messageId) {
-      document.getElementById(`agent-message-${messageId}`)?.scrollIntoView({ block: "center" });
-    } else setFocusMessageId(messageId);
+    const ids = backlinks[pageIndex];
+    if (ids?.length) setBacklink({ page: pageIndex, ids });
   };
   const first = pageAt(pages, logicalTop);
   const last = pageAt(pages, logicalTop + box.height);
@@ -950,7 +944,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
             removePill={removePill} onError={fail}
             onAnnotate={annotations.canAdd ? message => annotations.answer(message, current) : undefined}
             onCitation={onCitation}
-            onBacklinks={updateBacklinks} focusMessageId={focusMessageId} />}
+            onBacklinks={updateBacklinks} backlink={backlink} dismissBacklink={() => setBacklink(undefined)} />}
           {restored && !opening && sidebarMode === "annotations" && <AnnotationPanel state={annotations} current={current}
             jump={anchor => ref.current?.scrollTo({ ...annotationPosition(pages, box, anchor), behavior: "instant" })} />}
           {restored && !opening && (sidebarMode === "outline" || sidebarMode === "entities") && <AcademicPanel key={indexedHandle} doc={doc} mode={sidebarMode as AcademicPanelMode} jump={jumpAcademic} onPin={pinEntity} />}
@@ -981,8 +975,8 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
           </div>
           {agentReturn && <button className="agent-return" onClick={() => {
             citationRequest.current++;
-            setCitationRestore(agentReturn.origin);
-            setManual(agentReturn.origin.manual);
+            setCitationRestore(agentReturn);
+            setManual(agentReturn.manual);
             setAgentReturn(undefined);
             setActiveCitation(undefined);
           }}>返回引用前位置</button>}

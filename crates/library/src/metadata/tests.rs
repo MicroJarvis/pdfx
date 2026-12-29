@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn resource_headers_are_not_publication_evidence() {
+    for label in [
+        "ICRA 2024 dataset",
+        "ICDAR 2019 dataset",
+        "ICRA 2024 dataset description",
+        "ICRA 2024: DATASET.",
+        "ICDAR 2019 (datasets)",
+        "ICRA2024-benchmark",
+        "ICRA 2024 benchmarks, results",
+        "ICDAR 2019 Challenge!",
+        "ICRA 2024 code repository",
+        "ICRA 2024 source-code",
+        "ICRA 2024 repo",
+        "2024 ICRA dataset",
+    ] {
+        let mut data = Metadata::default();
+        assert!(!data.absorb_line(label, true), "{label}");
+        assert_eq!((data.venue, data.published_year), (None, None), "{label}");
+    }
+    for (label, name, year) in [
+        ("Published in ICRA 2024", "ICRA", 2024),
+        ("Proceedings of ICDAR 2019", "ICDAR", 2019),
+        ("ICRA 2024", "ICRA", 2024),
+        ("ICDAR 2019", "ICDAR", 2019),
+        ("ICRA 2024, Codec Systems", "ICRA", 2024),
+        ("ICRA 2024 Datasetology", "ICRA", 2024),
+    ] {
+        let mut data = Metadata::default();
+        assert!(data.absorb_line(label, true), "{label}");
+        assert_eq!(
+            (data.venue.as_deref(), data.published_year),
+            (Some(name), Some(year)),
+            "{label}"
+        );
+    }
+}
+
+#[test]
 fn bylines_and_encoding() {
     for (line, expected) in [
         (

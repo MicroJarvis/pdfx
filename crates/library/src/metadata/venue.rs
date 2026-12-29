@@ -240,19 +240,28 @@ pub(super) fn venue(line: &str, dedicated: bool) -> Option<String> {
                 || lower.starts_with("acm trans. graph")
                 || line.contains("’"));
         let structured = structured
-            && ![
-                " was ",
-                " were ",
-                " are ",
-                " is ",
-                " our ",
-                " dataset ",
-                " benchmark ",
-                " challenge ",
-                " method ",
-            ]
-            .iter()
-            .any(|w| lower.contains(w));
+            && !lower.split(|c: char| !c.is_alphanumeric()).any(|word| {
+                matches!(
+                    word,
+                    "was"
+                        | "were"
+                        | "are"
+                        | "is"
+                        | "our"
+                        | "method"
+                        | "dataset"
+                        | "datasets"
+                        | "benchmark"
+                        | "benchmarks"
+                        | "challenge"
+                        | "challenges"
+                        | "code"
+                        | "codebase"
+                        | "repository"
+                        | "repo"
+                        | "github"
+                )
+            });
         if matches!(short, "Nature" | "Science" | "WWW")
             && !dedicated
             && !standalone

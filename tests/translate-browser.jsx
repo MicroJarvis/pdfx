@@ -385,12 +385,13 @@ async function tabs() {
 async function pointerFixture() {
   if (anchorTest) {
     papers[0].pageCount = 11;
-    saveAgentMessages(docId, anchors.map((snapshot,i) => ({
-      id:snapshot.anchorId, role:"assistant", createdAt:i+1,
+    saveAgentMessages(docId, anchors.flatMap((snapshot,i) => [
+      { id:"question"+i, role:"user", text:"Question " + i, createdAt:2*i+1 },
+      { id:snapshot.anchorId, role:"assistant", createdAt:2*i+2,
       text:"Answer " + i + " [[cite:" + snapshot.anchorId + "]] [[cite:forged]]",
       citations:[{ evidenceId:snapshot.anchorId, state:"valid", snapshot, startByte:9, endByte:23+snapshot.anchorId.length },
         { evidenceId:"forged", state:"missing", startByte:24+snapshot.anchorId.length, endByte:39+snapshot.anchorId.length }],
-    })));
+    }]));
   }
   if (location.search === "?sidebar") saveAgentMessages(docId, [{ id:"reply",role:"assistant",text:"Reply",createdAt:1 }]);
   await act(async () => createRoot(find("#root")).render(<Reader />));
