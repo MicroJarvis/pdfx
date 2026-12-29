@@ -3,7 +3,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { closeDocument, indexViewport, openDocument, renderTile, shortDigest, type Document, type Tile, type View } from "../ipc/pdf";
-import { listPapers, listWatchedDirectories, pickWatchedDirectory, removeWatchedDirectory, removePaper, setPaperTitle, updatePaperProgress, type PaperRecord, type WatchedDirectory } from "../ipc/library";
+import { listPapers, listWatchedDirectories, pickWatchedDirectory, removeWatchedDirectory, removePaper, updatePaperProgress, type PaperRecord, type WatchedDirectory } from "../ipc/library";
 import { cropRegion, selectText, type EvidencePill, type TextSelectionRequest } from "../ipc/selection";
 import { geometryVersion } from "../ipc/region";
 import { resolveAnchor, type GroundedCitation } from "../ipc/grounding";
@@ -1051,20 +1051,16 @@ export function Reader() {
     finally { setBusy(false); }
   }
 
-  async function editPaper(record: PaperRecord, title?: string) {
+  async function deleteRecord(record: PaperRecord) {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      if (title === undefined) {
-        await removePaper(record.docId);
-        close(record.docId);
-      } else {
-        await setPaperTitle(record.docId, title);
-      }
+      await removePaper(record.docId);
+      close(record.docId);
       await refreshPapers();
     } catch {
-      setError(title === undefined ? "移除失败，请重试。" : "无法保存标题，请检查标题后重试。");
+      setError("移除失败，请重试。");
     } finally {
       setBusy(false);
     }
@@ -1086,8 +1082,8 @@ export function Reader() {
         capture={capture} initial={currentTab?.reading} opening={busy} revoke={revoke} onLibraryError={reportLibraryError} />
     </div> : <PaperLibraryList zotero={zotero} onAttachment={(id, key) => void activate(id, "tab", key)} records={papers} directories={directories} desktop={desktop} busy={busy}
       onOpen={record => void activate(record?.docId, record ? "tab" : "picker")}
-      onMetadataSaved={refreshPapers} onRename={(record, title) => void editPaper(record, title)}
-      onRemove={record => void editPaper(record)} onAddDirectory={() => void addDirectory()}
+      onMetadataSaved={refreshPapers}
+      onRemove={record => void deleteRecord(record)} onAddDirectory={() => void addDirectory()}
       onRemoveDirectory={id => void removeDirectory(id)} />}
   </div>;
 }

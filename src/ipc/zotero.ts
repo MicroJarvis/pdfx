@@ -5,6 +5,8 @@ export interface ZoteroItem {
   key: string;
   title: string;
   authors: string[];
+  firstAuthor?: string | null;
+  venue?: string;
   year: string;
   doi: string;
   arxiv: string;
@@ -63,7 +65,7 @@ export function candidateIndex(records: PaperRecord[]) {
 }
 export function matchesItem(item: ZoteroItem, query: string, files: Attachment[], hits: Set<DocId>) {
   const needle = query.trim().toLowerCase();
-  return !needle || [item.title, ...item.authors, item.year, ...item.tags, item.doi, item.arxiv]
+  return !needle || [item.title, ...item.authors, item.firstAuthor ?? "", item.venue ?? "", item.year, ...item.tags, item.doi, item.arxiv]
     .some(field => field.toLowerCase().includes(needle)) ||
     (!!doi(needle) && doi(needle) === doi(item.doi)) || (!!arxiv(needle) && arxiv(needle) === arxiv(item.arxiv)) ||
     files.some(file => file.name.toLowerCase().includes(needle) || (!!file.docId && hits.has(file.docId)));

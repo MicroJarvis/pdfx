@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { DocId } from "../../contracts/bindings";
-import { paperProgress, type PaperRecord } from "../ipc/library";
+import { displayAuthor, paperProgress, type PaperRecord } from "../ipc/library";
 import { candidateIndex, matchesItem, zoteroError, type Attachment, type Catalog } from "../ipc/zotero";
 
 export function useZotero() {
@@ -93,18 +93,21 @@ export function ZoteroRows({ source, records, visible, query, busy, open }: {
   const items = catalog.items.filter(item =>
     (!filter || filter === "zotero" || item.collections.includes(filter)) && matchesItem(item, query, files[item.key] ?? [], ids));
   return <>
-    {!items.length && filter && <tr><td colSpan={4}>此集合没有匹配的文献</td></tr>}
+    {!items.length && filter && <tr><td colSpan={6}>此集合没有匹配的文献</td></tr>}
     {items.map(item => {
       const hint = !files[item.key] && candidate(item);
       return <tr className="zotero-item" key={item.key}>
         <td>
           <button className="paper-library-open" disabled={loading || busy} onClick={() => inspect(item.key)}>{item.title}</button>
-          <small>Zotero · {[...item.authors, item.year].filter(Boolean).join(" · ")}</small>
+          <small>Zotero</small>
           <small>{item.tags.map(tag => "#" + tag).join(" ")}</small>
           <small>{[item.doi, item.arxiv].filter(Boolean).join(" · ")}</small>
           {hint && <small>{hint.reason} 候选 · {hint.match.title}（待核验）</small>}
         </td>
-        <td colSpan={2}>{files[item.key]?.map(file => {
+        <td>{displayAuthor(item.firstAuthor === undefined ? item.authors[0] : item.firstAuthor ?? "")}</td>
+        <td>{item.venue || "—"}</td>
+        <td>{item.year || "—"}</td>
+        <td>{files[item.key]?.map(file => {
           const id = file.docId;
           const exact = id && known.get(id);
           const related = id && candidate(item, id);

@@ -10,6 +10,8 @@ use std::{
 };
 
 pub mod import;
+pub mod metadata;
+pub use metadata::{Metadata, MetadataEdit, extract_metadata_author, extract_metadata_title};
 pub mod reopen;
 mod search;
 pub mod translation;
@@ -42,6 +44,8 @@ pub struct PaperRecord {
     pub last_opened: i64,
     pub path_exists: bool,
     pub author: String,
+    pub venue: String,
+    pub published_year: Option<u16>,
     pub tags: Vec<String>,
     pub identifiers: Vec<String>,
     pub match_summary: Option<String>,
@@ -204,15 +208,13 @@ impl PaperLibrary {
     }
 
     pub fn set_title(&self, doc_id: &str, title: &str) -> Result<(), StoreError> {
-        let title = clean_title(title).ok_or_else(|| {
-            StoreError::Sql(rusqlite::Error::InvalidParameterName("title".into()))
-        })?;
-        let connection = self.connection()?;
-        connection.execute(
-            "UPDATE papers SET title=?2,user_title=?2,last_opened=?3 WHERE doc_id=?1",
-            params![doc_id, title, now_millis()],
-        )?;
-        Ok(())
+        self.edit_metadata(
+            doc_id,
+            MetadataEdit {
+                title: Some(title.into()),
+                ..Default::default()
+            },
+        )
     }
 
     pub fn update_progress(&self, doc_id: &str, page_index: u32) -> Result<(), StoreError> {
@@ -231,50 +233,31 @@ impl PaperLibrary {
     }
 
     pub fn set_author(&self, doc_id: &str, author: &str) -> Result<(), StoreError> {
-        let value = author.trim();
-        if value.len() > 512 || value.chars().any(char::is_control) {
-            return Err(StoreError::Sql(rusqlite::Error::InvalidParameterName(
-                "author".into(),
-            )));
-        }
-        let connection = self.connection()?;
-        connection.execute(
-            "UPDATE papers SET author=?2,author_custom=1 WHERE doc_id=?1",
-            params![doc_id, value],
-        )?;
-        Ok(())
+        self.edit_metadata(
+            doc_id,
+            MetadataEdit {
+                author: Some(author.into()),
+                ..Default::default()
+            },
+        )
     }
 
     pub fn set_auto_author(&self, doc_id: &str, author: &str) -> Result<(), StoreError> {
         self.connection()?.execute(
-            "UPDATE papers SET author=?2 WHERE doc_id=?1 AND author_custom=0 AND author<>?2",
+            "UPDATE papers SET author=?2 WHERE doc_id=?1 AND author_custom=0 AND author_rank=0 AND author<>?2",
             params![doc_id, author],
         )?;
         Ok(())
     }
 
     pub fn set_tags(&self, doc_id: &str, tags: &[String]) -> Result<(), StoreError> {
-        let tags = tags.iter().map(|tag| tag.trim()).collect::<Vec<_>>();
-        if tags.len() > 32
-            || tags.iter().any(|tag| {
-                tag.is_empty() || tag.chars().count() > 64 || tag.chars().any(char::is_control)
-            })
-        {
-            return Err(StoreError::Sql(rusqlite::Error::InvalidParameterName(
-                "tags".into(),
-            )));
-        }
-        let connection = self.connection()?;
-        let mut quote = connection.prepare("SELECT json_quote(?1)")?;
-        let encoded = tags
-            .iter()
-            .map(|tag| quote.query_row([tag], |row| row.get::<_, String>(0)))
-            .collect::<Result<Vec<_>, _>>()?;
-        connection.execute(
-            "UPDATE papers SET tags=?2 WHERE doc_id=?1",
-            params![doc_id, format!("[{}]", encoded.join(","))],
-        )?;
-        Ok(())
+        self.edit_metadata(
+            doc_id,
+            MetadataEdit {
+                tags: Some(tags.to_vec()),
+                ..Default::default()
+            },
+        )
     }
 
     pub fn watched_directories(&self) -> Result<Vec<WatchedDirectory>, StoreError> {
@@ -289,6 +272,7 @@ impl PaperLibrary {
                     name: Path::new(&path)
                         .file_name()
                         .map(|value| value.to_string_lossy().into_owned())
+                        .filter(|name| metadata::safe(name))
                         .unwrap_or_else(|| "文件夹".into()),
                 })
             })?
@@ -325,6 +309,7 @@ impl PaperLibrary {
                         name: Path::new(&path)
                             .file_name()
                             .map(|v| v.to_string_lossy().into_owned())
+                            .filter(|name| metadata::safe(name))
                             .unwrap_or_else(|| "文件夹".into()),
                     })
                 },
@@ -404,7 +389,7 @@ impl PaperLibrary {
 // for quotes, commas and backslashes decoded by SQLite's JSON parser.
 const RECORDS: &str = "SELECT doc_id,path,title,user_title,page_index,page_count,first_opened,last_opened,author,
     (SELECT group_concat(value,char(31)) FROM json_each(CASE WHEN json_valid(tags) THEN tags ELSE '[]' END) WHERE type='text'),
-    offline,body_excerpt FROM papers";
+    coalesce(offline,0),body_excerpt,venue,published_year,coalesce(author_custom,0) FROM papers";
 
 // Return identifier hints from the existing bounded first-page excerpt,
 // never the full excerpt as library metadata.
@@ -442,7 +427,11 @@ fn identifiers(excerpt: &str) -> Vec<String> {
         } else {
             continue;
         };
-        if hint.len() < 256 && !hint.contains("file:") && !hint.contains('\\') {
+        if metadata::safe(&hint)
+            && hint.len() < 256
+            && !hint.contains("file:")
+            && !hint.contains('\\')
+        {
             result.push(hint);
         }
         if result.len() == 16 {
@@ -457,15 +446,19 @@ fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PaperRecord> {
     let tags = row
         .get::<_, Option<String>>(9)?
         .into_iter()
-        .flat_map(|raw| raw.split('\x1f').map(str::to_owned).collect::<Vec<_>>())
+        .flat_map(|raw| {
+            raw.split('\x1f')
+                .filter(|t| metadata::safe(t))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
         .collect();
+    let visible = |v: String| if metadata::safe(&v) { v } else { String::new() };
+    let author = visible(row.get::<_, Option<String>>(8)?.unwrap_or_default());
     Ok(PaperRecord {
         doc_id: row.get(0)?,
-        file_name: Path::new(&path)
-            .file_name()
-            .map(|value| value.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "未命名.pdf".into()),
-        title: row.get(2)?,
+        file_name: display_filename(Path::new(&path)),
+        title: visible(row.get::<_, Option<String>>(3)?.unwrap_or(row.get(2)?)),
         has_custom_title: row.get::<_, Option<String>>(3)?.is_some(),
         page_index: row.get(4)?,
         page_count: row.get(5)?,
@@ -473,7 +466,15 @@ fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PaperRecord> {
         last_opened: row.get(7)?,
         path_exists: !row.get::<_, bool>(10)? && Path::new(&path).is_file(),
         path,
-        author: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
+        author: if row.get::<_, bool>(14)? {
+            author
+        } else {
+            metadata::first_author(&author).unwrap_or_default()
+        },
+        venue: visible(row.get(12)?),
+        published_year: row
+            .get::<_, Option<u16>>(13)?
+            .filter(|v| (1900..=2099).contains(v)),
         tags,
         identifiers: identifiers(&row.get::<_, Option<String>>(11)?.unwrap_or_default()),
         match_summary: None,
@@ -483,7 +484,8 @@ fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PaperRecord> {
 
 fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch("PRAGMA synchronous=NORMAL;")?;
-    if connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? >= 5 {
+    let version = connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
+    if version >= 6 {
         return Ok(());
     }
     connection.execute_batch("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;
@@ -514,6 +516,18 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         ("papers", "managed", "INTEGER NOT NULL DEFAULT 0"),
         ("papers", "offline", "INTEGER NOT NULL DEFAULT 0"),
         ("papers", "author_custom", "INTEGER NOT NULL DEFAULT 0"),
+        ("papers", "venue", "TEXT NOT NULL DEFAULT ''"),
+        ("papers", "venue_custom", "INTEGER NOT NULL DEFAULT 0"),
+        (
+            "papers",
+            "published_year",
+            "INTEGER CHECK(published_year BETWEEN 1900 AND 2099)",
+        ),
+        ("papers", "year_custom", "INTEGER NOT NULL DEFAULT 0"),
+        ("papers", "author_rank", "INTEGER NOT NULL DEFAULT 0"),
+        ("papers", "venue_rank", "INTEGER NOT NULL DEFAULT 0"),
+        ("papers", "year_rank", "INTEGER NOT NULL DEFAULT 0"),
+        ("papers", "metadata_done", "INTEGER NOT NULL DEFAULT 0"),
         ("watched_directories", "identity", "TEXT"),
     ] {
         if !connection.query_row(
@@ -548,9 +562,11 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         "CREATE TABLE IF NOT EXISTS watched_files(
         path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, doc_id TEXT
     );
-    UPDATE papers SET body_text=NULL,body_excerpt=NULL WHERE body_text IS NOT NULL OR body_excerpt IS NOT NULL;
-    PRAGMA user_version=5; COMMIT;",
-    )
+    CREATE INDEX IF NOT EXISTS papers_pending ON papers(last_opened DESC) WHERE metadata_done=0 AND offline=0;")?;
+    if version < 5 {
+        connection.execute_batch("UPDATE papers SET body_text=NULL,body_excerpt=NULL WHERE body_text IS NOT NULL OR body_excerpt IS NOT NULL;")?;
+    }
+    connection.execute_batch("PRAGMA user_version=6; COMMIT;")
 }
 
 fn integrity_check(connection: &Connection) -> Result<(), StoreError> {
@@ -589,136 +605,21 @@ fn normalized_path(path: &Path) -> String {
         .into_owned()
 }
 
+pub fn display_filename(path: &Path) -> String {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .filter(|name| metadata::safe(name))
+        .unwrap_or("未命名.pdf")
+        .to_owned()
+}
+
 pub fn filename_title(path: &Path) -> String {
-    let name = path
-        .file_name()
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "未命名论文".into());
+    let name = display_filename(path);
     let without_extension = name
         .strip_suffix(".pdf")
         .or_else(|| name.strip_suffix(".PDF"))
         .unwrap_or(&name);
     clean_title(&without_extension.replace(['_', '-'], " ")).unwrap_or_else(|| "未命名论文".into())
-}
-
-pub fn extract_metadata_title(bytes: &[u8]) -> Option<String> {
-    let raw = String::from_utf8_lossy(bytes);
-    let xmp = raw.find("<dc:title").and_then(|start| {
-        let rest = &raw[start..];
-        let item = rest.find("<rdf:li").and_then(|li| {
-            let rest = &rest[li..];
-            let begin = rest.find('>').map(|index| index + 1)?;
-            let end = rest[begin..].find("</rdf:li>")? + begin;
-            Some(&rest[begin..end])
-        });
-        item.and_then(clean_title)
-    });
-    if xmp.is_some() {
-        return xmp;
-    }
-    let mut offset = 0;
-    while let Some(relative) = raw[offset..].find("/Title") {
-        let start = offset + relative + "/Title".len();
-        let tail = raw[start..].trim_start();
-        if tail.starts_with('(')
-            && let Some(value) = parse_literal_string(tail)
-            && let Some(value) = clean_title(&value)
-        {
-            return Some(value);
-        }
-        if let Some(value) = tail.strip_prefix('<').and_then(parse_hex_string)
-            && let Some(value) = clean_title(&value)
-        {
-            return Some(value);
-        }
-        offset = start;
-    }
-    None
-}
-
-pub fn extract_metadata_author(bytes: &[u8]) -> Option<String> {
-    let raw = String::from_utf8_lossy(bytes);
-    let value = raw.split("/Author").skip(1).find_map(|part| {
-        let tail = part.trim_start();
-        if tail.starts_with('(') {
-            parse_literal_string(tail)
-        } else {
-            tail.strip_prefix('<').and_then(parse_hex_string)
-        }
-    })?;
-    let value = value
-        .chars()
-        .filter(|character| !character.is_control())
-        .collect::<String>();
-    let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!value.is_empty() && value.len() <= 512).then_some(value)
-}
-
-fn parse_literal_string(input: &str) -> Option<String> {
-    let mut output = String::new();
-    let mut escaped = false;
-    let mut depth = 0_u32;
-    for character in input.chars() {
-        if escaped {
-            output.push(match character {
-                'n' => '\n',
-                'r' => '\r',
-                't' => '\t',
-                other => other,
-            });
-            escaped = false;
-            continue;
-        }
-        match character {
-            '\\' => escaped = true,
-            '(' => {
-                depth += 1;
-                if depth > 1 {
-                    output.push(character);
-                }
-            }
-            ')' if depth == 1 => return Some(output),
-            ')' => {
-                depth = depth.saturating_sub(1);
-                output.push(character);
-            }
-            other if depth >= 1 => output.push(other),
-            _ => {}
-        }
-    }
-    None
-}
-
-fn parse_hex_string(input: &str) -> Option<String> {
-    let end = input.find('>')?;
-    let digits = input[..end]
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect::<String>();
-    let mut bytes = Vec::with_capacity(digits.len().div_ceil(2));
-    let mut chars = digits.chars();
-    while let Some(high) = chars.next() {
-        let low = chars.next().unwrap_or('0');
-        let value = high.to_digit(16)? * 16 + low.to_digit(16)?;
-        bytes.push(value as u8);
-    }
-    if bytes.starts_with(&[0xfe, 0xff]) && bytes.len() % 2 == 0 {
-        let (pairs, _) = bytes[2..].as_chunks::<2>();
-        let units = pairs
-            .iter()
-            .map(|pair| u16::from_be_bytes(*pair))
-            .collect::<Vec<_>>();
-        return String::from_utf16(&units).ok();
-    }
-    if bytes.starts_with(&[0xff, 0xfe]) && bytes.len() % 2 == 0 {
-        let (pairs, _) = bytes[2..].as_chunks::<2>();
-        let units = pairs
-            .iter()
-            .map(|pair| u16::from_le_bytes(*pair))
-            .collect::<Vec<_>>();
-        return String::from_utf16(&units).ok();
-    }
-    String::from_utf8(bytes).ok()
 }
 
 fn line_text(page: &PageText, range: &std::ops::Range<u32>) -> String {
@@ -835,7 +736,7 @@ fn clean_title(value: &str) -> Option<String> {
         .filter(|character| !character.is_control())
         .collect::<String>();
     let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
-    is_usable_title(&value).then_some(value)
+    (is_usable_title(&value) && metadata::safe(&value)).then_some(value)
 }
 
 #[cfg(test)]

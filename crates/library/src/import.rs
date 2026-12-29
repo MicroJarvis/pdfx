@@ -1,8 +1,6 @@
 //! Deterministic, read-only local PDF directory importing.
 
-use super::{
-    LibraryChange, PaperLibrary, StoreError, extract_metadata_author, filename_title, now_millis,
-};
+use super::{LibraryChange, Metadata, PaperLibrary, StoreError, filename_title, now_millis};
 use rusqlite::params;
 use std::{
     collections::BTreeMap,
@@ -221,7 +219,7 @@ fn inspect(
     path: &Path,
     expected: &Stamp,
     root: Option<&Root>,
-) -> io::Result<Option<(String, String)>> {
+) -> io::Result<Option<(String, Metadata)>> {
     let file = fs::File::open(path)?;
     if stamp(&file.metadata()?)? != *expected || root.is_some_and(|r| !r.contains(path)) {
         return Err(denied());
@@ -242,7 +240,13 @@ fn inspect(
     HASHES.set(HASHES.get() + 1);
     Ok(Some((
         format!("sha256:{}", sha256(&bytes)),
-        extract_metadata_author(&bytes).unwrap_or_default(),
+        Metadata::pdf(
+            &bytes,
+            path.file_name()
+                .unwrap_or_default()
+                .to_str()
+                .unwrap_or_default(),
+        ),
     )))
 }
 
@@ -268,7 +272,10 @@ impl PaperLibrary {
         if managed && !roots(&db)?.iter().any(|root| root.contains(&path)) {
             return Ok(None);
         }
-        Ok(path.is_file().then_some(path))
+        Ok((path.is_file()
+            && path.is_absolute()
+            && path.canonicalize().ok().as_ref() == Some(&path))
+        .then_some(path))
     }
 
     pub fn import_pdf(&self, path: &Path) -> Result<ImportedPdf, StoreError> {
@@ -277,12 +284,15 @@ impl PaperLibrary {
             return Err(denied().into());
         }
         let info = stamp(&path.symlink_metadata()?)?;
-        let (doc_id, author) = inspect(&path, &info, None)?.ok_or_else(denied)?;
-        self.connection()?.execute(
-            "INSERT INTO papers(doc_id,path,title,page_index,page_count,first_opened,last_opened,author)
-             VALUES(?1,?2,?3,0,1,?4,?4,?5) ON CONFLICT(doc_id) DO UPDATE SET path=excluded.path,offline=0,
-             author=CASE WHEN author_custom THEN papers.author ELSE excluded.author END",
-            params![doc_id,path.to_string_lossy(),filename_title(&path),now_millis(),author])?;
+        let (doc_id, data) = inspect(&path, &info, None)?.ok_or_else(denied)?;
+        let db = self.connection()?;
+        let tx = db.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO papers(doc_id,path,title,page_index,page_count,first_opened,last_opened)
+             VALUES(?1,?2,?3,0,1,?4,?4) ON CONFLICT(doc_id) DO UPDATE SET path=excluded.path,offline=0",
+            params![doc_id,path.to_string_lossy(),data.title.clone().unwrap_or_else(||filename_title(&path)),now_millis()])?;
+        data.apply(&tx, &doc_id, false)?;
+        tx.commit()?;
         Ok(ImportedPdf {
             doc_id,
             path,
@@ -309,7 +319,7 @@ impl PaperLibrary {
             })?
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         let mut seen = BTreeMap::new();
-        let mut authors = BTreeMap::new();
+        let mut metadata = BTreeMap::new();
         for root in roots(&db)? {
             let mut paths = Vec::new();
             walk(&root, &root.path, 0, &mut paths);
@@ -325,8 +335,8 @@ impl PaperLibrary {
                     previous.id.clone()
                 } else {
                     match inspect(&path, &info, Some(&root)) {
-                        Ok(Some((id, author))) => {
-                            authors.insert(id.clone(), author);
+                        Ok(Some((id, data))) => {
+                            metadata.insert(id.clone(), data);
                             Some(id)
                         }
                         Ok(None) => None,
@@ -379,11 +389,14 @@ impl PaperLibrary {
                 Some(_) => change.changed.push((*id).clone()),
                 None => change.added.push((*id).clone()),
             }
-            tx.execute("INSERT INTO papers(doc_id,path,title,page_index,page_count,first_opened,last_opened,author,managed)
-                 VALUES(?1,?2,?3,0,1,?4,?4,COALESCE(?5,''),1)
-                 ON CONFLICT(doc_id) DO UPDATE SET path=excluded.path,managed=1,offline=0,
-                 author=CASE WHEN author_custom OR ?5 IS NULL THEN papers.author ELSE excluded.author END",
-                 params![id,path,filename_title(Path::new(path)),now_millis(),authors.get(*id)])?;
+            let data = metadata.get(*id);
+            tx.execute("INSERT INTO papers(doc_id,path,title,page_index,page_count,first_opened,last_opened,managed)
+                 VALUES(?1,?2,?3,0,1,?4,?4,1)
+                 ON CONFLICT(doc_id) DO UPDATE SET path=excluded.path,managed=1,offline=0",
+                 params![id,path,data.and_then(|d|d.title.clone()).unwrap_or_else(||filename_title(Path::new(path))),now_millis()])?;
+            if let Some(data) = data {
+                data.apply(&tx, id, false)?;
+            }
         }
         for id in existing.keys().filter(|id| !found.contains_key(*id)) {
             tx.execute(
@@ -399,3 +412,5 @@ impl PaperLibrary {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+use crate::extract_metadata_author;

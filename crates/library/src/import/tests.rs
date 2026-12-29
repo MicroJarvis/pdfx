@@ -380,3 +380,142 @@ fn migration_discards_old_derived_text_and_keeps_user_metadata() {
         assert_eq!(reopened.get("book").unwrap().unwrap().title, "Custom title");
     }
 }
+
+#[test]
+fn v5_preserves_text_and_custom_flags_across_reopen_and_late_sources() {
+    use crate::{Metadata, MetadataEdit};
+    let f = Fixture::new();
+    let db = Connection::open(f.0.join("library.sqlite")).unwrap();
+    db.execute_batch(r#"CREATE TABLE papers(doc_id TEXT PRIMARY KEY,path TEXT,title TEXT,user_title TEXT,
+      page_index INTEGER,page_count INTEGER,first_opened INTEGER,last_opened INTEGER,
+      author TEXT,author_custom INTEGER,tags TEXT,body_text TEXT,body_excerpt TEXT,reading_state TEXT,managed INTEGER,offline INTEGER);
+      INSERT INTO papers VALUES('one','old.pdf','Old title',NULL,2,12,1,2,
+        'Jane Doe; Old Name',0,'["red,green"]','Old indexed quasar',NULL,'{}',0,0);
+      INSERT INTO papers VALUES('two','other.pdf','Changed','Manual title',0,3,4,5,
+        '',1,'[]',NULL,NULL,NULL,0,0);
+      PRAGMA user_version=5;"#).unwrap();
+    let store = f.library();
+    assert_eq!(store.pending_metadata().unwrap(), ["two", "one"]);
+    assert_eq!(store.search("quasar").unwrap()[0].author, "Jane Doe");
+    assert_eq!(store.get("one").unwrap().unwrap().tags, ["red,green"]);
+    let z = Metadata::zotero(Some("Zoe Doe".into()), "Zotero Journal", "2019");
+    let pdf = Metadata::pdf(
+        b"/Author (John Smith; Mary Lee) /Subject (CVPR 2024)",
+        "x.pdf",
+    );
+    store.apply_metadata("two", &z, true).unwrap();
+    assert_eq!(store.get("two").unwrap().unwrap().author, "");
+    assert_eq!(store.get("two").unwrap().unwrap().title, "Manual title");
+    store
+        .edit_metadata(
+            "one",
+            MetadataEdit {
+                venue: Some("Local venue".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    store.apply_metadata("one", &z, false).unwrap();
+    store.apply_metadata("one", &pdf, true).unwrap();
+    let row = store.get("one").unwrap().unwrap();
+    assert!(!row.has_custom_title);
+    assert_eq!(row.author, "Zoe Doe");
+    assert_eq!(row.published_year, Some(2019));
+    assert_eq!(row.venue, "Local venue");
+    assert!(store.pending_metadata().unwrap().is_empty());
+    assert_eq!(
+        store.search("Local venue").unwrap()[0]
+            .match_source
+            .as_deref(),
+        Some("venue")
+    );
+    assert_eq!(
+        store.search("2019").unwrap()[0].match_source.as_deref(),
+        Some("year")
+    );
+    for bad in [
+        "1899",
+        "2100",
+        "202",
+        "02020",
+        "-999",
+        "19x9",
+        "2020 ",
+        "２０２２",
+    ] {
+        assert!(
+            store
+                .edit_metadata(
+                    "one",
+                    MetadataEdit {
+                        title: Some("Lost edit".into()),
+                        published_year: Some(bad.into()),
+                        ..Default::default()
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(store.get("one").unwrap().unwrap().title, "Old title");
+    }
+    for value in ["Manual", ""] {
+        let date = if value.is_empty() { "" } else { "1900" };
+        store
+            .edit_metadata(
+                "one",
+                MetadataEdit {
+                    title: Some(value.into()),
+                    author: Some(value.into()),
+                    venue: Some(value.into()),
+                    published_year: Some(date.into()),
+                    tags: Some(vec![]),
+                },
+            )
+            .unwrap();
+        let again = f.library();
+        again
+            .upsert_open("one", &f.0.join("different.pdf"), 12, "New paper")
+            .unwrap();
+        again.set_auto_title("one", "Reindexed title").unwrap();
+        again.apply_metadata("one", &pdf, true).unwrap();
+        again.apply_metadata("one", &z, false).unwrap();
+        let row = again.get("one").unwrap().unwrap();
+        assert!(row.has_custom_title && row.tags.is_empty());
+        assert_eq!(
+            (row.title.as_str(), row.author.as_str(), row.venue.as_str()),
+            (value, value, value)
+        );
+        assert_eq!(row.published_year, date.parse().ok());
+        assert_eq!(row.page_index, 2);
+        assert_eq!(row.first_opened, 1);
+        assert_eq!(again.search("quasar").unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn legacy_paths_and_body_snippets_are_redacted() {
+    let f = Fixture::new();
+    let store = f.library();
+    store
+        .upsert_open("one", &f.0.join("paper.pdf"), 1, "Safe")
+        .unwrap();
+    let db = store.connection().unwrap();
+    db.execute_batch(
+        r#"UPDATE papers SET title='/home/user/title',author='C:\Users\hidden',author_custom=1,
+        venue='file:///tmp/item',tags='["a,b","/Users/private/tag"]'"#,
+    )
+    .unwrap();
+    let path = format!("file:///Users/private/{}hidden.pdf", "x".repeat(300));
+    store
+        .set_index_text("one", &format!("arXiv:/Users/private/person {path}"))
+        .unwrap();
+    let hit = store.search("hidden").unwrap().remove(0);
+    assert!(
+        hit.author.is_empty()
+            && hit.title.is_empty()
+            && hit.venue.is_empty()
+            && hit.identifiers.is_empty()
+    );
+    assert_eq!(hit.tags, ["a,b"]);
+    assert!(!hit.match_summary.unwrap().contains("hidden"));
+    assert!(store.set_title("one", "/private/path").is_err());
+}

@@ -76,10 +76,16 @@ impl PaperLibrary {
         let mut records = db.prepare(&format!("{RECORDS} ORDER BY last_opened DESC,doc_id ASC"))?;
         for record in records.query_map([], record_from_row)? {
             let mut record = record?;
+            let year = record
+                .published_year
+                .map(|v| v.to_string())
+                .unwrap_or_default();
             let fields = [
                 ("title", &record.title),
                 ("filename", &record.file_name),
                 ("author", &record.author),
+                ("venue", &record.venue),
+                ("year", &year),
             ];
             let hit = fields
                 .into_iter()
@@ -106,6 +112,10 @@ impl PaperLibrary {
 fn snippet(text: &str, needle: &str) -> Option<String> {
     let folded = text.to_lowercase();
     let offset = folded.find(needle)?;
+    // Redact before clipping. A path prefix may fall outside the excerpt.
+    if !super::metadata::safe(text) {
+        return Some("正文匹配（已隐藏路径）".into());
+    }
     // Lowercasing can change byte lengths. Map the folded offset back to the
     // original characters before slicing, preserving the displayed spelling.
     let mut bytes = 0;

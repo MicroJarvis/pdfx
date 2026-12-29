@@ -79,7 +79,7 @@ window.__TAURI_INTERNALS__ = {
       case "paper_library_save_state": localStorage.setItem(args.docId, JSON.stringify(args.state)); return;
       case "paper_library_load_state": return JSON.parse(localStorage.getItem(args.docId));
       case "paper_library_list": return structuredClone(papers);
-      case "paper_library_set_title": papers.find(p => p.docId === args.docId).title = args.title; return;
+      case "paper_library_edit_metadata": papers.find(p => p.docId === args.docId).title = args.edit.title.trim(); return;
       case "paper_library_remove": papers.splice(papers.findIndex(p => p.docId === args.docId), 1); return;
       case "paper_library_update_progress":
         progress.push(args);
@@ -436,9 +436,9 @@ async function run() {
   check(find(".library-tools").textContent.includes("2 篇") && find("tbody").textContent.includes("第 3 / 4 页"), "missing library progress");
   await type("input[type=search]", "SECOND.PDF");
   check(document.querySelectorAll("tbody tr").length === 1 && button("Beta"), "search by basename");
-  await click('[aria-label="重命名 Beta"]');
-  await type("tbody input", "  Renamed  ");
-  await click("保存");
+  await click('[aria-label="编辑文献信息 Beta"]');
+  await type('dialog input[aria-label="标题"]', "  Renamed  ");
+  await click("保存信息");
   await type("input[type=search]", "renamed");
   check(button("Renamed") && !button("Alpha"), "saved title search");
   await click(".open");

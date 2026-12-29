@@ -60,8 +60,8 @@ async function run(direction) {
     if (name === "items/FILE0002/file/view/url") return res.end(pathToFileURL(different).href);
     const rows = {
       collections: [{ key: "COLL0001", data: { name: "Methods" } }, { key: "COLL0002", data: { name: "Other" } }],
-      items: [{ key: "BOOK0001", data: { itemType: "journalArticle", title: "Zotero Fixture", date: "2025-01",
-        creators: [{ creatorType: "author", firstName: "Ada", lastName: "Doe" }], DOI: "https://doi.org/10.1234/DEMO",
+      items: [{ key: "BOOK0001", data: { itemType: "journalArticle", title: "Zotero Fixture", date: "2025-01", publicationTitle: "Journal of Offline Studies",
+        creators: [{ creatorType: "author", firstName: "Ada", lastName: "Doe" }, { creatorType: "author", name: "Other Name" }], DOI: "https://doi.org/10.1234/DEMO",
         url: "https://arxiv.org/abs/2412.12345v3", collections: ["COLL0001"], tags: [{ tag: "synthetic" }] } }],
       "items/BOOK0001/children": ["Copy 1.pdf", "Other.pdf"].map((filename, i) => ({
         key: "FILE000" + (i+1), data: { parentItem: "BOOK0001", itemType: "attachment", filename,
@@ -107,7 +107,10 @@ async function run(direction) {
         process.stdout.write(data);
         if (report.includes("watch-ready") && !added) {
           added = true;
-          writeFileSync(join(root, "local", "event.pdf"), Buffer.concat([bytes, Buffer.from("-watch")]));
+          const event = join(root, "local", "event.pdf");
+          writeFileSync(event, Buffer.concat([bytes, Buffer.from("-watch")]));
+          files.push(event);
+          before.push(stamp(event));
         }
       });
       const [code] = await once(app, "close");

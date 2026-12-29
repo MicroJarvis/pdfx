@@ -90,7 +90,7 @@ async function withPointerPage(dir, page, run) {
     await settle();
   };
   const key = async value => {
-    await send("Input.dispatchKeyEvent", { type: "keyDown", key: value, code: value === "Escape" ? "Escape" : value });
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: value, code: value, ...(value === "Enter" ? { text: "\r", windowsVirtualKeyCode: 13 } : value === "Escape" ? { windowsVirtualKeyCode: 27 } : {}) });
     await send("Input.dispatchKeyEvent", { type: "keyUp", key: value, code: value === "Escape" ? "Escape" : value });
     await settle();
   };
@@ -368,7 +368,7 @@ it.runIf(chrome)("restores page, zoom, source Portal, notes and Agent by digest 
         portal: { pageIndex: 1, bbox: [.15, .24, .7, .45] } });
       expect(state.portal).not.toHaveProperty("image");
       await evaluate("fixture.move('rebound.pdf')");
-      await waitFor('td[title="rebound.pdf"]');
+      await waitFor('tr[data-file-name="rebound.pdf"]');
       await click('.paper-library-open[title="Alpha"]');
       await waitFor(".entity-portal img");
       expect(await evaluate("document.querySelector('.viewport').dataset.zoom")).toBe("1.2");
@@ -378,7 +378,7 @@ it.runIf(chrome)("restores page, zoom, source Portal, notes and Agent by digest 
     });
     // Same profile and file URL, fresh Chrome process and fresh Reader instance.
     await withPointerPage(dir, page, async ({ click, clickText, evaluate, waitFor, settle }) => {
-      await waitFor('td[title="rebound.pdf"]');
+      await waitFor('tr[data-file-name="rebound.pdf"]');
       await click('[title="Alpha"]');
       await waitFor(".entity-portal img");
       expect(await evaluate("document.querySelector('nav span').textContent")).toBe("3 / 5");
@@ -414,19 +414,19 @@ it.runIf(chrome)("loads watched roots, stops one, edits author and comma tags, o
     await waitFor('[aria-label="移除文件夹 Reading"]');
     await click('[aria-label="移除文件夹 Reading"]');
     expect(await evaluate("document.querySelector('.library-directories').textContent")).toBe("Archive停止监视");
-    await click('[aria-label="编辑作者和标签 Alpha"]');
+    await click('[aria-label="编辑文献信息 Alpha"]');
     await type('input[aria-label="作者"]', "Ada");
     await clickText("添加标签");
     await type('input[aria-label="标签 1"]', "red,green");
     await clickText("保存信息");
     expect(await evaluate("fixture.record()")).toMatchObject({ author: "Ada", tags: ["red,green"] });
     expect(await evaluate("document.querySelector('tbody').textContent")).toContain("#red,green");
-    await click('[aria-label="编辑作者和标签 Alpha"]');
+    await click('[aria-label="编辑文献信息 Alpha"]');
     await type('input[aria-label="标签 1"]', "edited");
     await clickText("保存信息");
     expect(await evaluate("fixture.record().tags")).toEqual(["edited"]);
-    await click('[aria-label="编辑作者和标签 Alpha"]');
-    await clickText("清除作者");
+    await click('[aria-label="编辑文献信息 Alpha"]');
+    await click('[aria-label="清除作者"]');
     await click('[aria-label="删除标签 1"]');
     await clickText("保存信息");
     expect(await evaluate("fixture.record()")).toMatchObject({ author: "", tags: [] });
@@ -482,3 +482,51 @@ it.runIf(chrome)("keeps the bottom anchor when fit removes a horizontal scrollba
       return Math.abs(v.scrollHeight - v.clientHeight - v.scrollTop);
     })()`)).toBeLessThan(1.25);
   })), 30000);
+
+it.runIf(chrome)("shows six library columns and saves only edited metadata, including explicit blanks", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ click, clickText, evaluate, key, resize, settle, waitFor }) => {
+    const cells = () => evaluate("[...document.querySelectorAll('tbody tr:first-child td')].map(c => c.innerText)");
+    const edit = "tbody tr:first-child [aria-haspopup=dialog]";
+    await waitFor(edit);
+    expect(await evaluate("[...document.querySelectorAll('th')].map(t => t.innerText)"))
+      .toEqual(["标题", "作者", "期刊 / 会议", "年份", "阅读进度", "操作"]);
+    expect((await cells()).slice(0, 4)).toEqual(["Alpha", "—", "—", "—"]);
+    await evaluate('fixture.update({ title: "Long title ".repeat(30), author: "Jane Doe, John Doe", venue: "ICCV", publishedYear: 2025, tags: ["a,b"] })');
+    await settle();
+    const row = await cells();
+    expect(row).toHaveLength(6);
+    expect(row[0]).toContain("#a,b");
+    expect(row.join(" ")).not.toMatch(/alpha.pdf|未填写|John Doe|作者 ·/);
+    expect(row.slice(1, 4)).toEqual(["Jane Doe", "ICCV", "2025"]);
+    await resize(640, 480);
+    expect(await evaluate("document.body.scrollWidth === innerWidth && document.querySelector('.library-items').scrollWidth > innerWidth")).toBe(true);
+    await evaluate("document.querySelector('[aria-haspopup=dialog]').focus()");
+    await key("Enter");
+    await waitFor("dialog[open]");
+    await key("Escape");
+    expect(await evaluate("!!document.querySelector('dialog')")).toBe(false);
+    await resize(1200);
+    await click(edit);
+    const input = async year => {
+      await evaluate(`(() => { const el = document.querySelector("#metadata-publishedYear");
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, "${year}");
+        el.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+      await settle();
+    };
+    for (const year of ["1899", "2100", "199", "20a0"]) {
+      await input(year);
+      expect(await evaluate("document.querySelector('dialog .open').disabled")).toBe(true);
+    }
+    await input("1900");
+    await evaluate('fixture.update({venue:"Updated", author:"Updated Name"})');
+    await settle();
+    await clickText("保存信息");
+    expect(await evaluate("fixture.metadataPatch()")).toEqual({ publishedYear: "1900" });
+    expect((await cells()).slice(1, 4)).toEqual(["Updated Name", "Updated", "1900"]);
+    await click(edit);
+    for (const name of ["标题", "作者", "期刊 / 会议", "年份"]) await click('[aria-label="清除' + name + '"]');
+    await click('[aria-label="删除标签 1"]');
+    await clickText("保存信息");
+    expect(await evaluate("fixture.metadataPatch()")).toEqual({ title: "", author: "", venue: "", publishedYear: "", tags: [] });
+    expect((await cells()).slice(0, 4)).toEqual(["—", "—", "—", "—"]);
+  })), 60000);

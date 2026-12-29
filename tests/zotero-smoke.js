@@ -32,10 +32,10 @@
   const home = () => click("文献库");
   const close = () => click(() => find(".close-tab"));
   const digest = () => find("footer code")?.title;
-  const localButton = () => all("tr:not(.zotero-item) td:nth-child(2)").find(td => td.textContent === "origin.pdf")
-    ?.parentElement.querySelector(".paper-library-open");
+  const localButton = () => find('tr[data-file-name="origin.pdf"] .paper-library-open');
   async function setup() {
     await wait("start", () => button("连接 Zotero"));
+    check(all("th").map(th => th.innerText).join("|") === "标题|作者|期刊 / 会议|年份|阅读进度|操作", "six columns");
     await click("连接 Zotero");
     if (window.smokeMode.endsWith("-create")) {
       await wait("403", () => find('[role="alert"]'));
@@ -46,7 +46,7 @@
     await input("select", "COLL0002");
     check(!button("Zotero Fixture"), "collection excludes");
     await input("select", "COLL0001");
-    for (const term of ["Fixture", "Ada", "synthetic", "10.1234/demo", "2412.12345v3"]) {
+    for (const term of ["Fixture", "Ada", "synthetic", "Offline Studies", "2025", "10.1234/demo", "2412.12345v3"]) {
       await input('[type="search"]', term);
       check(button("Zotero Fixture"), "search " + term);
     }
@@ -158,10 +158,14 @@
       await home();
 
       if (fit) await click("添加文件夹");
-      await click("改名");
-      await input("tbody form input", "Edited local title");
-      await click("保存");
-      await click("作者和标签");
+      const row = localButton().closest("tr");
+      await wait("verified source", () => row.cells[1].innerText === "Ada Doe" &&
+        row.cells[2].innerText === "Journal of Offline Studies" && row.cells[3].innerText === "2025");
+      check(!document.body.innerText.includes("Other Name") && !row.innerText.includes("origin.pdf"), "first author only");
+      await click("编辑");
+      await input('dialog [aria-label="标题"]', "Edited local title");
+      await input('[aria-label="期刊 / 会议"]', "Edited venue");
+      await input('[aria-label="年份"]', "2024");
       await input('[aria-label="作者"]', "Saved Author");
       await click("添加标签");
       await input('[aria-label="标签 1"]', "doi:10.1234/demo");
@@ -179,7 +183,7 @@
       await input('[type="search"]', "");
       await input("select", "");
       await log("watch-ready");
-      await wait("watch event", () => document.body.innerText.includes("event.pdf"));
+      await wait("watch event", () => find('tr[data-file-name="event.pdf"]'));
       await log("watch-added");
       await open("local");
       await home();
@@ -187,16 +191,24 @@
       check(all(".paper-tab").length === 2, "different bytes need separate tabs");
       check(digest() !== firstID && !find(".annotation-layer path, .entity-portal"), "different digest");
       await chat(true);
+      await invoke("paper_library_edit_metadata", { docId: digest(), edit: {
+        author: "", venue: "", publishedYear: "", title: "", tags: [],
+      } });
       await close();
       await close();
     } else {
       await open("other");
+      const otherId = digest();
+      const other = (await invoke("paper_library_list")).find(row => row.docId === otherId);
+      check(!other.title && !other.author && !other.venue && other.publishedYear === null && !other.tags.length,
+        "explicit blanks after restart, re-verification and open");
       if (!button("AI 问答")) await click("侧栏");
       await click("AI 问答");
       check(find(".agent-message.assistant")?.textContent.includes("SeparateReply") && !find(".entity-portal"), "separate history");
       await close();
     }
     check(button("解除关联") && button("Edited local title") && document.body.innerText.includes("Saved Author")
+      && document.body.innerText.includes("Edited venue") && document.body.innerText.includes("2024")
       && document.body.innerText.includes("#doi:10.1234/demo"), "edits and explicit relation");
     await open(second);
     const snapshot = await verify(fit);

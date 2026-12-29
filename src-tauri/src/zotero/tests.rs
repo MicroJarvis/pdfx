@@ -412,3 +412,66 @@ fn attachment_requires_same_verified_bytes_on_reopen() {
     assert_eq!(read(), Err(ErrorCode::DocChanged));
     assert!(read().unwrap().is_none());
 }
+
+#[test]
+fn venue_precedence_and_digest_bound_metadata() {
+    let fixture = Fixture::new();
+    let store = PaperLibrary::new(fixture.0.join("test.sqlite"));
+    let local = Metadata::pdf(b"/Author (Local Person) /Subject (CVPR 2024)", "local.pdf");
+    let mut session = Session::default();
+    for id in ["one", "two"] {
+        store.record_attachment(id, "demo.pdf", 4, "Title").unwrap();
+        store.apply_metadata(id, &local, false).unwrap();
+    }
+    session.grants.insert(
+        "FILE0001".into(),
+        (
+            "one".into(),
+            Attachment {
+                key: "FILE0001".into(),
+                name: "demo.pdf".into(),
+            },
+        ),
+    );
+    session.parent.insert("FILE0001".into(), "PAPER001".into());
+    for (journal, proceedings, expected) in [
+        ("Journal of Optics", "SPIE", "Journal of Optics"),
+        ("", "SPIE", "SPIE"),
+        ("/Users/someone/paper", "", "Conference Name"),
+    ] {
+        let item=item(&json!({"key":"PAPER001","meta":{"parsedDate":"2100"},"data":{
+            "itemType":"journalArticle","publicationTitle":journal,"proceedingsTitle":proceedings,"conferenceName":"Conference Name",
+            "date":"30 July 2020","creators":[{"name":"Anonymous"},{"firstName":"Jian-Yuan","lastName":"Wang"},{"name":"Other Person"}]
+        }})).unwrap();
+        assert_eq!(item.first_author.as_deref(), Some("Jian-Yuan Wang"));
+        assert_eq!(item.year, "2020");
+        assert_eq!(item.venue, expected);
+        assert!(!json!(item).to_string().contains("/Users"));
+        session.metadata.insert(
+            item.key,
+            Metadata::zotero(item.first_author, &item.venue, &item.year),
+        );
+        session.enrich(&store, "one", Some("FILE0001")).unwrap();
+        session.enrich(&store, "two", Some("FILE0001")).unwrap();
+        store.apply_metadata("one", &local, true).unwrap();
+        let row = store.get("one").unwrap().unwrap();
+        assert_eq!(row.venue, expected);
+        assert_eq!(row.author, "Jian-Yuan Wang");
+        assert_eq!(row.published_year, Some(2020));
+        assert_eq!(store.get("two").unwrap().unwrap().venue, "CVPR");
+    }
+    store
+        .edit_metadata(
+            "one",
+            pdfx_library::MetadataEdit {
+                venue: Some("".into()),
+                author: Some("".into()),
+                published_year: Some("".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    session.enrich(&store, "one", None).unwrap();
+    let row = store.get("one").unwrap().unwrap();
+    assert!(row.author.is_empty() && row.venue.is_empty() && row.published_year.is_none());
+}
