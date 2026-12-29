@@ -453,6 +453,9 @@ fn web_links_end_before_adjacent_local_paths() {
         "https://example.org/a;b/home/doc",
         "https://example.org/Foo_(bar)/home",
         "https://example.org/10.1000/a+b:c/data",
+        "https://example.org/O'Neil/library/paper.pdf",
+        "https://example.org/a*b/home/doc",
+        "https://example.org/a*b.c/library/doc",
         "https://example.org/a,b![c]$/library/doc",
         "https://example.org/?k=A;b@c:d+e,f=g!$&z=[q]/home/a",
         "HTTPS://example.org/#x@y;z:t+e,f=g!$&A(B)[C]/library/doc",
@@ -509,5 +512,46 @@ fn web_punctuation_before_common_local_roots() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn web_apostrophes_and_stars_require_an_inline_continuation() {
+    let base = "example.org/a";
+    for mark in ["'", "*"] {
+        for suffix in [
+            "", "/", "\\", " ", "\t", "\n", "'", "\"", "`", "→", "中文", "c:/", r"d:\", "%2f",
+            "%5c",
+        ] {
+            let address = format!("{base}{mark}{suffix}");
+            assert_eq!(web_token_len(&address), base.len(), "{address}");
+        }
+        for suffix in [
+            "b/home/doc",
+            "b.c/library/doc",
+            "%41/home/doc",
+            "0/library/doc",
+        ] {
+            let address = format!("{base}{mark}{suffix}");
+            assert_eq!(web_token_len(&address), address.len(), "{address}");
+        }
+        for path in [
+            "/data/secret.pdf",
+            r"\\host\secret.pdf",
+            "C:/demo/secret.pdf",
+            "%5Cdemo%5Csecret.pdf",
+        ] {
+            let url = format!("https://{base}{mark}{path}");
+            assert!(!safe(&url), "{url}");
+        }
+    }
+    assert_eq!(web_token_len("example.org/a**b/home/doc"), base.len());
+    for url in [
+        "https://example.org/a?name=O'Neil/library/doc",
+        "http://example.org/a#b*c/home/doc",
+        "https://example.org/a'*b/home/doc",
+    ] {
+        assert!(safe(url), "{url}");
+        assert!(!safe(&format!("{url}**/usr/local/share/demo/secret.pdf**")));
     }
 }

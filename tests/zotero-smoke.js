@@ -36,7 +36,7 @@
   async function checkWebLinks(write) {
     const query = "linkproof";
     const hits = await invoke("paper_library_search", { query });
-    check(hits.length === 20, "web link fixtures");
+    check(hits.length === 26, "web link fixtures");
     const links = new Map();
     for (const { docId, matchSource, matchSummary } of hits) {
       check(matchSource === "body" && matchSummary.startsWith(query + " "), "web link snippet");
@@ -54,6 +54,12 @@
         { tags: ["https://example.org/a/-/b **/usr/local/share/demo/secret.pdf**"] },
         { title: "https://example.org/@alice/library/paper.pdf→/data/demo/secret.pdf" },
         { tags: ["https://example.org/a;b/home/doc**/usr/demo/secret.pdf**"] },
+        { title: "https://example.org/a'/data/secret.pdf" },
+        { tags: ["https://example.org/a*/data/secret.pdf"] },
+        { title: "https://example.org/a*C:/demo/secret.pdf" },
+        { tags: ["https://example.org/a'D:\\demo\\secret.pdf"] },
+        { title: "https://example.org/a'%2Fdata%2Fsecret.pdf" },
+        { tags: ["https://example.org/a*%5Cdemo%5Csecret.pdf"] },
       ]) {
         const rejected = await invoke("paper_library_edit_metadata", { docId, edit }).then(() => false, () => true);
         check(rejected, "mixed path edit must fail");
@@ -79,7 +85,7 @@
   async function checkLegacyPrivacy() {
     const list = await invoke("paper_library_list");
     check(!JSON.stringify(list).includes("secret.pdf"), "redacted list IPC");
-    for (const [query, count] of [["quasar", 1], ["redtest", 23]]) {
+    for (const [query, count] of [["quasar", 1], ["redtest", 57]]) {
       const hits = await invoke("paper_library_search", { query });
       check(hits.length === count && !JSON.stringify(hits).includes("secret.pdf"), "redacted search IPC");
       await input('[type="search"]', query);

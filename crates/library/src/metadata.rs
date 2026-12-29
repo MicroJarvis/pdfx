@@ -34,6 +34,10 @@ fn web_token_len(address: &str) -> usize {
             [b'(' | b'[', b'/', ..]
             | [b'(' | b'[' | b':', b'%', b'2', b'f', ..]
             | [b'(' | b'[' | b':', b'%', b'5', b'c', ..] => break,
+            [b'\'' | b'*', b'a'..=b'z' | b'A'..=b'Z', b':', ..] | [b'*', b'*', ..] => break,
+            [b'\'' | b'*', b'%', b'2', b'f', ..] | [b'\'' | b'*', b'%', b'5', b'c', ..] => break,
+            [b'\'' | b'*', b'/' | b'\\' | b'\'' | b'"' | b'`', ..] => break,
+            [b'\'' | b'*', c, ..] if c.is_ascii() && !c.is_ascii_whitespace() => 1,
             [b, ..] if b.is_ascii_alphanumeric() || b"-._~/?#&=+@;:,!$()[]".contains(b) => 1,
             _ => break,
         };
