@@ -25,14 +25,14 @@ pub fn start(app: tauri::AppHandle) {
     app.manage(Backfill(tx));
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        let Ok(exe) = std::env::current_exe() else {
+        let Ok(exe) = crate::worker_path() else {
             return;
         };
         let cache = handle
             .state::<PageCache>()
             .0
             .with_file_name("library-preview");
-        let worker = Supervisor::new(exe.with_file_name("pdfx-pdf-worker")).with_cache(cache);
+        let worker = Supervisor::new(exe).with_cache(cache);
         let library = handle.state::<PaperLibrary>();
         // Coalesce repeated list refreshes. Failed snapshots are retried on
         // next launch or foreground open, never on the watcher's polling loop.

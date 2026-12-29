@@ -29,6 +29,7 @@ use tauri::{
 
 mod annotations;
 mod grounding;
+mod installation;
 mod library_watch;
 mod translate;
 mod zotero;
@@ -3541,7 +3542,9 @@ async fn open_document(
     #[cfg(all(debug_assertions, feature = "reader-smoke"))]
     let grant = zotero_fixture().is_none().then(smoke_path);
     #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
-    let grant = None;
+    let grant = installation::enabled()
+        .then(installation::fixture)
+        .transpose()?;
     let expected_doc_id = doc_id.map(DocId::try_from).transpose()?;
     let authorized = if let Some(expected) = expected_doc_id
         .as_ref()
@@ -3592,6 +3595,9 @@ async fn open_document(
         };
         tauri::async_runtime::spawn_blocking(move || {
             let bytes = metadata_bytes(&path)?;
+            if installation::enabled() {
+                installation::verify(&bytes)?;
+            }
             let name = pdfx_library::display_filename(&path);
             Ok::<_, ErrorCode>((
                 path,
@@ -4031,10 +4037,13 @@ fn smoke_exit(app: tauri::AppHandle, passed: Option<bool>, report: String) {
     }
 }
 
+fn worker_path() -> std::io::Result<std::path::PathBuf> {
+    Ok(std::env::current_exe()?
+        .with_file_name(format!("pdfx-pdf-worker{}", std::env::consts::EXE_SUFFIX)))
+}
+
 fn main() {
-    let exe = std::env::current_exe()
-        .expect("PDFX executable")
-        .with_file_name("pdfx-pdf-worker");
+    let exe = worker_path().expect("PDFX executable");
     let engine = Supervisor::new(exe);
     engine.reset();
     let first_load = std::sync::atomic::AtomicBool::new(true);
@@ -4073,6 +4082,17 @@ fn main() {
             };
             #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
             let catalog = app.path().app_cache_dir()?.join("papers.sqlite");
+            if installation::enabled() {
+                let root = installation::fixture()
+                    .expect("isolated installation")
+                    .parent()
+                    .unwrap()
+                    .to_owned();
+                assert!(
+                    cache.starts_with(&root) && app.path().app_local_data_dir()?.starts_with(&root)
+                );
+                assert!(!catalog.exists() && !cache.exists());
+            }
             app.add_capability(
                 tauri::ipc::CapabilityBuilder::new("library-events")
                     .window("main")
@@ -4093,6 +4113,12 @@ fn main() {
             }
         })
         .on_page_load(move |webview, payload| {
+            if installation::enabled()
+                && payload.event() == PageLoadEvent::Finished
+                && webview.label() == "main"
+            {
+                installation::run(webview.clone());
+            }
             if payload.event() == PageLoadEvent::Started
                 && webview.label() == "main"
                 && !first_load.swap(false, std::sync::atomic::Ordering::Relaxed)
@@ -4273,5 +4299,13 @@ fn main() {
         });
         context
     };
+    let mut context = context;
+    if installation::enabled() {
+        let window = &mut context.config_mut().app.windows[0];
+        window.incognito = true;
+        window.focus = false;
+        window.background_throttling =
+            Some(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
+    }
     app.run(context).expect("failed to start PDFX");
 }

@@ -8,6 +8,10 @@ M1-S3 在同一快照上按视口优先建立逐字和阅读顺序索引。页�
 
 文献库可连接 [Zotero 7 本地只读 API](docs/08-zotero-readonly.md)，通过整份 PDF 的 SHA-256 找回同一版本的阅读记录。
 
+## Apple Silicon 本机安装
+
+[本地签名、安装与离线复验](docs/14-m3-s4-license-and-packaging.md) 说明如何构建自包含的 PDFX.app 和 PDFX.dmg。安装版内含渲染库，无需执行开发环境安装脚本。仅供本机使用，未公证。见[第三方声明](THIRD_PARTY_NOTICES.md)。
+
 ## 本地开发
 
 在仓库根目录使用 Rust stable（edition 2024，含 rustfmt 和 Clippy）、Node.js 与 npm。macOS 需安装 Xcode 命令行工具。首次验证环境为 Apple Silicon、Rust 1.100.1、Node.js 25.8.1、npm 11.19.1。
@@ -18,7 +22,7 @@ npm ci --no-fund
 npm run tauri -- dev
 ```
 
-首次运行需安装固定版本的 macOS arm64 动态库。同一用户下已缓存且校验通过时无需重复安装。单独预览前端可运行 `npm run dev`，开发服务器固定监听 127.0.0.1:1420。浏览器预览不具备本地文档权限。
+开发和测试首次运行需安装固定版本的 macOS arm64 动态库。同一用户下已缓存且校验通过时无需重复安装。单独预览前端可运行 `npm run dev`，开发服务器固定监听 127.0.0.1:1420。浏览器预览不具备本地文档权限。
 
 ## 质量检查
 

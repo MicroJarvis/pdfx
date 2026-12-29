@@ -4,3 +4,7 @@
 /src-tauri/gen/
 .DS_Store
 *.log
+
+*.app/
+*.dmg
+__pycache__/

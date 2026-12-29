@@ -13,13 +13,34 @@ use std::{
     rc::Rc,
 };
 
+fn library(dir: &std::path::Path) -> Result<(PathBuf, Option<&'static str>), &'static str> {
+    let name = Pdfium::pdfium_platform_library_name();
+    if !cfg!(target_os = "macos") {
+        // Adjacent pdfium.dll or libpdfium.so. Other platforms require a
+        // reviewed pin and native permission checks in access.rs before use.
+        return Ok((dir.join(name), None));
+    }
+    if dir.ends_with("Contents/MacOS") {
+        // Never fall back to a development cache from inside an app.
+        return Ok((
+            dir.parent().unwrap().join("Frameworks").join(name),
+            Some("86d2e58d323657951114751b3c994860fad20c7e2fe5121516834b62c37eac64"),
+        ));
+    }
+    Ok((
+        PathBuf::from(std::env::var_os("HOME").ok_or("missing HOME")?)
+            .join("Library/Caches/com.microjarvis.pdfx/pdfium-8179-mac-arm64/lib")
+            .join(name),
+        Some("fa68216ccec6dbdd3b9f46d7a8c921ebfdf942dd542c8f816738b87fcd0018b8"),
+    ))
+}
+
 fn load() -> Result<Pdfium, &'static str> {
-    let path = PathBuf::from(std::env::var_os("HOME").ok_or("missing HOME")?)
-        .join("Library/Caches/com.microjarvis.pdfx/pdfium-8179-mac-arm64/lib/libpdfium.dylib");
-    let bytes = std::fs::read(&path).map_err(|_| "run scripts/install-pdfium.sh")?;
-    if pdfx_pdf_worker::sha256(&bytes)
-        != "fa68216ccec6dbdd3b9f46d7a8c921ebfdf942dd542c8f816738b87fcd0018b8"
-    {
+    let exe = std::env::current_exe().map_err(|_| "missing worker executable")?;
+    let (path, expected) = library(exe.parent().ok_or("missing worker directory")?)?;
+    let expected = expected.ok_or("no reviewed PDFium runtime for this platform")?;
+    let bytes = std::fs::read(&path).map_err(|_| "PDFium missing")?;
+    if pdfx_pdf_worker::sha256(&bytes) != expected {
         return Err("PDFium checksum mismatch");
     }
     Ok(Pdfium::new(
@@ -269,4 +290,13 @@ fn main() -> Result<(), &'static str> {
             doc.tiles.put(info, pixels);
         }
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn bundled_path_never_uses_the_development_cache() {
+    let root = PathBuf::from("/moved folder/PDFX.app/Contents");
+    let (library, pin) = library(&root.join("MacOS")).unwrap();
+    assert_eq!(library, root.join("Frameworks/libpdfium.dylib"));
+    assert!(pin.is_some());
 }
