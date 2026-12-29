@@ -58,6 +58,8 @@ fn publication_context_and_year_sources() {
         "NIPS",
         "ICML",
         "ICLR",
+        "ICRA",
+        "ICDAR",
         "SIGGRAPH",
         "SIGGRAPH Asia",
         "AAAI",

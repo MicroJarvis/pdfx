@@ -103,6 +103,52 @@ it.runIf(chrome)("uses one accessible sidebar switch and four dock views", () =>
     },"?sidebar");
   }),30000);
 
+it.runIf(chrome)("D1 completes a sentence, long passage and image without moving the source", () =>
+  withFixture((dir,page) => withPointerPage(dir,page,async ({evaluate}) => {
+    expect(await evaluate("fixture.translateSamples()")).toEqual([3,0,true,68]);
+  })),15000);
+
+it.runIf(chrome)("B2 follows 20 low anchors, finds the right answer among siblings and returns", () =>
+  withFixture((dir,page) => withPointerPage(dir,page,async ({evaluate}) => {
+    expect(await evaluate(`(async () => {
+      const pane = document.querySelector("main.viewport");
+      const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      pane.scrollTop = 121;
+      await settle();
+      const start = pane.scrollTop;
+      const focused = [];
+      const scroll = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = function(options) {
+        if (this.id.startsWith("agent-message-")) focused.push(this.id);
+        scroll.call(this, options);
+      };
+      for (let i=0; i<20; i++) {
+        const id = "agent-message-" + (i%2 ? "image" : "text") + i;
+        const article = document.getElementById(id);
+        article.querySelector("span.grounding-citation").click();
+        if (pane.scrollTop !== start) return "forged " + i;
+        article.querySelector("button.grounding-citation").click();
+        await settle();
+        const section = pane.querySelector('section[data-page="' + (1+Math.floor(i/2)) + '"]');
+        const mark = section?.querySelector(".grounding-highlight")?.getBoundingClientRect();
+        const frame = pane.getBoundingClientRect();
+        if (!mark || mark.bottom>frame.bottom || mark.top<frame.top || mark.left<frame.left || mark.right>frame.right)
+          return "offscreen " + i;
+        focused.length = 0;
+        const link = section.querySelector(".page-backlink");
+        const r = link.getBoundingClientRect();
+        if (r.top<frame.top || r.bottom>frame.bottom) return "backlink offscreen " + i;
+        link.click();
+        await settle();
+        if (focused.at(-1)!==id) return "wrong answer " + i;
+        document.querySelector(".agent-return").click();
+        await settle();
+        if (pane.scrollTop!==start) return "return " + i;
+      }
+      return "20/20";
+    })()`)).toBe("20/20");
+  },"?anchors")),15000);
+
 // A private pipe lets Chrome generate trusted pointerdown/up/click and capture
 // events in browser order without a network listener or a driver dependency.
 async function withPointerPage(dir, page, run, query = "?pointer") {
@@ -381,6 +427,28 @@ it.runIf(chrome)("sends the first question exactly once by clicking with both sl
     expect(after.turns).toHaveLength(1);
     expect(after.turns[0]).toMatchObject({ question: prompt, docHandle: before.docHandle, epoch: before.epoch,
       sessionId: "session-" + before.docId, modelId: "Mock", protocol: "open-ai-responses" });
+  })), 30000);
+
+it.runIf(chrome)("preserves question and cards on stop and switches routes only for the retry", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ evaluate, pointer }) => {
+    await evaluate('fixture.discovery("retry"); fixture.attach()');
+    await evaluate('fixture.typeQuestion("Verify this claim")');
+    await pointer(".agent-compose [type=submit]");
+    expect(await evaluate("fixture.changeSlot()")).toBe(true);
+    await pointer(".agent-compose [type=button]");
+    const stopped = await evaluate("fixture.agent()");
+    expect(stopped.question).toBe("Verify this claim");
+    expect(stopped.turns).toHaveLength(1);
+    const first = stopped.turns[0];
+    expect(first.modelId).toBe("Mock");
+    expect(first.contextPills).toHaveLength(1);
+    expect(await evaluate("fixture.changeSlot()")).toBe(false);
+    await pointer(".agent-compose [type=submit]");
+    const retried = await evaluate("fixture.agent()");
+    expect(retried.turns).toHaveLength(2);
+    expect(retried.turns[1]).toMatchObject({ question:first.question, contextPills:first.contextPills,
+      modelId:"Light", protocol:"open-ai-chat-completions" });
+    expect(retried.turns[1].requestId).not.toBe(first.requestId);
   })), 30000);
 
 it.runIf(chrome)("keeps the draft across stopped discovery and rejects an expired native epoch before dispatch", () =>

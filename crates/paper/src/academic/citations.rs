@@ -114,7 +114,21 @@ fn narrative_author(prefix: &str) -> Option<String> {
 fn first_author(text: &str) -> Option<String> {
     let text = text.trim_start_matches(|c: char| c.is_ascii_digit() || "[].) ".contains(c));
     let end = year(text).map_or(text.len(), |(index, _)| index);
-    surname_from_segment(first_author_segment(&text[..end]))
+    let author = first_author_segment(&text[..end]);
+    // An initial ends in a period too. Only stop after the surname,
+    // before the following title can contribute a capitalized word.
+    for (i, _) in author.match_indices(". ") {
+        let segment = &author[..i];
+        if segment
+            .split_whitespace()
+            .last()
+            .is_some_and(|s| !is_initial(s))
+            && simple_author_phrase(segment)
+        {
+            return surname_from_segment(segment);
+        }
+    }
+    surname_from_segment(author)
 }
 fn numeric_label(s: &str) -> Option<&str> {
     let t = s.trim_start_matches('[');
@@ -477,6 +491,19 @@ mod tests {
         }
     }
     #[test]
+    fn continued_table_has_a_distinct_target_without_an_ambiguous_jump() {
+        let mut entities = Vec::new();
+        for page in 0..2 {
+            let rows = [line(page, 0, "Table 1. Counts.", 0.2)];
+            super::super::entities::detect(&rows, &Features::default(), &mut entities);
+        }
+        assert_eq!(entities.len(), 2);
+        assert_ne!(entities[0].id, entities[1].id);
+        super::super::entities::bind(&mut entities, &[line(3, 0, "Table 1 shows counts.", 0.3)]);
+        assert!(entities.iter().all(|e| e.mentions.is_empty()));
+    }
+
+    #[test]
     fn boundary() {
         let ids = ["ref_1".into()];
         assert!(!confirmed(0.74999, &ids));
@@ -508,6 +535,18 @@ mod tests {
         assert_eq!(
             first_author("Hermann and Blunsom, 2014"),
             Some("hermann".into())
+        );
+    }
+
+    #[test]
+    fn reference_title_does_not_replace_surname() {
+        assert_eq!(
+            first_author("[1] A. Stone. Notes on vision. 2015.").as_deref(),
+            Some("stone")
+        );
+        assert_eq!(
+            first_author("[2] J. P. de Vries. Studies. 2020.").as_deref(),
+            Some("de vries")
         );
     }
 

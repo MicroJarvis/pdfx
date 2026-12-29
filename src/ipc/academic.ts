@@ -103,12 +103,16 @@ function parseMention(value: unknown, pageCount: number): AcademicCitationMentio
 function parseEntity(value: unknown, pageCount: number): AcademicEntity {
   protocol(value && typeof value === "object" && !Array.isArray(value));
   const item = value as Record<string, unknown>;
+  // Rust's serde camelCase maps caption_bbox to captionBbox. Keep the
+  // existing reader contract and reject ambiguous double declarations.
+  protocol(item.captionBbox === undefined || item.captionBBox === undefined);
+  const captionBBox = item.captionBbox === undefined ? item.captionBBox : item.captionBbox;
   protocol(typeof item.id === "string" && typeof item.label === "string" && typeof item.number === "string" &&
     typeof item.caption === "string" && ["figure", "table", "equation", "algorithm"].includes(item.kind as string) &&
     Number.isInteger(item.pageIndex) && (item.pageIndex as number) >= 0 && (item.pageIndex as number) < pageCount &&
-    validRect(item.bbox) && validRect(item.captionBBox) && Array.isArray(item.mentions) && item.mentions.every(mention => typeof mention === "string") &&
+    validRect(item.bbox) && validRect(captionBBox) && Array.isArray(item.mentions) && item.mentions.every(mention => typeof mention === "string") &&
     typeof item.confidence === "number" && Number.isFinite(item.confidence));
-  return item as unknown as AcademicEntity;
+  return { ...item, captionBBox } as unknown as AcademicEntity;
 }
 
 export async function getDocumentOutline(doc: Pick<Document, "epoch" | "docHandle" | "pageCount" | "docId">, includeEntities = true): Promise<AcademicOutline> {

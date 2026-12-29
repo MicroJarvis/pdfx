@@ -13,6 +13,12 @@ const papers = [
   { docId, title: "Alpha", fileName: "first.pdf", pageCount: 3, pageIndex: 0, pathExists: true },
   { docId: otherId, title: "Beta", fileName: "second.pdf", pageCount: 4, pageIndex: 2, pathExists: true },
 ];
+const anchorTest = location.search === "?anchors";
+const anchors = Array.from({ length: 20 }, (_, i) => ({
+  anchorId: (i % 2 ? "image" : "text") + i, docId, pageIndex: 1 + Math.floor(i / 2),
+  geometryVersion, bbox: i % 2 ? [.6,.81,.72,.9] : [.2,.89,.32,.92],
+  parserVersion: "paper", textFingerprint: "fixture", epoch: 7,
+}));
 let epoch = 6, pick = docId;
 let mixed, cropCount = 0;
 const diagnostic = ["?scan", "?corrupt"].includes(location.search);
@@ -25,6 +31,7 @@ const route = { origin: "http://127.0.0.1:3425", slot: "translation", modelId: "
 const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), c => c.charCodeAt(0));
 const sends = [], cancellable = [], cancels = [], checks = [];
 let finishStream;
+let sourceText = "The proof follows.";
 let vision = false, pendingCrop, finish = false;
 let glossaryVersion = 0;
 let terms = [{ sourceTerm: "baseline", targetTerm: "基线", caseSensitive: false, wholeWord: true, origin: "builtin", updatedAt: 1 }];
@@ -91,10 +98,23 @@ window.__TAURI_INTERNALS__ = {
         const delta = (seq, text) => onEvent.onmessage({ v: 1, streamId, epoch, requestId, seq, type: "delta", data: { text } });
         if (discovery === "disconnected") throw "OFFLINE";
         turns.push({ input, delta });
+        if (discovery === "retry") {
+          delta(0, "Partial");
+          return new Promise(resolve => {
+            turns.at(-1).stop = () => {
+              onEvent.onmessage({ v:1, streamId, epoch, requestId, seq:1, type:"terminal",
+                data:{state:"cancelled",code:"CANCELLED",partial:true} });
+              resolve();
+            };
+          });
+        }
         delta(0, "Only Alpha");
         return new Promise(() => {});
       }
-      case "magpie_cancel_stream": stopped.push(args.streamId); return true;
+      case "magpie_cancel_stream":
+        stopped.push(args.streamId);
+        turns.find(t => t.input.streamId === args.streamId)?.stop?.();
+        return true;
       case "render_page": return new Promise(() => {});
       case "index_viewport": if (diagnostic) {
         const scan = location.search === "?scan";
@@ -109,18 +129,25 @@ window.__TAURI_INTERNALS__ = {
         if (discovery === "hold") await new Promise(resolve => { releaseCatalogue = resolve; });
         if (discovery === "offline") throw "OFFLINE";
         if (discovery === "empty") return { data: [] };
+        if (discovery === "retry") return {data:[{id:"Mock"},{id:"Light"}]};
         return { data: [{ id: "Mock", ...(diagnostic ? {modalities:{input:["image","text"]}} : {}), native_endpoints: ["/v1/responses"] }] };
-      case "magpie_load_settings": return { primary: {}, translation: {} };
-      case "list_backlinks": return opened.at(-1).docId === docId ? ["reply"] : [];
+      case "magpie_load_settings": return discovery === "retry"
+        ? { primary:{modelId:"Mock",protocol:"open-ai-responses"},translation:{modelId:"Light",protocol:"open-ai-chat-completions"} }
+        : { primary: {}, translation: {} };
+      case "resolve_anchor": return { state:"valid", snapshot:{
+        ...anchors.find(a => a.anchorId === args.anchorId), epoch:key.epoch,
+      }};
+      case "list_backlinks": if (anchorTest) return anchors.filter(a => a.pageIndex === args.pageIndex).map(a => a.anchorId);
+        return opened.at(-1).docId === docId ? ["reply"] : [];
       case "select_text": return packet(key, { groupId: "group", evidence: [{ ordinal: 0, anchorId: "text_sample",
-        pageIndex: 0, geometryVersion, bbox: [.2, .13, .34, .16], text: "The proof follows.", quads: [] }] });
+        pageIndex: 0, geometryVersion, bbox: [.2, .13, .34, .16], text: sourceText, quads: [] }] });
       case "crop_region":
         cropCount++;
         await pendingCrop;
         return packet(key, { pageIndex: 0, geometryVersion, binaryId: "crop_sample", mime: "image/png",
           width: 1, height: 1, byteLength: png.length, pixelRect: [0, 0, 1, 1], bbox: input.bbox }, png);
       case "translation_preview": return { route, context: "", ...(selection.anchors[0] === "crop_sample"
-        ? { source: "", imageDigest: "digest" } : { source: "The proof follows.", imageDigest: null }) };
+        ? { source: "", imageDigest: "digest" } : { source: sourceText, imageDigest: null }) };
       case "translation_vision": checks.push(args); return vision;
       case "document_glossary": {
         check(args.binding.docId === docId && args.binding.docHandle === opened[0].docHandle && args.binding.epoch === selectionEpoch,
@@ -356,6 +383,15 @@ async function tabs() {
 // The separate pointer fixture drives the actual close buttons and splitter
 // via Chromium input. Only document loading and translation IPC are mocked.
 async function pointerFixture() {
+  if (anchorTest) {
+    papers[0].pageCount = 11;
+    saveAgentMessages(docId, anchors.map((snapshot,i) => ({
+      id:snapshot.anchorId, role:"assistant", createdAt:i+1,
+      text:"Answer " + i + " [[cite:" + snapshot.anchorId + "]] [[cite:forged]]",
+      citations:[{ evidenceId:snapshot.anchorId, state:"valid", snapshot, startByte:9, endByte:23+snapshot.anchorId.length },
+        { evidenceId:"forged", state:"missing", startByte:24+snapshot.anchorId.length, endByte:39+snapshot.anchorId.length }],
+    })));
+  }
   if (location.search === "?sidebar") saveAgentMessages(docId, [{ id:"reply",role:"assistant",text:"Reply",createdAt:1 }]);
   await act(async () => createRoot(find("#root")).render(<Reader />));
   await click(".open");
@@ -367,6 +403,28 @@ async function pointerFixture() {
   }
   window.fixture = {
     closeEvents, dock, ...full?.controls,
+    async translateSamples() {
+      const viewport = find("main.viewport");
+      viewport.scrollTop = 68;
+      await measure();
+      finish = vision = true;
+      const position = () => [viewport.scrollTop, viewport.scrollLeft, viewport.dataset.zoom, find("nav span").textContent];
+      const origin = position();
+      for (const source of ["The proof follows.", "Compare the proof with measurements. ".repeat(40).trim(), ""]) {
+        sourceText = source;
+        await select(!source);
+        if (!source) await click(".translate-consent input");
+        else check(find(".translate-box").textContent.includes(source), "source mismatch");
+        await click("确认翻译");
+        const box = find(".translate-box");
+        check(box.textContent.includes("证明如下。") && !box.textContent.includes("正在翻译") &&
+          !box.querySelector('[role="alert"]'), "translation incomplete");
+        await escape();
+        await measure();
+        check(viewport === find("main.viewport") && JSON.stringify(position()) === JSON.stringify(origin), "position changed");
+      }
+      return [sends.length, cancels.length, sends[2].confirmImage, origin[0]];
+    },
     async crop() { await pointer(true, 35); },
     async discoverVision() { await click("配置"); await click("返回对话"); },
     crops: () => cropCount,
@@ -384,6 +442,18 @@ async function pointerFixture() {
     },
     compare: (...images) => mixed.compare(...images),
     typeQuestion: value => type("textarea", value),
+    async attach() { await select(false); await click("配置"); await click("检测 Magpie 连接与模型"); await click("返回对话"); },
+    async changeSlot() {
+      await click("配置");
+      const slot = find(".agent-controls select");
+      const disabled = slot.disabled;
+      if (!disabled) {
+        slot.value = "translation";
+        await act(async () => slot.dispatchEvent(new Event("change",{bubbles:true})));
+      }
+      await click("返回对话");
+      return disabled;
+    },
     discovery(value) { discovery = value; },
     release() { releaseCatalogue(); },
     expireGrant() { epoch++; },
@@ -552,4 +622,4 @@ async function run() {
   await tabs();
   document.body.dataset.result = "pass";
 }
-(full || diagnostic || ["?pointer","?sidebar"].includes(location.search) ? pointerFixture() : run()).catch(error => { document.body.dataset.result = String(error); });
+(anchorTest || full || diagnostic || ["?pointer","?sidebar"].includes(location.search) ? pointerFixture() : run()).catch(error => { document.body.dataset.result = String(error); });

@@ -307,6 +307,13 @@ pub(super) fn detect(rows: &[LineInfo], features: &Features, entities: &mut Vec<
             entities[existing].confidence = entities[existing].confidence.max(confidence);
             continue;
         }
+        // A continued table has its own location. Keep the first ID stable,
+        // and do not let later selections silently resolve to its first page.
+        let id = if entities.iter().any(|e| e.id == id) {
+            format!("{id}-p{}", l.page_index + 1)
+        } else {
+            id
+        };
         entities.push(Entity {
             id,
             kind,

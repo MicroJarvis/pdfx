@@ -80,6 +80,7 @@ let onChange;
 const storedName = localStorage.getItem("moved");
 if (storedName) records[0].fileName = storedName;
 let missing = false;
+let coldReads = 0;
 window.isTauri = true;
 window.__TAURI_INTERNALS__ = {
   transformCallback: callback => callbacks.push(callback) - 1,
@@ -124,9 +125,14 @@ window.__TAURI_INTERNALS__ = {
         if (args.update) localStorage.setItem(key, JSON.stringify({ ...args.update, revision: args.update.revision + 1 }));
         return { submission: args.submission, data: JSON.parse(localStorage.getItem(key)) ?? { docId, revision: 0, annotations: [] } };
       }
-      case "get_document_outline": return outline(args.docHandle.includes("doc-a") ? docA : docB);
+      case "get_document_outline":
+        if (window.coldIndex && !coldReads++) throw "BUSY";
+        return outline(args.docHandle.includes("doc-a") ? docA : docB);
       case "render_page": return raster.raster(args.key, args.args);
-      case "index_viewport": return { ready: true, pages: args.last - args.first + 1, error: null };
+      case "index_viewport": if (window.coldIndex) {
+        return { ready:true, pages:coldReads ? 5 : 1, error:null };
+      }
+      return { ready: true, pages: args.last - args.first + 1, error: null };
       case "crop_region": {
         cropRequests.push({ docHandle: args.docHandle, input: args.input });
         const docId = args.docHandle.includes("doc-a") ? docA : docB;

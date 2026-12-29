@@ -431,6 +431,38 @@
       check(name === generator + "-plain.pdf" && current(1) && sample(1) === expected,
         "plain reopen " + name + " RGBA " + sample(1));
       await log(access + " reopened " + name + " visible RGBA " + sample(1) + " " + digest.title);
+    } else if (name==="01.pdf") {
+      const button = label => [...document.querySelectorAll("button")].find(b => b.textContent.trim() === label);
+      const press = async label => {
+        await wait(label, () => button(label) && !button(label).disabled);
+        button(label).click();
+        await delay(120);
+      };
+      await wait("direct mention", () => find(".citation-hotspot.confirmed"));
+      const origin = el.scrollTop;
+      find(".citation-hotspot.confirmed").click();
+      await wait("direct target", () => find(".citation-popover p")?.textContent.includes("Notes on vision"));
+      click("关闭引用预览");
+      check(el.scrollTop === origin, "preview moved source");
+      click("固定 Figure 1");
+      await wait("pinned image", () => find(".entity-portal img")?.naturalWidth > 0);
+      await press("划词");
+      const layer = find(".selection-strip-overlay");
+      const rect = area(page(1));
+      layer.setPointerCapture = () => {};
+      for (const [type,x,y] of [["pointerdown",62,220],["pointermove",208,262],["pointerup",208,262]]) {
+        layer.dispatchEvent(new PointerEvent(type, { bubbles:true, pointerId:1,
+          clientX:rect.left+x*rect.width/600, clientY:rect.top+y*rect.height/792 }));
+      }
+      await press("高亮");
+      await press("蓝");
+      const draft = find(".annotation-editor textarea");
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(draft, "**Offline**");
+      draft.dispatchEvent(new Event("input", { bubbles:true }));
+      await press("保存批注");
+      await wait("local Markdown", () => [...document.querySelectorAll(".annotations strong")].some(node => node.textContent === "Offline"));
+      check(find(".entity-portal img")?.naturalWidth > 0, "lost pin");
+      await log("offline link, pin, selection, note");
     } else if (name==="paper.pdf") {
       const ready = () => find("[data-index]")?.dataset.index === "文字索引已就绪";
       await wait("index to SQLite", ready);

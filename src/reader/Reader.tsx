@@ -354,6 +354,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const [academicHighlight, setAcademicHighlight] = useState<{ pageIndex: number; bbox: [number, number, number, number]; entityId?: string }>();
   const [backlinks, setBacklinks] = useState<Record<number, string[]>>({});
   const [focusMessageId, setFocusMessageId] = useState<string>();
+  const citationRequest = useRef(0);
   const [academic, setAcademic] = useState<AcademicOutline>();
   const [citationPreview, setCitationPreview] = useState<{ mention: AcademicCitationMention; reference?: AcademicReference; ambiguous: boolean }>();
   const citationCloseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -362,6 +363,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const citationHover = useRef<{ mentionId: string; docId: string; docHandle: string } | undefined>(undefined);
   const [portal, setPortal] = useState<PortalTarget | undefined>(initial?.portal);
   const [citationReturn, setCitationReturn] = useState<{ point: ReturnType<typeof readingPoint>; manual: number | null; top: number; left: number }>();
+  const [agentReturn, setAgentReturn] = useState<{ origin: NonNullable<typeof citationReturn>; page: number; answer: string }>();
   const [citationRestore, setCitationRestore] = useState<{ point: ReturnType<typeof readingPoint>; manual: number | null; top: number; left: number }>();
   const portalRevision = useRef(0);
   const reopened = useReopen(doc, initial, setManual, setPortal, portalRevision);
@@ -659,42 +661,56 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const onCitation = async (citation: GroundedCitation, messageId: string) => {
     setAgentOpen(true);
     setSidebarMode("agent");
-    setFocusMessageId(messageId);
+    const request = ++citationRequest.current;
+    setFocusMessageId(undefined);
     if (citation.state !== "valid" || !citation.snapshot) {
       setError(citation.reason ?? "引用未核实，已阻止跳转。");
       return;
     }
     try {
       const resolution = await resolveAnchor(doc, citation.snapshot.anchorId);
-      if (!ref.current) return;
+      if (!ref.current || request !== citationRequest.current) return;
       if (resolution.state !== "valid" || !resolution.snapshot) {
         setError(resolution.reason ?? "引用已失效，已阻止跳转。");
         return;
       }
-      if (resolution.snapshot.docId !== doc.docId || resolution.snapshot.epoch !== doc.epoch) {
+      if (resolution.snapshot.docId !== doc.docId || resolution.snapshot.epoch !== doc.epoch ||
+          resolution.snapshot.anchorId !== citation.snapshot.anchorId || !pages.rows[resolution.snapshot.pageIndex]) {
         setError("引用属于另一份文档或旧版本，已阻止跳转。");
         return;
       }
       const resolvedCitation = { ...citation, snapshot: resolution.snapshot };
       setError("");
-      jump(resolution.snapshot.pageIndex);
+      const { pageIndex, bbox } = resolution.snapshot;
+      const start = bounds(ref.current);
+      setAgentReturn({ origin: { point: readingPoint(pages, start), manual, top: start.top, left: start.left },
+        page: pageIndex, answer: messageId });
+      ref.current.scrollTo({ ...annotationPosition(pages, start, { pageIndex, bbox, quads: [] }), behavior: "instant" });
       setActiveCitation(resolvedCitation);
       window.setTimeout(() => setActiveCitation(current => current === resolvedCitation ? undefined : current), 900);
     } catch (reason) {
+      if (request !== citationRequest.current) return;
       setError(errorCode(reason) === "NOT_FOUND" ? "引用已失效，已阻止跳转。" : message(reason));
     }
   };
   const onBacklink = (pageIndex: number) => {
     setAgentOpen(true);
     setSidebarMode("agent");
-    const messageId = backlinks[pageIndex]?.[0];
+    const answers = backlinks[pageIndex];
+    const messageId = agentReturn?.page === pageIndex && answers?.includes(agentReturn.answer)
+      ? agentReturn.answer : answers?.[0];
     if (!messageId) return;
-    setFocusMessageId(messageId);
+    if (focusMessageId === messageId) {
+      document.getElementById(`agent-message-${messageId}`)?.scrollIntoView({ block: "center" });
+    } else setFocusMessageId(messageId);
   };
   const first = pageAt(pages, logicalTop);
   const last = pageAt(pages, logicalTop + box.height);
   const revision = useRef(0);
   const [index, setIndex] = useState("");
+  // A cold outline query can precede the worker's final index commit.
+  // Retry once per document, never on every scroll or viewport refresh.
+  const [indexedHandle, setIndexedHandle] = useState<string>();
   const [quality, setQuality] = useState<Awaited<ReturnType<typeof indexViewport>>>();
   const notice = quality?.diagnostics?.[current];
   const [selectionIssue, setSelectionIssue] = useState("");
@@ -721,6 +737,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
         if (status.error) throw new Error(status.error);
         setQuality(status);
         if (status.ready && status.pages === doc.pageCount) {
+          setIndexedHandle(doc.docHandle);
           setIndex("文字索引已就绪");
         } else {
           setIndex(status.ready ? `文字索引 ${status.pages} / ${doc.pageCount}` : "正在索引当前页…");
@@ -799,7 +816,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     let live = true;
     void getDocumentOutline(doc).then(value => { if (live) setAcademic(value); }).catch(() => { if (live) setAcademic(undefined); });
     return () => { live = false; cancelCitationHover(); clearCitationClose(); };
-  }, [doc, opening]);
+  }, [doc, opening, indexedHandle]);
   const clearCitationClose = () => {
     if (citationCloseTimer.current) clearTimeout(citationCloseTimer.current);
     citationCloseTimer.current = undefined;
@@ -894,7 +911,8 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
             aria-label="学术结构定位高亮"
           />}
           {backlinks[page.pageIndex]?.length && <button type="button" className="page-backlink"
-            style={{ right: 8 + Math.max(0, left + width - box.left - box.width) }}
+            style={{ top: 8 + Math.max(0, Math.min(height - 44, logicalTop - top)),
+              right: 8 + Math.max(0, left + width - box.left - box.width) }}
             onClick={() => onBacklink(page.pageIndex)}>
             {backlinks[page.pageIndex]!.length} 条 Agent 反查
           </button>}
@@ -935,7 +953,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
             onBacklinks={updateBacklinks} focusMessageId={focusMessageId} />}
           {restored && !opening && sidebarMode === "annotations" && <AnnotationPanel state={annotations} current={current}
             jump={anchor => ref.current?.scrollTo({ ...annotationPosition(pages, box, anchor), behavior: "instant" })} />}
-          {restored && !opening && (sidebarMode === "outline" || sidebarMode === "entities") && <AcademicPanel doc={doc} mode={sidebarMode as AcademicPanelMode} jump={jumpAcademic} onPin={pinEntity} />}
+          {restored && !opening && (sidebarMode === "outline" || sidebarMode === "entities") && <AcademicPanel key={indexedHandle} doc={doc} mode={sidebarMode as AcademicPanelMode} jump={jumpAcademic} onPin={pinEntity} />}
           </div>
         </div>
         <div className="pane-resizer" role="separator" aria-label="调整 PDF 与 Agent 分栏宽度"
@@ -961,6 +979,13 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
               {strip(true, translating)}
             </div>}
           </div>
+          {agentReturn && <button className="agent-return" onClick={() => {
+            citationRequest.current++;
+            setCitationRestore(agentReturn.origin);
+            setManual(agentReturn.origin.manual);
+            setAgentReturn(undefined);
+            setActiveCitation(undefined);
+          }}>返回引用前位置</button>}
           {error && <aside role="alert">{error}<button onClick={() => { setError(""); setRetry(retry + 1); }}>重试</button></aside>}
           {pills.length > 0 && <aside className="context-tray" aria-label="Context Pills">
             <header><strong>Context Pills</strong><button onClick={() => { setPills([]); dismissTranslation(); }}>清空</button></header>

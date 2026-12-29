@@ -112,9 +112,10 @@ async function run(direction) {
     let body = "";
     req.on("data", chunk => { body += chunk; });
     req.on("end", () => {
-      const content = body.includes("SeparateQuestion") ? "SeparateReply" : "SharedReply";
+      const content = body.includes("SeparateQuestion") ? "SeparateReply" : "SharedReply [[cite:ctx_p1]]";
       res.setHeader("Content-Type", "text/event-stream");
-      res.end('data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\ndata: [DONE]\n\n');
+      res.end('data: {"choices":[{"delta":{"reasoning_content":"Review"}}]}\n\ndata: ' +
+        JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\ndata: [DONE]\n\n');
     });
   });
   try {
@@ -237,7 +238,16 @@ async function run(direction) {
       assert.ok(counts.pdf && counts.catalog && counts.engine, "missing file observation control");
       const snapshot = JSON.parse(report.match(/WebView smoke: result (.*)/)[1]);
       assert.equal(snapshot.docId, "sha256:" + before[0].sha256);
-      outputs.push(snapshot);
+      const file = join(root, "annotations", before[0].sha256 + ".pdfx.json");
+      const exported = JSON.parse(readFileSync(file, "utf8"));
+      assert.equal(exported.doc_sha256, before[0].sha256);
+      assert.deepEqual(exported.annotations.map(n => n.kind).sort(), ["answer", "highlight", "highlight", "region"]);
+      const answer = exported.annotations.find(n => n.kind === "answer");
+      assert.ok(answer.body.includes("SharedReply") && !answer.body.includes("ctx_p1"));
+      const origin = exported.anchors.find(a => a.anchor_id === answer.anchors[0]);
+      assert.equal(origin.citation.evidenceId, "ctx_p1");
+      assert.equal(origin.rects[0].page, 1);
+      outputs.push({ ...snapshot, exported });
     }
     assert.deepEqual(outputs[0], outputs[1]);
     assert.equal(calls.length, 15);

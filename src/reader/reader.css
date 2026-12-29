@@ -150,6 +150,7 @@ canvas { position: absolute; display: block; }
   box-shadow: 0 0 0 3px #fff8, 0 0 18px #d04a2a99;
   animation: grounding-pulse .8s ease-in-out 2;
 }
+.agent-return { position: absolute; z-index: 9; bottom: 12px; left: 12px; background: #fff; }
 .page-backlink {
   position: absolute;
   z-index: 8;

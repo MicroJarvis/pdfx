@@ -89,11 +89,38 @@ async function withPointerPage(dir, page, run) {
     await send("Emulation.setDeviceMetricsOverride", { width: 1200, height: 850, deviceScaleFactor: 1, mobile: false });
     await send("Page.navigate", { url: pathToFileURL(page).href });
     await waitFor(".paper-library");
-    await run({ insertText: text => send("Input.insertText", { text }), evaluate, settle, resize, waitFor, move, click, clickText, key, dragWithin, dragRegion });
+    await run({ reduceMotion: () => send("Emulation.setEmulatedMedia", {
+      features:[{ name:"prefers-reduced-motion", value:"reduce" }],
+    }), insertText: text => send("Input.insertText", { text }), evaluate, settle, resize, waitFor, move, click, clickText, key, dragWithin, dragRegion });
   } finally {
     await browser.close();
   }
 }
+
+it.runIf(chrome)("C1 keeps one equation across three page turns and returns to the original page and offset", () =>
+  withFixture((dir,page) => withPointerPage(dir,page,async ({click,clickText,waitFor,evaluate,reduceMotion}) => {
+    await reduceMotion();
+    await evaluate("window.coldIndex = true");
+    await click('[title="Alpha"]');
+    await waitFor(".citation-hotspot");
+    await clickText("图表与公式");
+    await waitFor(".academic-panel li:nth-child(3)");
+    await click('.academic-panel li:nth-child(3) button[title="固定到 Portal"]');
+    await waitFor(".entity-portal img");
+    const portal = () => evaluate(`Array.from(document.querySelectorAll(".entity-portal img"), i=>i.alt)`);
+    const source = () => clickText("回到来源页", ".entity-portal");
+    const position = () => evaluate(`[document.querySelector("nav span").textContent,document.querySelector(".viewport").scrollTop]`);
+    await source();
+    const start = await position();
+    expect(start[0]).toBe("3 / 5");
+    for (const [button,n] of [["上一页",2],["上一页",1],["下一页",2],["下一页",3],["下一页",4],["下一页",5]]) {
+      await click('[aria-label="' + button + '"]');
+      expect((await position())[0]).toBe(n+" / 5");
+      expect(await portal()).toEqual([expect.stringContaining("Equation 3")]);
+    }
+    await source();
+    expect(await position()).toEqual(start);
+  })),15000);
 
 it.runIf(chrome)("exercises citation popovers and one fixed Portal with real Chrome pointer and keyboard input", () =>
   withFixture((dir, page) => withPointerPage(dir, page, async tools => {

@@ -163,6 +163,13 @@
   }
   async function create(fit) {
     await chat(false);
+    await wait("grounded reply", () => find(".agent-message button.grounding-citation"));
+    const process = find("details.agent-process");
+    check(process && !process.open && process.textContent.includes("Review"), "collapsed process");
+    await click(() => process.querySelector("summary"));
+    check(process.open && process.innerText.includes("Review"), "expanded process");
+    await click("添加到批注");
+    await wait("answer annotation", () => find(".annotations article")?.textContent.includes("SharedReply"));
     for (const [y, color] of [[.206,"粉"],[.228,"蓝"]]) {
       if (!find(".selection-strip-overlay")) await click("划词");
       await drag(".selection-strip-overlay", .097,y,.31,y+.003);
@@ -209,7 +216,9 @@
     await delay(300);
     check([...page(1).querySelectorAll("canvas")].some(tile => tile.getContext("2d")
       .getImageData(0, 0, tile.width, tile.height).data.some((v,i) => i%4 === 3 && v === 255)), "painted PDF");
-    const paths = all(".annotation-layer path");
+    check(all(".annotation-layer path[data-kind=answer]").length === 1, "answer location");
+    check(all(".annotations article").some(n => n.textContent.includes("SharedReply")), "answer restored");
+    const paths = all(".annotation-layer path:not([data-kind=answer])");
     check(paths.length === 3 && paths.every(p => p.getBoundingClientRect().width > 5), "drawn paths");
     const marks = paths.map(p => [p.dataset.kind, p.getAttribute("fill"),p.getAttribute("d")]).sort();
     check(marks.some(m => m[1]==="#ee77a2") && marks.some(m => m[1]==="#479bf5") && marks.some(m => m[0]==="region"), "colors");

@@ -188,6 +188,43 @@ fn local(mut r: Bounds, turn: u8) -> Bounds {
 fn overlap(a: Bounds, b: Bounds) -> bool {
     a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
 }
+// Bridge small inferred gaps inside bracketed numbers and four-digit years.
+// An actual space in the source, or a column break, must survive.
+fn number_bearing(prefix: &str, next: char, gap: f64) -> bool {
+    if gap >= 0.5 || !(next.is_ascii_digit() || matches!(next, ']' | ')')) {
+        return false;
+    }
+    if next.is_ascii_digit() {
+        let start = prefix.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        let digits = &prefix[start..];
+        if matches!(digits.len(), 2..=3)
+            && ["18", "19", "20"].iter().any(|y| digits.starts_with(y))
+            && (digits.ends_with('1') || next == '1')
+            && gap < 0.32
+        {
+            return true;
+        }
+    }
+    let mut chars = prefix.chars().rev().take(9).peekable();
+    if !next.is_ascii_digit() && !chars.peek().is_some_and(char::is_ascii_digit) {
+        return false;
+    }
+    matches!(chars.find(|ch| !ch.is_ascii_digit()), Some('[' | '('))
+}
+
+#[test]
+fn bracketed_numbers_keep_narrow_digits() {
+    for (left, right) in [("[1", ']'), ("(", '1'), ("(1", '2'), ("(12", ')')] {
+        assert!(number_bearing(left, right, 0.26));
+        assert!(!number_bearing(left, right, 1.0));
+    }
+    assert!(!number_bearing("[1 ", '2', 0.26));
+    assert!(number_bearing("Paper. 201", '5', 0.26));
+    assert!(!number_bearing("Paper. 201 ", '5', 0.26));
+    assert!(!number_bearing("Paper. 201", '5', 0.45));
+    assert!(!number_bearing("count 1", '2', 0.26));
+}
+
 fn page_lines(page: &PageText, f: &Features) -> Vec<LineInfo> {
     page.lines
         .iter()
@@ -209,8 +246,9 @@ fn page_lines(page: &PageText, f: &Features) -> Vec<LineInfo> {
                     && !c.ch.is_whitespace()
                     // A narrow digit (notably Helvetica 1) has generous side
                     // bearings. Do not synthesize a gap before its punctuation.
-                    && !(matches!(c.ch, '.' | ':' | '：') && text.ends_with(|ch:char|ch.is_ascii_digit()))
                     && (r[0] - right) * width > c.em * 0.19
+                    && !(matches!(c.ch, '.' | ':' | '：') && text.ends_with(|ch:char|ch.is_ascii_digit()))
+                    && !number_bearing(&text,c.ch,(r[0]-right)*width/c.em)
                 {
                     text.push(' ');
                 }

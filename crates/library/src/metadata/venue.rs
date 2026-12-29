@@ -138,9 +138,9 @@ fn canonical(line: &str) -> Option<String> {
 
 fn acronym(word: &str) -> Option<&str> {
     match word {
-        "CVPR" | "ICCV" | "ECCV" | "NeurIPS" | "NIPS" | "ICML" | "ICLR" | "SIGGRAPH" | "AAAI"
-        | "IJCAI" | "ACL" | "EMNLP" | "NAACL" | "NAACL-HLT" | "KDD" | "OSDI" | "SOSP" | "IJCV"
-        | "JMLR" | "TMLR" => Some(word),
+        "CVPR" | "ICCV" | "ECCV" | "NeurIPS" | "NIPS" | "ICML" | "ICLR" | "ICRA" | "ICDAR"
+        | "SIGGRAPH" | "AAAI" | "IJCAI" | "ACL" | "EMNLP" | "NAACL" | "NAACL-HLT" | "KDD"
+        | "OSDI" | "SOSP" | "IJCV" | "JMLR" | "TMLR" => Some(word),
         "TPAMI" => Some("IEEE TPAMI"),
         "TOG" => Some("ACM TOG"),
         "NEURIPS" => Some("NeurIPS"),

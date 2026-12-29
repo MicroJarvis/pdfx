@@ -994,38 +994,12 @@ async fn agent_stream(
     .await
     .map_err(|_| ErrorCode::Offline)?;
     if let Ok(events) = &result {
-        let turn_id = events
-            .iter()
-            .find(|event| event["type"] == "accepted")
-            .and_then(|event| event.pointer("/data/turnId"))
-            .and_then(Value::as_str)
-            .unwrap_or(&input.message_id)
-            .to_owned();
-        let mut backlinks = runtime
-            .grounding_backlinks
-            .lock()
-            .map_err(|_| ErrorCode::Busy)?;
-        for event in events.iter().filter(|event| event["type"] == "grounding") {
-            let Some(citations) = event.pointer("/data/citations").and_then(Value::as_array) else {
-                continue;
-            };
-            for citation in citations {
-                if citation["state"] != "valid" {
-                    continue;
-                }
-                let Some(page) = citation
-                    .pointer("/snapshot/pageIndex")
-                    .and_then(Value::as_u64)
-                    .and_then(|page| u32::try_from(page).ok())
-                else {
-                    continue;
-                };
-                backlinks
-                    .entry((document.doc_id.as_str().to_owned(), page))
-                    .or_default()
-                    .insert(turn_id.clone());
-            }
-        }
+        record_backlinks(
+            &runtime,
+            document.doc_id.as_str(),
+            &input.message_id,
+            events,
+        )?;
     }
     runtime
         .controls
@@ -1075,6 +1049,47 @@ impl AgentEventSink {
         }
         self.events.push(event);
     }
+}
+
+fn record_backlinks(
+    runtime: &GatewayRuntime,
+    doc_id: &str,
+    fallback: &str,
+    events: &[Value],
+) -> Result<(), ErrorCode> {
+    let turn_id = events
+        .iter()
+        .find(|event| event["type"] == "accepted")
+        .and_then(|event| event.pointer("/data/turnId"))
+        .and_then(Value::as_str)
+        .unwrap_or(fallback)
+        .to_owned();
+    let mut backlinks = runtime
+        .grounding_backlinks
+        .lock()
+        .map_err(|_| ErrorCode::Busy)?;
+    for event in events.iter().filter(|event| event["type"] == "grounding") {
+        let Some(citations) = event.pointer("/data/citations").and_then(Value::as_array) else {
+            continue;
+        };
+        for citation in citations {
+            if citation["state"] != "valid" {
+                continue;
+            }
+            let Some(page) = citation
+                .pointer("/snapshot/pageIndex")
+                .and_then(Value::as_u64)
+                .and_then(|page| u32::try_from(page).ok())
+            else {
+                continue;
+            };
+            backlinks
+                .entry((doc_id.to_owned(), page))
+                .or_default()
+                .insert(turn_id.clone());
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2296,6 +2311,8 @@ async fn magpie_probe(
 mod hard_pdf;
 #[cfg(test)]
 mod agent_tests {
+    mod golden;
+    mod matrix;
     pub(super) mod security;
     use super::*;
     use std::{
@@ -3488,6 +3505,16 @@ fn smoke_path() -> std::path::PathBuf {
         return base.join(format!("tests/access/{name}.pdf"));
     }
     base.join(match std::env::var("PDFX_SMOKE_FIXTURE").as_deref() {
+        Ok("offline") => {
+            let path = std::env::temp_dir().join("gold/01.pdf");
+            let expected: Value =
+                serde_json::from_str(include_str!("../../tests/acceptance/gold.json")).unwrap();
+            assert_eq!(
+                pdfx_pdf_worker::sha256(&metadata_bytes(&path).unwrap()),
+                expected[0]["sha256"]
+            );
+            return path;
+        }
         Ok("index") => "tests/paper.pdf",
         Ok("a1") => "target/reader-a1.pdf",
         Ok("a2") => "target/reader-a2.pdf",
@@ -4035,6 +4062,15 @@ fn main() {
             let cache = zotero_fixture().map_or(cache, |root| root.join("cache"));
             #[cfg(all(debug_assertions, feature = "reader-smoke"))]
             let catalog = cache.join("papers.sqlite");
+            // As in the shipping app, keep the index in its own private
+            // directory. Creating the catalogue first must not determine
+            // the permissions of the index directory under umask 022.
+            #[cfg(all(debug_assertions, feature = "reader-smoke"))]
+            let cache = if zotero_fixture().is_some() {
+                cache
+            } else {
+                cache.join("text")
+            };
             #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
             let catalog = app.path().app_cache_dir()?.join("papers.sqlite");
             app.add_capability(

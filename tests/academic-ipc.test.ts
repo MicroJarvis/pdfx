@@ -31,6 +31,16 @@ it("accepts bounded outline sections and entities for the requested document", a
   });
 });
 
+it("normalizes the Rust caption rectangle and rejects malformed or conflicting fields", async () => {
+  const { captionBBox, ...rest } = entity;
+  invoke.mockResolvedValueOnce({ docId: doc.docId, entity: { ...rest, captionBbox: captionBBox } });
+  await expect(getEntity(doc, entity.id)).resolves.toMatchObject(entity);
+  for (const invalid of [{ ...rest, captionBbox: [0, 0, 0, 1] }, { ...entity, captionBbox: captionBBox }]) {
+    invoke.mockResolvedValueOnce({ docId: doc.docId, entity: invalid });
+    await expect(getEntity(doc, entity.id)).rejects.toThrow("PROTOCOL_ERROR");
+  }
+});
+
 it("rejects cross-document, malformed, and unbounded entity responses", async () => {
   invoke.mockResolvedValueOnce({ docId: `sha256:${"b".repeat(64)}`, entity });
   await expect(getEntity(doc, entity.id)).rejects.toThrow("PROTOCOL_ERROR");

@@ -355,6 +355,53 @@ mod tests {
     }
 
     #[test]
+    fn shuffled_terminal_races_have_one_winner() {
+        let mut seed = 23u32;
+        let mut wins = [0; 3];
+        for _ in 0..1000 {
+            let mut order = [0, 1, 2];
+            for i in [2, 1] {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                order.swap(i, (seed >> 16) as usize % (i + 1));
+            }
+            let mut stream = Stream::default();
+            assert!(stream.accept_delta());
+            let mut emitted = Vec::new();
+            for event in order {
+                match event {
+                    0 => {
+                        stream.cancel();
+                    }
+                    1 => {
+                        stream.begin_commit();
+                    }
+                    _ => emitted.extend(stream.fail(ErrorCode::IoFailed)),
+                }
+                assert!(!stream.accept_delta());
+            }
+            emitted.extend(stream.finish_cancel());
+            emitted.extend(stream.finish_commit(Ok(())));
+            assert_eq!(emitted.len(), 1);
+            let expected = match order[0] {
+                0 => Record::Cancelled {
+                    code: ErrorCode::Cancelled,
+                    partial: true,
+                },
+                1 => Record::Completed { partial: false },
+                _ => Record::Failed {
+                    code: ErrorCode::IoFailed,
+                    partial: true,
+                },
+            };
+            assert_eq!(emitted[0].0, expected);
+            check_final(stream, emitted[0]);
+            wins[order[0]] += 1;
+        }
+        assert!(wins.iter().all(|n| *n > 0));
+        println!("cancel, commit, error wins: {wins:?}");
+    }
+
+    #[test]
     fn early_error_has_no_partial_text() {
         let mut stream = Stream::default();
         let record = stream.fail(ErrorCode::Offline).unwrap();

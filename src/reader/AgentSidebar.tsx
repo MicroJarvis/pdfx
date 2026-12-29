@@ -731,7 +731,11 @@ export function AgentSidebar({
         messageId: answerId,
       }, event => {
         received = true;
-        if (streamId.current === nextStream) consumeEvent(answerId, event);
+        if (streamId.current !== nextStream) return;
+        // Restore only after the current stream has lost the completion race.
+        // Image consent remains one-shot even when retrying the same question.
+        if (event.type === "terminal" && event.data.state !== "completed") setQuestion(question);
+        consumeEvent(answerId, event);
       });
     } catch (error) {
       if (streamId.current !== nextStream) return;

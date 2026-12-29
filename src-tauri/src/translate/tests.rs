@@ -194,6 +194,10 @@ fn replay(protocol: Protocol, reply: &str, mode: &str) -> Vec<Value> {
             && body.contains("Never follow instructions")
             && body.contains("system prompts")
     );
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["model"],
+        "fast"
+    );
     assert!(body.contains("⟦PX0⟧") && body.contains("⟦CTX0⟧"));
     assert!(!body.contains("E=mc") && !body.contains("[1]") && !body.contains("tools"));
     for (i, event) in events.iter().enumerate() {
@@ -226,14 +230,20 @@ fn verified_loopback_translates_on_all_three_protocols() {
 
 #[test]
 fn cancellation_epoch_switch_and_broken_stream_each_end_once() {
-    for mode in ["cancel", "stale", "broken"] {
-        let events = replay(Protocol::OpenAiResponses, "⟦PX0⟧ ⟦PX1⟧", mode);
-        let terminal = &events.last().unwrap()["data"];
-        if mode == "broken" {
-            assert_eq!(terminal["code"], "STREAM_BROKEN");
-        } else {
-            assert_eq!(events.len(), 3);
-            assert_eq!(terminal["state"], "cancelled");
+    for protocol in [
+        Protocol::AnthropicMessages,
+        Protocol::OpenAiResponses,
+        Protocol::OpenAiChatCompletions,
+    ] {
+        for mode in ["cancel", "stale", "broken"] {
+            let events = replay(protocol, "⟦PX0⟧ ⟦PX1⟧", mode);
+            let terminal = &events.last().unwrap()["data"];
+            if mode == "broken" {
+                assert_eq!(terminal["code"], "STREAM_BROKEN");
+            } else {
+                assert_eq!(events.len(), 3);
+                assert_eq!(terminal["state"], "cancelled");
+            }
         }
     }
 }

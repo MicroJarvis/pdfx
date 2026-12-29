@@ -1,5 +1,7 @@
 //! Only the native supervisor chooses the full-file digest and page count.
 //! Reading a PDF never waits for its optional companion.
+#[cfg(test)]
+mod golden;
 mod schema;
 #[cfg(test)]
 mod tests;
