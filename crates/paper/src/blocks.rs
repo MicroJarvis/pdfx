@@ -159,7 +159,11 @@ impl PageText {
                 let first = super::layout::main_glyph(glyphs);
                 let turn = first.turn;
                 let scale = size[turn as usize % 2];
-                let em = first.em;
+                // A PDFium line can use small-cap glyphs or a mixed italic
+                // run whose median glyph is smaller than the body. Keep the
+                // page body as the lower bound so one styled line cannot
+                // become a false heading or fail the paragraph join checks.
+                let em = glyphs.iter().map(|glyph| glyph.em).fold(body, f64::max);
                 let heading = em > 1.15 * body;
                 let s = &self.text[bytes.clone()];
                 // A broken URL in a justified footnote can strand a conjunction.
@@ -227,7 +231,7 @@ impl PageText {
                 let ended = self.text[prev.bytes.clone()].ends_with(['.', '!', '?', ':', '。']);
                 if next.turn != first.turn
                     || next.heading != first.heading
-                    || !(0.88..=1.12).contains(&(next.em / first.em))
+                    || !(0.72..=1.35).contains(&(next.em / first.em))
                     || !(0.72..=1.65).contains(&dy)
                     || !(-1.8..=0.7).contains(&indent)
                     || (ended && (indent > 0.4 || prev.width < next.width * 0.78))

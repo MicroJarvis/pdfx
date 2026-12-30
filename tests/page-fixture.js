@@ -3,7 +3,7 @@
 export function pageFixture(packet, geometryVersion, route) {
   const ink = [[.09,.07,.91,.096], [.09,.14,.46,.156], [.54,.14,.91,.156], [.09,.38,.91,.398]];
   const english = ["Learning from scientific papers", "We train the model.", "The results improve.", "Figure 1. Accuracy across training epochs."];
-  const chinese = ["从科学论文中学习", "我们使用合成语料训练模型，保留句子、公式和参考文献。".repeat(7), "实验结果有所改善。", "图 1. 不同训练轮次下的准确率。"];
+  const chinese = ["<strong>从科学论文中学习</strong> <em>样本</em>", "我们使用合成语料训练模型，保留句子、公式和参考文献。".repeat(7), "实验结果有所改善。", "图 1. 不同训练轮次下的准确率。"];
   const storage = new Map();
   const requests = [], plans = [], pending = [], cancelled = [];
   let fail = true, peak = 0, probes = 0, hold = false;
@@ -93,11 +93,31 @@ export function pageFixture(packet, geometryVersion, route) {
         const rect = el => el.getBoundingClientRect();
         const all = selector => [...document.querySelectorAll(selector)];
         const nav = rect(document.querySelector("nav")), dock = rect(document.querySelector(".agent-dock"));
+        const strong = document.querySelector(".page-ink strong");
+        const strongStyle = strong ? getComputedStyle(strong) : null;
+        const parent = strong?.parentElement;
+        const parentStyle = parent ? getComputedStyle(parent) : null;
+        const style = strongStyle && parentStyle ? {
+          fontSize: strongStyle.fontSize,
+          parentFontSize: parentStyle.fontSize,
+          color: strongStyle.color,
+          parentColor: parentStyle.color,
+          letterSpacing: strongStyle.letterSpacing,
+          fontWeight: Number(strongStyle.fontWeight),
+        } : null;
         const panes = all(".viewport").map(el => {
           const r = rect(el), mid = r.y + r.height/2;
           const pages = [...el.querySelectorAll("section")];
           const page = pages.find(p => rect(p).y <= mid && rect(p).bottom >=mid);
           if (!page) throw Error("center in gap");
+          const pageBox = rect(page);
+          const inks = [...page.querySelectorAll(".page-ink")];
+          const rightOverflow = inks.filter(ink => rect(ink).right > pageBox.right + 1 || rect(ink).left < pageBox.left - 1).length;
+          const verticalOverlap = inks.flatMap((a, i) => inks.slice(i + 1).map(b => {
+            const x = rect(a), y = rect(b);
+            return Math.max(0, Math.min(x.right, y.right) - Math.max(x.left, y.left)) > 1 &&
+              Math.max(0, Math.min(x.bottom, y.bottom) - Math.max(x.top, y.top)) > 0;
+          })).filter(Boolean).length;
           const invalid = [...el.querySelectorAll(".page-ink")].filter(button => {
             const b=rect(button), p=rect(button.closest("section"));
             const t=(b.y-p.y)/p.height, end=(b.bottom-p.y)/p.height;
@@ -108,11 +128,12 @@ export function pageFixture(packet, geometryVersion, route) {
           return { width:r.width, height:r.height, top:el.scrollTop, zoom:el.dataset.zoom,
             page:page.ariaLabel, center:(mid-rect(page).top)/rect(page).height,
             invalid:invalid.length, ink:el.querySelectorAll(".page-ink").length,
+            rightOverflow, verticalOverlap,
             links:links.length, hits:links.every(btn=>document.elementFromPoint(rect(btn).x+8,rect(btn).y+5)===btn),
             clear:nav.bottom<=r.top && (dock.right<=r.left || dock.top>=r.bottom) };
         });
         const buttons=all("nav button");
-        return { panes, navHeight:nav.height, dock:dock.width,
+        return { panes, style, navHeight:nav.height, dock:dock.width,
           toolbar:buttons.every(btn=>{const r=rect(btn);return r.x>=0 && r.right<=innerWidth && document.elementFromPoint(r.x+5,r.y+5)===btn;}) };
       },
     },

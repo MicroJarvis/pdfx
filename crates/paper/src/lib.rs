@@ -13,7 +13,7 @@ pub use layout::Layout;
 
 /// Keep the worker writer and library search reader in sync. Earlier indexes
 /// can bind a reference title word as the first author.
-pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-11/mask-8";
+pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-12/mask-8";
 
 pub const MAX_CHARS: usize = 64_000;
 pub const MAX_BYTES: usize = 16 << 20;
@@ -469,6 +469,59 @@ mod tests {
         let blocks = page.translation_blocks([600., 800.]);
         assert_eq!(blocks.len(), 1);
         assert!(blocks[0].source.contains("RICE"));
+    }
+
+    #[test]
+    fn small_caps_and_parenthesized_abbreviation_keep_a_hyphenated_paragraph() {
+        let mut page = layout(&[
+            ("We intro-", 40, 100),
+            (
+                "duce RICE (Rigid Invariant Camera Encoding), a camera",
+                40,
+                112,
+            ),
+            ("model for reconstruction.", 40, 124),
+        ])
+        .finish(&Context::default());
+        let first_end = page.lines[0].glyphs.end as usize;
+        for glyph in &mut page.glyphs[..first_end] {
+            glyph.em = 8.;
+        }
+        let blocks = page.translation_blocks([600., 800.]);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(
+            blocks[0].source,
+            "We introduce RICE (Rigid Invariant Camera Encoding), a camera model for reconstruction."
+        );
+    }
+
+    #[test]
+    fn bottom_column_prose_without_terminal_punctuation_remains_translatable() {
+        let page = layout(&[
+            (
+                "3D reconstruction. Early approaches fit statistical or learned",
+                40,
+                740,
+            ),
+            (
+                "any order, so one model covers one input view to hundreds",
+                430,
+                740,
+            ),
+        ])
+        .finish(&Context::default());
+        let blocks = page.translation_blocks([600., 800.]);
+        assert!(blocks.iter().any(|block| {
+            block
+                .source
+                .contains("3D reconstruction. Early approaches fit statistical or learned")
+        }));
+        assert!(blocks.iter().any(|block| {
+            block
+                .source
+                .contains("any order, so one model covers one input view to hundreds")
+        }));
+        assert!(page.lines.iter().all(|line| line.role == Role::Body));
     }
 
     #[test]

@@ -6,6 +6,7 @@ import { Reader } from "../src/reader/Reader";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import "../src/reader/reader.css";
+import "../src/reader/translate.css";
 import "katex/dist/katex.min.css";
 
 const docId = "sha256:" + "a".repeat(64);

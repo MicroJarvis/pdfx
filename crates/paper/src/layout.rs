@@ -684,7 +684,11 @@ impl Layout {
                     let left = frame(&row[i], size)[0];
                     let gap = left - right;
                     let bin = ((left + right) / em).round() as i32;
-                    let local_em = row[i].em.max(row[i.saturating_sub(1)].em);
+                    // Small caps and mixed-size italic runs still belong to
+                    // one justified line. Use the page body scale as a floor
+                    // so a reduced glyph cannot turn ordinary word spacing
+                    // into a synthetic column break.
+                    let local_em = row[i].em.max(row[i.saturating_sub(1)].em).max(em);
                     gap > WORD_GAP * local_em
                         || gap >= local_em
                             && local_em <= 1.15 * em

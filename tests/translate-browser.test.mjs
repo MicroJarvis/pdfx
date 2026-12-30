@@ -394,7 +394,17 @@ it.runIf(chrome)("lays out real browser page overlays, synchronizes panes and ca
       const [a,b]=g.panes;
       expect(g.toolbar).toBe(true);
       expect(await evaluate('document.querySelector("aside[role=alert]")?.textContent')).toBeUndefined();
-      for(const p of g.panes) expect(p).toMatchObject({invalid:0,hits:true,clear:true});
+      if (g.style) {
+        expect(g.style).toMatchObject({
+          fontSize: g.style.parentFontSize,
+          color: g.style.parentColor,
+          letterSpacing: "normal",
+        });
+        expect(g.style.fontSize).not.toBe("18px");
+        expect(g.style.color).not.toBe("rgb(21, 89, 73)");
+        expect(g.style.fontWeight).toBeGreaterThanOrEqual(600);
+      }
+      for(const p of g.panes) expect(p).toMatchObject({invalid:0,rightOverflow:0,verticalOverlap:0,hits:true,clear:true});
       expect(a.ink).toBe(0);
       expect(b.ink).toBeGreaterThan(0);
       expect(b).toMatchObject({top:a.top,zoom:a.zoom,page:a.page,center:a.center,width:a.width,height:a.height});
