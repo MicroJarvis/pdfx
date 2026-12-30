@@ -104,6 +104,21 @@ it.runIf(chrome)("uses one accessible sidebar switch and four dock views", () =>
     },"?sidebar");
   }),30000);
 
+it.runIf(chrome)("refuses unreachable or impostor Magpie endpoints and clears state on switch", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ evaluate }) => {
+    const offline = await evaluate('fixture.endpointConfig("localhost:4100", "offline")');
+    expect(offline).toMatchObject({ endpoint: null, saves: [], models: [""], status: expect.stringContaining("不可达") });
+
+    const wrong = await evaluate('fixture.endpointConfig("localhost:4100", "wrong")');
+    expect(wrong).toMatchObject({ endpoint: null, saves: [], models: [""], status: expect.stringContaining("非 Magpie") });
+
+    const connected = await evaluate('fixture.endpointConfig("localhost:4100")');
+    expect(connected).toMatchObject({ endpoint: "localhost:4100", saves: ["localhost:4100"], models: ["", "Fresh"], source: "自定义配置", status: expect.stringContaining("已连接") });
+
+    const cleared = await evaluate('fixture.endpointConfig("")');
+    expect(cleared).toMatchObject({ endpoint: null, saves: ["localhost:4100", null], models: ["", "Mock"], source: "默认", status: expect.stringContaining("已连接") });
+  }, "?pointer")),30000);
+
 it.runIf(chrome)("D1 completes a sentence, long passage and image without moving the source", () =>
   withFixture((dir,page) => withPointerPage(dir,page,async ({evaluate}) => {
     expect(await evaluate("fixture.translateSamples()")).toEqual([3,0,true,68]);

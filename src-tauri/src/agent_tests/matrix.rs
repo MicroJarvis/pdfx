@@ -141,6 +141,7 @@ async fn gateway_matrix() {
         let settings = GatewaySettings {
             primary: slot("group/primary"),
             translation: slot("group/light"),
+            endpoint: None,
         };
         settings.validate(&catalogue).unwrap();
         let path = root.join("routes.json");

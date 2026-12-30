@@ -21,14 +21,17 @@ import {
 } from "../ipc/agent";
 import {
   defaultAgentModel,
+  endpointSourceLabel,
   fetchMagpieModels,
   loadMagpieSettings,
   modelLabel,
   probeMagpie,
   probeSyntheticVision,
   saveMagpieSettings,
+  validateMagpieEndpoint,
   visualCapability,
   type Capability,
+  type EndpointSource,
   type MagpieModel,
   type MagpieSettings,
   type Protocol,
@@ -102,9 +105,10 @@ interface AgentSidebarProps {
 function errorText(error: unknown) {
   const code = error instanceof Error ? error.message : String(error);
   switch (code) {
-    case "WRONG_SERVICE": return "连接到了非 Magpie 服务。";
-    case "OFFLINE": return "Magpie 当前不可达。";
-    case "AUTH_REQUIRED": return "Magpie 拒绝了请求，请检查授权。";
+    case "BAD_INPUT": return "Magpie 地址格式无效，未保存配置。";
+    case "WRONG_SERVICE": return "连接到了非 Magpie 服务，未保存配置。";
+    case "OFFLINE": return "Magpie 当前不可达，未保存配置。";
+    case "AUTH_REQUIRED": return "Magpie 拒绝了请求，请检查授权，未保存配置。";
     case "TOOL_DENIED": return "当前会话未授权这项读取。";
     case "TOOL_LIMIT": return "已达到本轮工具读取上限。";
     case "CANCELLED": return "已停止本轮生成。";
@@ -146,6 +150,7 @@ export function toolCapabilityNotice(capability: Capability | undefined, autoToo
 const emptySettings: MagpieSettings = {
   primary: { modelId: null, protocol: null },
   translation: { modelId: null, protocol: null },
+  endpoint: null,
 };
 
 function ImageMessage({ bytes }: { bytes: number[] }) {
@@ -431,6 +436,11 @@ export function AgentSidebar({
   const [modelId, setModelId] = useState("");
   const [protocol, setProtocol] = useState<Protocol>("anthropic-messages");
   const [status, setStatus] = useState("未检测");
+  const [endpointDraft, setEndpointDraft] = useState("");
+  const [endpointError, setEndpointError] = useState("");
+  const [endpointSaveStatus, setEndpointSaveStatus] = useState("未保存");
+  const [effectiveEndpoint, setEffectiveEndpoint] = useState("");
+  const [endpointSource, setEndpointSource] = useState<EndpointSource>();
   const [visionCapability, setVisionCapability] = useState<Capability>("unknown");
   const [toolCapability, setToolCapability] = useState<Capability>();
   const [magpieAvailable, setMagpieAvailable] = useState<boolean>();
@@ -507,27 +517,48 @@ export function AgentSidebar({
     else chooser.current?.showModal();
   }, [backlink, view]);
 
-  async function refresh() {
+  function clearMagpieState(nextStatus: string) {
+    setModels([]);
+    setModelId("");
+    setProtocol("anthropic-messages");
+    setVisionCapability("unknown");
+    setToolCapability(undefined);
     setMagpieAvailable(undefined);
-    setStatus("检测中…");
+    setEffectiveEndpoint("");
+    setEndpointSource(undefined);
+    setStatus(nextStatus);
+  }
+
+  async function refresh() {
+    clearMagpieState("检测中…");
     try {
       const [hello, catalogue, settings] = await Promise.all([probeMagpie(), fetchMagpieModels(), loadMagpieSettings()]);
       setMagpieAvailable(true);
       setModels(catalogue.data);
-      setSettings(settings);
+      setEndpointDraft(settings.endpoint ?? "");
+      setEndpointError("");
+      setEffectiveEndpoint(hello.origin);
+      setEndpointSource(hello.source);
       setSettingsReady(true);
       setDiscoveryError("");
-      const fallback = settings[slot].modelId ? undefined : defaultAgentModel(catalogue.data, settings[slot].protocol ?? undefined);
-      const preferred = settings[slot].modelId ?? fallback?.model.id ?? "";
+      const configuredModel = settings[slot].modelId && catalogue.data.some(model => model.id === settings[slot].modelId)
+        ? settings[slot].modelId : null;
+      const fallback = configuredModel ? undefined : defaultAgentModel(catalogue.data, settings[slot].protocol ?? undefined);
+      const preferred = configuredModel ?? fallback?.model.id ?? "";
+      const resolvedSettings = settings[slot].modelId && !configuredModel
+        ? { ...settings, [slot]: { ...settings[slot], modelId: null } }
+        : settings;
+      setSettings(resolvedSettings);
       setModelId(preferred);
-      setProtocol(settings[slot].protocol ?? fallback?.protocol ?? "anthropic-messages");
+      setProtocol(resolvedSettings[slot].protocol ?? fallback?.protocol ?? "anthropic-messages");
       const preferredModel = catalogue.data.find(model => model.id === preferred);
       setVisionCapability(preferredModel ? visualCapability(preferredModel) : "unknown");
       setToolCapability(undefined);
       setStatus(`已连接 · ${hello.hello.version}`);
     } catch (error) {
+      clearMagpieState(errorText(error));
       setMagpieAvailable(false);
-      setStatus(errorText(error));
+      setDiscoveryError(errorText(error));
     }
   }
 
@@ -538,6 +569,7 @@ export function AgentSidebar({
     void loadMagpieSettings().then(local => {
       if (!active) return;
       setSettings(local);
+      setEndpointDraft(local.endpoint ?? "");
       setSettingsReady(true);
       if (local.primary.modelId) setModelId(local.primary.modelId);
       if (local.primary.protocol) setProtocol(local.primary.protocol);
@@ -568,6 +600,38 @@ export function AgentSidebar({
     };
     setSettings(next);
     void saveMagpieSettings(next).then(() => window.dispatchEvent(new Event("pdfx-translation-change"))).catch(onError);
+  }
+
+  async function persistEndpoint() {
+    let endpoint: string | null;
+    try {
+      endpoint = validateMagpieEndpoint(endpointDraft);
+    } catch (error) {
+      setEndpointError(error instanceof Error ? error.message : String(error));
+      setEndpointSaveStatus("未保存");
+      return;
+    }
+    setEndpointError("");
+    setEndpointSaveStatus("保存中…");
+    const previousEndpoint = settings.endpoint ?? "";
+    clearMagpieState("检测中…");
+    try {
+      if (endpoint !== null) await probeMagpie(endpoint);
+      const next = { ...settings, endpoint };
+      await saveMagpieSettings(next);
+      setSettings(next);
+      setEndpointDraft(endpoint ?? "");
+      setEndpointSaveStatus("已保存");
+      window.dispatchEvent(new Event("pdfx-translation-change"));
+      await refresh();
+    } catch (error) {
+      clearMagpieState(errorText(error));
+      setMagpieAvailable(false);
+      setDiscoveryError(errorText(error));
+      setEndpointDraft(previousEndpoint);
+      setEndpointSaveStatus("保存失败");
+      onError(error);
+    }
   }
 
   function setVisionForModel(nextModelId: string) {
@@ -880,7 +944,33 @@ export function AgentSidebar({
       </section>
       <section className="agent-config-section">
         <div className="agent-setting-row"><span>Magpie 连接</span><strong>{status}</strong></div>
-        <button type="button" onClick={() => void refresh()} disabled={busy}>检测 Magpie 连接与模型</button>
+        <label>本机地址 / 端口
+          <input
+            value={endpointDraft}
+            placeholder="127.0.0.1:3425"
+            aria-label="Magpie 地址"
+            onChange={event => {
+              const value = event.target.value;
+              setEndpointDraft(value);
+              try {
+                validateMagpieEndpoint(value);
+                setEndpointError("");
+              } catch (error) {
+                setEndpointError(error instanceof Error ? error.message : String(error));
+              }
+            }}
+            disabled={busy || !settingsReady}
+            aria-invalid={Boolean(endpointError)}
+          />
+        </label>
+        {endpointError && <small className="agent-permission-note unavailable" role="alert">{endpointError}</small>}
+        <div className="agent-setting-row"><span>实际生效地址</span><code>{effectiveEndpoint || "未检测"}</code></div>
+        <div className="agent-setting-row"><span>EndpointSource</span><strong>{endpointSourceLabel(endpointSource)}</strong></div>
+        <div className="agent-setting-row"><span>保存状态</span><strong>{endpointSaveStatus}</strong></div>
+        <div className="agent-setting-actions">
+          <button type="button" onClick={() => void persistEndpoint()} disabled={busy || !settingsReady || Boolean(endpointError)}>保存地址</button>
+          <button type="button" onClick={() => void refresh()} disabled={busy}>检测 Magpie 连接与模型</button>
+        </div>
       </section>
       <section className="agent-config-section">
         <div className="agent-setting-row"><span>视觉能力</span><strong>{capabilityText(visionCapability)}</strong></div>

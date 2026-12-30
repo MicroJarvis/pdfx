@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     io::{Read, Write},
     mem,
     net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
@@ -198,6 +200,7 @@ impl MagpieEndpoint {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndpointSource {
     Manual,
+    Custom,
     Environment,
     MagpieSettings,
     Default,
@@ -211,14 +214,31 @@ pub struct DiscoveredEndpoint {
 }
 
 pub fn discover_endpoint(manual: Option<&str>) -> Result<DiscoveredEndpoint, GatewayError> {
-    if let Some(raw) = manual {
+    let environment = env::var_os("MAGPIE_ADDR");
+    discover_endpoint_with(manual, environment.as_deref(), &pdfx_settings_path())
+}
+
+fn discover_endpoint_with(
+    manual: Option<&str>,
+    environment: Option<&OsStr>,
+    pdfx_path: &Path,
+) -> Result<DiscoveredEndpoint, GatewayError> {
+    if let Some(raw) = manual.filter(|raw| !raw.is_empty()) {
         return Ok(DiscoveredEndpoint {
             endpoint: MagpieEndpoint::parse(raw)?,
             source: EndpointSource::Manual,
             settings_path: None,
         });
     }
-    if let Some(raw) = env::var_os("MAGPIE_ADDR") {
+    let pdfx_settings = load_gateway_settings(pdfx_path)?;
+    if let Some(raw) = pdfx_settings.endpoint.as_deref() {
+        return Ok(DiscoveredEndpoint {
+            endpoint: MagpieEndpoint::parse(raw)?,
+            source: EndpointSource::Custom,
+            settings_path: Some(pdfx_path.to_owned()),
+        });
+    }
+    if let Some(raw) = environment {
         let raw = raw.to_str().ok_or(GatewayError::BadInput)?;
         return Ok(DiscoveredEndpoint {
             endpoint: MagpieEndpoint::parse(raw)?,
@@ -468,6 +488,8 @@ pub struct SlotConfig {
 pub struct GatewaySettings {
     pub primary: SlotConfig,
     pub translation: SlotConfig,
+    #[serde(default)]
+    pub endpoint: Option<String>,
 }
 impl Default for GatewaySettings {
     fn default() -> Self {
@@ -480,6 +502,7 @@ impl Default for GatewaySettings {
                 model_id: None,
                 protocol: None,
             },
+            endpoint: None,
         }
     }
 }
@@ -491,6 +514,9 @@ impl GatewaySettings {
             {
                 return Err(GatewayError::BadInput);
             }
+        }
+        if let Some(endpoint) = &self.endpoint {
+            MagpieEndpoint::parse(endpoint).map_err(GatewayError::from)?;
         }
         Ok(())
     }
@@ -523,7 +549,10 @@ pub fn load_gateway_settings(path: &Path) -> Result<GatewaySettings, GatewayErro
     }
     let bytes = fs::read(path).map_err(|_| GatewayError::IoFailed)?;
     reject_duplicate_json_keys(&bytes)?;
-    serde_json::from_slice(&bytes).map_err(|_| GatewayError::BadInput)
+    let settings: GatewaySettings =
+        serde_json::from_slice(&bytes).map_err(|_| GatewayError::BadInput)?;
+    settings.validate_shape()?;
+    Ok(settings)
 }
 pub fn save_gateway_settings(path: &Path, settings: &GatewaySettings) -> Result<(), GatewayError> {
     settings.validate_shape()?;
@@ -1948,7 +1977,7 @@ impl Default for StreamControl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{net::TcpListener, thread};
+    use std::{ffi::OsStr, net::TcpListener, thread};
 
     fn read_request_headers(stream: &mut std::net::TcpStream) {
         let mut request = Vec::new();
@@ -2032,6 +2061,84 @@ mod tests {
         ] {
             assert!(MagpieEndpoint::parse(input).is_err(), "{input}");
         }
+    }
+
+    #[test]
+    fn endpoint_discovery_prefers_custom_settings_and_supports_legacy_settings() {
+        let directory = std::env::temp_dir().join(format!(
+            "pdfx-assistant-discovery-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = directory.join("settings.json");
+        let custom = GatewaySettings {
+            endpoint: Some("http://[::1]:4100".into()),
+            ..GatewaySettings::default()
+        };
+        save_gateway_settings(&path, &custom).unwrap();
+        let discovered = discover_endpoint_with(None, None, &path).unwrap();
+        assert_eq!(discovered.source, EndpointSource::Custom);
+        assert_eq!(discovered.endpoint.origin(), "http://[::1]:4100");
+
+        fs::write(
+            &path,
+            br#"{"primary":{"modelId":null},"translation":{"modelId":null}}"#,
+        )
+        .unwrap();
+        let discovered = discover_endpoint_with(None, None, &path).unwrap();
+        assert_eq!(discovered.source, EndpointSource::Default);
+        assert_eq!(discovered.endpoint.origin(), "http://127.0.0.1:3425");
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn endpoint_discovery_priority_prefers_custom_then_environment() {
+        let directory = std::env::temp_dir().join(format!(
+            "pdfx-assistant-discovery-priority-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = directory.join("settings.json");
+        save_gateway_settings(
+            &path,
+            &GatewaySettings {
+                endpoint: Some("127.0.0.1:4100".into()),
+                ..GatewaySettings::default()
+            },
+        )
+        .unwrap();
+        let discovered =
+            discover_endpoint_with(Some(""), Some(OsStr::new("localhost:4101")), &path).unwrap();
+        assert_eq!(discovered.source, EndpointSource::Custom);
+        assert_eq!(discovered.endpoint.port(), 4100);
+        fs::write(
+            &path,
+            br#"{"primary":{"modelId":null},"translation":{"modelId":null}}"#,
+        )
+        .unwrap();
+        let discovered =
+            discover_endpoint_with(Some(""), Some(OsStr::new("localhost:4101")), &path).unwrap();
+        assert_eq!(discovered.source, EndpointSource::Environment);
+        assert_eq!(discovered.endpoint.port(), 4101);
+        assert_eq!(
+            discover_endpoint_with(Some(" "), Some(OsStr::new("localhost:4101")), &path),
+            Err(GatewayError::BadInput)
+        );
+        let discovered = discover_endpoint_with(
+            Some("localhost:4102"),
+            Some(OsStr::new("localhost:4101")),
+            &path,
+        )
+        .unwrap();
+        assert_eq!(discovered.source, EndpointSource::Manual);
+        assert_eq!(discovered.endpoint.port(), 4102);
+        let _ = fs::remove_dir_all(directory);
     }
     #[test]
     fn hello_rejects_impostor_without_models_request() {
@@ -2589,6 +2696,7 @@ mod tests {
                 protocol: Some(Protocol::OpenAiResponses),
             },
             translation: SlotConfig::default(),
+            endpoint: None,
         };
         assert!(settings.validate(&cat).is_ok());
         let bad = GatewaySettings {
@@ -2638,9 +2746,31 @@ mod tests {
                 model_id: Some("translate".into()),
                 protocol: Some(Protocol::OpenAiResponses),
             },
+            endpoint: Some("http://127.0.0.1:4100".into()),
         };
         save_gateway_settings(&path, &settings).unwrap();
         assert_eq!(load_gateway_settings(&path).unwrap(), settings);
+        let original = fs::read(&path).unwrap();
+        let invalid = GatewaySettings {
+            endpoint: Some(" 127.0.0.1:4100".into()),
+            ..settings.clone()
+        };
+        assert_eq!(
+            save_gateway_settings(&path, &invalid),
+            Err(GatewayError::BadInput)
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+        for endpoint in ["127.0.0.1:4100 ", "\t127.0.0.1:4100", "127.0.0.1:4100\n"] {
+            let invalid = GatewaySettings {
+                endpoint: Some(endpoint.into()),
+                ..settings.clone()
+            };
+            assert_eq!(
+                save_gateway_settings(&path, &invalid),
+                Err(GatewayError::BadInput)
+            );
+            assert_eq!(fs::read(&path).unwrap(), original);
+        }
         fs::write(&path, br#"{"primary":{"model_id":null,"model_id":null}}"#).unwrap();
         assert_eq!(load_gateway_settings(&path), Err(GatewayError::BadInput));
         let _ = fs::remove_dir_all(directory);

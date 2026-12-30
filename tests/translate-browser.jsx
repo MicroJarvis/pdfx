@@ -36,6 +36,7 @@ function pageReply(id, epoch) {
 let mixed, cropCount = 0;
 const diagnostic = ["?scan", "?corrupt"].includes(location.search);
 let discovery = "ready", releaseCatalogue;
+let endpoint = null, endpointProbe = "ready", endpointSaveCalls = [];
 const discoveryCalls = [];
 const opened = [], closed = [], turns = [], stopped = [], progress = [];
 const cropBox = [0, 0, 450, 1000];
@@ -152,17 +153,28 @@ window.__TAURI_INTERNALS__ = {
         }};
       }
       return { ready: true, pages: 1, error: null };
-      case "magpie_probe": discoveryCalls.push(cmd); return { hello: { version: "mock" } };
+      case "magpie_probe": {
+        discoveryCalls.push(cmd);
+        if (args.manual && endpointProbe === "offline") throw "OFFLINE";
+        if (args.manual && endpointProbe === "wrong") throw "WRONG_SERVICE";
+        const origin = args.manual ?? endpoint ?? "http://127.0.0.1:3425";
+        return { origin, source: args.manual ? "Manual" : endpoint ? "Custom" : "Default", hello: { version: "mock" } };
+      }
       case "magpie_models":
         discoveryCalls.push(cmd);
         if (discovery === "hold") await new Promise(resolve => { releaseCatalogue = resolve; });
         if (discovery === "offline") throw "OFFLINE";
         if (discovery === "empty") return { data: [] };
         if (discovery === "retry") return {data:[{id:"Mock"},{id:"Light"}]};
+        if (endpoint === "localhost:4100") return { data: [{ id: "Fresh", native_endpoints: ["/v1/responses"] }] };
         return { data: [{ id: "Mock", ...(diagnostic ? {modalities:{input:["image","text"]}} : {}), native_endpoints: ["/v1/responses"] }] };
       case "magpie_load_settings": return discovery === "retry"
-        ? { primary:{modelId:"Mock",protocol:"open-ai-responses"},translation:{modelId:"Light",protocol:"open-ai-chat-completions"} }
-        : { primary: {}, translation: {} };
+        ? { primary:{modelId:"Mock",protocol:"open-ai-responses"},translation:{modelId:"Light",protocol:"open-ai-chat-completions"},endpoint }
+        : { primary: {}, translation: {}, endpoint };
+      case "magpie_save_settings":
+        endpoint = args.settings.endpoint ?? null;
+        endpointSaveCalls.push(endpoint);
+        return;
       case "resolve_anchor": {
         const snapshot = anchors.find(a => a.anchorId === args.anchorId) ??
           turns.find(t => t.snapshot?.anchorId === args.anchorId)?.snapshot;
@@ -493,6 +505,22 @@ async function pointerFixture() {
       }
       await click("返回对话");
       return disabled;
+    },
+    async endpointConfig(value, mode = "ready") {
+      endpointProbe = mode;
+      if (!find(".agent-settings-panel")) await click("配置");
+      await type('[aria-label="Magpie 地址"]', value);
+      await click("保存地址");
+      return {
+        endpoint,
+        saves: [...endpointSaveCalls],
+        models: [...( [...document.querySelectorAll(".agent-controls select")]
+          .find(select => select.textContent.includes("请选择模型"))?.options ?? [])].map(option => option.value),
+        source: [...document.querySelectorAll(".agent-config-section .agent-setting-row")]
+          .find(row => row.textContent.includes("EndpointSource"))?.querySelector("strong")?.textContent,
+        status: find(".agent-config-section .agent-setting-row strong")?.textContent,
+        notice: find('[role="alert"]')?.textContent ?? find(".agent-status-notice")?.textContent ?? null,
+      };
     },
     discovery(value) { discovery = value; },
     release() { releaseCatalogue(); },
