@@ -183,13 +183,126 @@ fn merge_inline_bold_heads(lines: &mut Vec<Segment>, em: f64) {
             merged.text.push(' ');
             merged.source.push(None);
         }
+        let glyph_offset = merged.glyphs.len() as u32;
         merged.text.push_str(&next.text);
-        merged.source.extend(next.source);
+        merged.source.extend(
+            next.source
+                .into_iter()
+                .map(|index| index.map(|index| index + glyph_offset)),
+        );
         merged.glyphs.extend(next.glyphs);
         merged.right = merged.right.max(next.right);
         merged.solo = false;
         merged.overlaps_graphic |= next.overlaps_graphic;
+        debug_assert_eq!(merged.text.chars().count(), merged.source.len());
+        debug_assert!(
+            merged
+                .source
+                .iter()
+                .flatten()
+                .all(|&index| (index as usize) < merged.glyphs.len())
+        );
         lines.insert(i, merged);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn segment_with_styles(
+        text: &str,
+        left: f64,
+        bold: bool,
+        italic_at: Option<usize>,
+        math_at: Option<usize>,
+    ) -> Segment {
+        let glyphs: Vec<_> = text
+            .chars()
+            .enumerate()
+            .map(|(index, ch)| Glyph {
+                raw: index as u32,
+                ch,
+                bbox: [
+                    left + index as f64 * 6.,
+                    92.,
+                    left + index as f64 * 6. + 5.,
+                    102.,
+                ],
+                turn: 0,
+                baseline: 102.,
+                em: 10.,
+                bold,
+                italic: italic_at == Some(index),
+                math: math_at == Some(index),
+            })
+            .collect();
+        Segment {
+            source: (0..text.chars().count())
+                .map(|index| Some(index as u32))
+                .collect(),
+            text: text.to_owned(),
+            left,
+            right: left + text.chars().count() as f64 * 6. - 1.,
+            y: 102.,
+            margin: 0,
+            position: [left, 102.],
+            solo: true,
+            row: 0,
+            artifact: false,
+            overlaps_graphic: false,
+            glyphs,
+        }
+    }
+
+    #[test]
+    fn merge_bold_head_offsets_right_source_for_all_supported_spacing() {
+        for gap in [15., 20., 22.] {
+            let left_text = "2 Related Work";
+            let right_text = "We introduce RICE";
+            let left = segment_with_styles(left_text, 60., true, None, None);
+            let right_left = left.right + gap;
+            let right = segment_with_styles(right_text, right_left, false, Some(3), Some(13));
+            let left_glyph_count = left.glyphs.len();
+            let right_glyph_count = right.glyphs.len();
+            let mut lines = vec![left, right];
+
+            merge_inline_bold_heads(&mut lines, 10.);
+
+            assert_eq!(lines.len(), 1, "gap={gap}");
+            let merged = &lines[0];
+            assert_eq!(merged.text, "2 Related Work We introduce RICE", "gap={gap}");
+            assert_eq!(
+                merged.text.chars().count(),
+                merged.source.len(),
+                "gap={gap}"
+            );
+            assert_eq!(
+                merged.glyphs.len(),
+                left_glyph_count + right_glyph_count,
+                "gap={gap}"
+            );
+            let body_start = left_text.chars().count() + 1;
+            for (text_offset, source) in merged.source.iter().enumerate().skip(body_start) {
+                assert_eq!(
+                    source,
+                    &Some((left_glyph_count + text_offset - body_start) as u32),
+                    "gap={gap} offset={text_offset}"
+                );
+            }
+            assert!(
+                merged.source[left_text.chars().count()].is_none(),
+                "gap={gap}"
+            );
+            assert!(
+                merged.glyphs[left_glyph_count..]
+                    .iter()
+                    .all(|glyph| !glyph.bold),
+                "gap={gap}"
+            );
+            assert!(merged.glyphs[left_glyph_count + 3].italic, "gap={gap}");
+            assert!(merged.glyphs[left_glyph_count + 13].math, "gap={gap}");
+        }
     }
 }
 

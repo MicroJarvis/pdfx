@@ -406,7 +406,15 @@ mod tests {
         };
         push("2 Related Work", 60., true);
         push("We introduce RICE", 60. + 13. * 6. + 16., false);
+        let right_start = "2 Related Work".chars().count();
+        glyphs[right_start + 3].italic = true;
+        glyphs[right_start + 13].math = true;
         let page = Layout::new(0, glyphs, [600., 800.]).finish(&Context::default());
+        page.validate(0).unwrap();
+        let body_start = "2 Related Work".chars().count() + 1;
+        for (offset, source) in page.source.iter().enumerate().skip(body_start) {
+            assert_eq!(source, &Some((right_start + offset - body_start) as u32));
+        }
         let blocks = page.translation_blocks([600., 800.]);
         assert_eq!(blocks.len(), 1);
         assert!(
@@ -414,7 +422,23 @@ mod tests {
                 .source
                 .contains("2 Related Work We introduce RICE")
         );
-        assert!(blocks[0].styles.iter().any(|style| style.bold));
+        assert_eq!(
+            blocks[0]
+                .styles
+                .iter()
+                .filter(|style| style.bold)
+                .map(|style| (style.start, style.end))
+                .collect::<Vec<_>>(),
+            vec![(0, body_start)]
+        );
+        assert!(
+            blocks[0].styles.iter().any(|style| style.italic
+                && (style.start, style.end) == (body_start + 3, body_start + 4))
+        );
+        assert!(
+            blocks[0].styles.iter().any(|style| style.math
+                && (style.start, style.end) == (body_start + 13, body_start + 14))
+        );
     }
 
     #[test]
