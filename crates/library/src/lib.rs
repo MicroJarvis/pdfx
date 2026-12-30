@@ -89,6 +89,7 @@ impl From<std::io::Error> for StoreError {
 #[derive(Clone)]
 pub struct PaperLibrary {
     path: Arc<PathBuf>,
+    archive_root: Option<Arc<PathBuf>>,
     scan_lock: Arc<Mutex<()>>,
     checked: Arc<Mutex<bool>>,
 }
@@ -97,9 +98,27 @@ impl PaperLibrary {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path: Arc::new(path),
+            archive_root: None,
             scan_lock: Arc::default(),
             checked: Arc::default(),
         }
+    }
+
+    /// Construct a catalog whose PDF copies live below the application data
+    /// directory. The root is kept separate from the database so a legacy
+    /// cache database can be migrated without ever placing a PDF in the app
+    /// bundle or the text cache.
+    pub fn with_archive(path: PathBuf, archive_root: PathBuf) -> Self {
+        Self {
+            path: Arc::new(path),
+            archive_root: Some(Arc::new(archive_root)),
+            scan_lock: Arc::default(),
+            checked: Arc::default(),
+        }
+    }
+
+    pub fn archive_root(&self) -> Option<PathBuf> {
+        self.archive_root.as_deref().map(|path| path.to_path_buf())
     }
 
     fn connection(&self) -> Result<Connection, StoreError> {
@@ -150,23 +169,6 @@ impl PaperLibrary {
         Ok(connection)
     }
 
-    /// A Zotero grant expires with the process. Keep the basename for display
-    /// only, and never supersede a local path (including a watched one).
-    pub fn record_attachment(
-        &self,
-        doc_id: &str,
-        name: &str,
-        page_count: u32,
-        title: &str,
-    ) -> Result<PaperRecord, StoreError> {
-        self.connection()?.execute(
-            "INSERT INTO papers(doc_id,path,title,page_index,page_count,first_opened,last_opened,offline)
-             VALUES(?1,?2,?3,0,?4,?5,?5,1)
-             ON CONFLICT(doc_id) DO UPDATE SET page_count=excluded.page_count,last_opened=excluded.last_opened",
-            params![doc_id,name,clean_title(title).unwrap_or_else(||filename_title(Path::new(name))),page_count,now_millis()])?;
-        self.get(doc_id)?.ok_or(StoreError::Corrupt)
-    }
-
     pub fn upsert_open(
         &self,
         doc_id: &str,
@@ -178,17 +180,23 @@ impl PaperLibrary {
         let transaction = connection.unchecked_transaction()?;
         let now = now_millis();
         let normalized_path = normalized_path(path);
+        let managed = self.archive_root.as_ref().map(|_| {
+            self.archive_destination(doc_id)
+                .ok()
+                .flatten()
+                .is_some_and(|expected| expected == path)
+        });
         let title = clean_title(title).unwrap_or_else(|| filename_title(path));
         transaction.execute(
-            "INSERT INTO papers(doc_id,path,title,user_title,page_index,page_count,first_opened,last_opened)
-             VALUES(?1,?2,?3,NULL,0,?4,?5,?5)
+            "INSERT INTO papers(doc_id,path,title,user_title,page_index,page_count,first_opened,last_opened,managed)
+             VALUES(?1,?2,?3,NULL,0,?4,?5,?5,coalesce(?6,0))
              ON CONFLICT(doc_id) DO UPDATE SET
-               managed=CASE WHEN papers.path=excluded.path THEN papers.managed ELSE 0 END,
+               managed=coalesce(?6,papers.managed),
                offline=0,path=excluded.path,
                page_count=excluded.page_count,
                last_opened=excluded.last_opened,
                title=CASE WHEN papers.user_title IS NULL THEN excluded.title ELSE papers.title END",
-            params![doc_id, normalized_path, title, page_count, now],
+            params![doc_id, normalized_path, title, page_count, now, managed],
         )?;
         transaction.commit()?;
         self.get(doc_id)?
@@ -227,6 +235,7 @@ impl PaperLibrary {
     }
 
     pub fn remove(&self, doc_id: &str) -> Result<(), StoreError> {
+        self.remove_managed_copy(doc_id)?;
         let connection = self.connection()?;
         connection.execute("DELETE FROM papers WHERE doc_id=?1", params![doc_id])?;
         Ok(())

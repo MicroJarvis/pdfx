@@ -28,7 +28,7 @@ def export(d, version):
     ref={'base':BASE,'first':FIRST,'r1':R1}[version]
     with subprocess.Popen(['git','archive',ref,'Cargo.toml','Cargo.lock','contracts',
                             'crates','src-tauri','src','package.json','package-lock.json','tsconfig.json',
-                            'index.html','tests/reader-trace.js','tests/zotero-smoke.js'],stdout=subprocess.PIPE) as proc:
+                            'index.html','tests/reader-trace.js'],stdout=subprocess.PIPE) as proc:
         subprocess.run(['tar','-x','-C',dest],stdin=proc.stdout,check=True)
         assert proc.wait()==0
     return dest

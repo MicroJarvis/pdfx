@@ -108,6 +108,8 @@ window.__TAURI_INTERNALS__ = {
       case "paper_library_search":
         return args.query === "quasar" ? [{ ...records[0], matchSource: "body", matchSummary: "Late page quasar result" }] : [];
       case "paper_library_list": return structuredClone(records);
+      case "paper_library_archive_root": return "/tmp/pdfx-library";
+      case "paper_library_open_archive": return;
       case "paper_library_update_progress": return;
       case "paper_library_set_title": return;
       case "paper_library_remove": return;

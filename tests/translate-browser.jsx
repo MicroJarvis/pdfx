@@ -102,6 +102,8 @@ window.__TAURI_INTERNALS__ = {
       case "paper_library_save_state": localStorage.setItem(args.docId, JSON.stringify(args.state)); return;
       case "paper_library_load_state": return JSON.parse(localStorage.getItem(args.docId));
       case "paper_library_list": return structuredClone(papers);
+      case "paper_library_archive_root": return "/tmp/pdfx-library";
+      case "paper_library_open_archive": return;
       case "paper_library_edit_metadata": papers.find(p => p.docId === args.docId).title = args.edit.title.trim(); return;
       case "paper_library_remove": papers.splice(papers.findIndex(p => p.docId === args.docId), 1); return;
       case "paper_library_update_progress":

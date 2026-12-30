@@ -440,6 +440,3 @@ aside {
 
 .library-tools select { max-width: 220px; padding: 5px; border: 1px solid #cbd9d2; border-radius: 6px; color: inherit; background: white; }
 .library-tools [role="alert"] { width: 100%; color: #913921; }
-.zotero-item small { display: block; line-height: 1.55; }
-.zotero-item button { white-space: normal; overflow-wrap: anywhere; text-align: left; }
-.zotero-item td[colspan] { white-space: normal; }

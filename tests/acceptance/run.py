@@ -178,10 +178,6 @@ def main():
         assert "B2 hides expired backlinks after reopening and counts only current answers" in cases
         assert "B2 follows 20 low anchors, finds the right answer among siblings and returns" in cases
         print("Vitest", suite["numPassedTests"], flush=True)
-        output = run(out, "zotero", ["node", "tests/zotero-smoke.mjs"],
-                     dict(env, CARGO_TARGET_DIR=str(shell.parent)), 780)
-        directions = [json.loads(line)["direction"] for line in output.splitlines() if line.startswith('{"direction"')]
-        assert directions == ["local", "zotero"]
     finally:
         after = stamps(root)
         (out / "after.json").write_text(json.dumps(after, indent=2))

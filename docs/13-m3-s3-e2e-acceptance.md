@@ -4,7 +4,6 @@
 
 ## 离线复跑
 
-在仓库根目录执行。环境为 macOS 27.3 arm64、DPR 2 的图形会话、Python 3.11.2、Cargo 1.100.1、Node 25.8.1、npm 11.19.1、Swift、Clang、sqlite3。预先按仓库说明准备 Cargo 和 npm 缓存、`npm ci --no-fund`、本地 Chrome 或 chrome-headless-shell，以及已通过校验的 PDFium 8179。默认使用 `~/Library/Caches/com.microjarvis.pdfx/pdfium-8179-mac-arm64/lib/libpdfium.dylib`。无需登录、用户文件、运行中的 Zotero 或 Magpie。
 
 ```sh
 python3 -B tests/acceptance/run.py
@@ -12,7 +11,6 @@ python3 -B tests/acceptance/run.py
 
 入口重新编译 release worker、前端和带 reader-trace 的调试宿主。私有宿主旁的 worker 与 release 构建逐字节同摘要。原生阅读、选区、裁图、索引、库和存储通过生产路径运行。调试代码负责固定样本授权、非抢焦点的 WKWebView 驱动和退出检查。Chrome 用真实组件和布局，IPC 边界用确定性响应。Rust 测试进程直接调用生产函数，另有真实 TCP 回环。三层各自有断言，不能把 Chrome 夹具当成原生 IPC 实证。
 
-第一行给出新证据目录。查 `exits.tsv`、各阶段同名日志、`vitest.json`、`home/gold/score.json`、逐篇 JSON 与 PNG、`library/rows.json`、`before.json` 和 `after.json`。失败返回非零，只有全部完成且保全一致才打印 PASS。Python 禁用断言、缺浏览器、Vitest 跳过、输入漂移、子进程失败或超时均阻断。HOME、TMPDIR、WebView、SQLite、目录监听、Zotero 存储和路由配置均隔离。复跑不访问真实网关。内置的在线翻译测试不在离线入口内。
 
 ## 24 份独立输入与实测
 
@@ -58,18 +56,15 @@ python3 -B tests/acceptance/run.py
 | 降级 | 20、21 两篇文字索引完整，学术结构明确返回 LIMIT。22–24 为 Scan、Corrupted、Corrupted | 2 篇超过 100 页结构上限，3 篇无可靠文字，共 5 篇结构不适用。后三篇要求空文字、无伪引用或实体，允许手动框图。8192² 大图扫描与纯扫描合用 22，另跑 #21 扫描夹具 |
 | 离散 ID | 10 文本 + 10 区域，注册、正查、反查、进程重启后伴随文件回读均 20/20，错页与无效跳转 0 | 精确 docId、epoch、页、ID 和 `visual-normalized-v1`。文本与独立字框 IoU ≥0.75，区域归一化边差 ≤1e−9，伴随文件一基页码 |
 | 几何 | 10,000 组往返 P95 1.876e−16，最大 9.4892e−16。960 组 CSS P95 2.274e−13、最大 4.548e−13，位图 P95 0.5、最大 0.887502 px | 往返上限 1e−9。20 目标 × 4 旋转 × 4 缩放 × 3 DPR。CSS 和目标位图上限各 1 px，最紧余量约 0.112498 px。额外旋转为固定画布回放，非产品旋转按钮。10 张 288 dpi 红色标尺实图四边最大误差 0 px |
-| 原件 | 24 份黄金输入 + 31 份仓内 PDF + 1 份万页夹具，56/56 字节摘要和纳秒 mtime 一致 | 一键入口前后逐件比对。Zotero 每方向 4 个隔离文件及 #21 动态输入另查。只在私有副本上移动或改名 |
 
 ## PRD §4 七场景矩阵
 
 | 编号 | 可执行路径 | 实测与验收边界 |
 |---|---|---|
 | A1 | `corpus`、`reference`、WK 的 rotations / units / long / index / offline | CoreGraphics 对比 PDFium 的 6 个双栏、图、表和公式区域，1× 和 2× 各一次。8 个左栏段落无串栏。75% 与 200% 将同一原页矩形送至 288 dpi 裁图，两张 240×180 解码像素一致，主符号、上标、下标均有墨迹，无 UI 图层。WK 核验旋转、适宽、页序、万页翻转，15 页冷开至缓存重开 |
-| B1 | `matrix.rs`、`translate-browser`、`zotero-smoke`、原生 Agent 测试 | 左侧栏、离线发现及恢复、纯文本拦截、截图一次授权。停止后问题与卡片保留，忙时禁用切槽，手动重试切轻量槽且新 ID。授权裁图与出站逐字节相等。思考过程默认折叠可展开，工具事件检查见下表 |
 | B2 | `golden.rs`、`anchors-write/read`、`project.mjs`、Chrome B2 | 10 份旋转裁边 PDF 的 20 个真实 ID 完成双向核验和持久化重开。Chrome 新会话未点回答，直接滚到第 2 页先选 image1，再选 text0，两次均核对问题、证据、对应回答焦点、来源按钮可见性及滚动位置。另用 10 页各两个页底目标验证 UI，20/20 高亮在视口内、反查对应回答并精确返回起点，20 个伪造标记不可点。两次进程验证的是保存的批注锚点，旧会话授权不会自动恢复 |
 | C1 | Chrome `citation-portal-browser`、WK offline | 真实指针与键盘验证短悬停、移入、关闭、低置信与歧义禁跳、引用跳回原滚动及缩放。冷索引先返回 BUSY，提交后可预览。固定公式跨第 1 至 5 页，始终一个窗口，返回第 3 页原偏移。无内链可手动框选固定。WK 对 01 实际内链核对目标作者条目并固定 Figure 1 |
 | D1 | Chrome D1、原址与双栏页面套件、Rust `translate::tests` | 短句、40 句长段、确认图片都收到完成结果，关闭后三次滚动差 0 CSS px，阈值 1 px。切文档、离开视口和旧 epoch 的迟到结果隔离。三协议翻译、术语表增删改、SQLite 命中零请求和仅关联段落失效分别断言 |
-| E1 | WK `zotero-smoke.mjs`、原生 annotations / library / zotero、Chrome 六列检索 | 文件夹与 Zotero 7 API 回环双向起步，各创建、重启、重开，共 6 个应用进程。蓝粉高亮、绿色区域、回答转批注和 Markdown 伴随文件共 4 条，检查回答证据和一基页码。同摘要共享、不同版本隔离，移动改名按摘要恢复。每方向 15 次 Zotero GET、0 写，文件观察哨兵 0，模型 POST 恰 2 次。另验目录新增、六列、检索、编辑和进度重开 |
 | E2 | WK offline、`offline_reader`、Chrome annotations、原生存储故障测试 | 无服务时本地开 01、点击内链、固定、划词、保存 Markdown 并从隔离目录读取导出内容。五次阅读启动合计网关 TCP 连接 0。保存失败保留草稿并显示告警，坏数据、过期写及中断不得损坏已提交版本 |
 
 **视觉差异。** 初版将所有墨迹外边沿直接当作几何线，03 第 3 页 Courier 公式的轮廓最大差为 2 px（1×）和 3 px（2×），未达到逐轮廓 1 px。该字体未嵌入。按契约 §8.1 单列字形差，保留原始边差，按 16 pt、600/1000 em 的独立排版逐个检查非空字格，并验证两引擎墨迹中心差 ≤1 CSS px。余下五区边差最大为 0 / 1 px。额外的 960 个几何样本与 288 dpi 标尺保持原始门槛。这里的 1×、2× 是两种输出栅格，实际 WK 屏幕是 DPR 2。未据此推断所有字体、透明度与任意注释外观均一致。
