@@ -542,12 +542,15 @@ impl PaperLibrary {
         {
             return Err(ErrorCode::Conflict);
         }
-        tx.execute("DELETE FROM translations WHERE doc_sha256=?1 AND target_lang=?2 AND model_key=?3 AND block_hash=?4",
-            params![block.doc,block.target,block.model_key,block.hash]).map_err(io)?;
         if strict_flow_key(block.model_key.as_str()) && invalid_flow_translation(text) {
             return Err(ErrorCode::ProtocolError);
         }
         let text = sanitize_translation_markup(text);
+        // Validate the incoming response before replacing the existing row.
+        // A malformed stream must leave a previously valid offline result
+        // available for lookup.
+        tx.execute("DELETE FROM translations WHERE doc_sha256=?1 AND target_lang=?2 AND model_key=?3 AND block_hash=?4",
+            params![block.doc,block.target,block.model_key,block.hash]).map_err(io)?;
         tx.execute(
             "INSERT INTO translations VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
             params![

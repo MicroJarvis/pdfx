@@ -177,6 +177,12 @@ fn merge_inline_bold_heads(lines: &mut Vec<Segment>, em: f64) {
     while i + 1 < lines.len() {
         let (left, right) = (&lines[i], &lines[i + 1]);
         let gap = right.left - left.right;
+        // A same-baseline gap can be the page gutter.  Keep the column
+        // assignment as a hard boundary even when both runs happen to have
+        // compatible styles.
+        let same_column = left.column_id == right.column_id
+            && left.column_interval[0] == right.column_interval[0]
+            && left.column_interval[1] == right.column_interval[1];
         let same_row = left.row == right.row
             && left
                 .glyphs
@@ -189,6 +195,7 @@ fn merge_inline_bold_heads(lines: &mut Vec<Segment>, em: f64) {
             && !left.heading
             && !right.heading;
         if !same_row
+            || !same_column
             || left.artifact
             || right.artifact
             || !bold_head
@@ -329,6 +336,23 @@ mod tests {
             assert!(merged.glyphs[left_glyph_count + 13].math, "gap={gap}");
         }
     }
+
+    #[test]
+    fn merge_bold_head_rejects_same_baseline_across_columns() {
+        let mut left = segment_with_styles("Diffusion.", 40., true, None, None);
+        let mut right = segment_with_styles("a noisy copy", 320., false, None, None);
+        left.column_id = 0;
+        left.column_interval = [0., 0.5];
+        right.column_id = 1;
+        right.column_interval = [0.5, 1.];
+        let mut lines = vec![left, right];
+
+        merge_inline_bold_heads(&mut lines, 10.);
+
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "Diffusion.");
+        assert_eq!(lines[1].text, "a noisy copy");
+    }
 }
 
 fn attach_scripts(rows: &mut [Vec<Glyph>], size: [f64; 2]) {
@@ -414,7 +438,7 @@ fn gutter_bins(
                 && frame(row.last().unwrap(), size)[1] - b > 6. * em
             {
                 *counts
-                    .entry((pair[0].turn, ((a + b) / em).round() as i32))
+                    .entry((pair[0].turn, ((a + b) / (2. * em)).round() as i32))
                     .or_default() += 1;
             }
         }
@@ -429,38 +453,76 @@ fn assign_columns(
     gutters: &std::collections::HashMap<(u8, i32), usize>,
 ) {
     let mut split = [None, None, None, None];
-    for (&(turn, bin), &count) in gutters {
+    for turn in 0..4_u8 {
         let width = size[turn as usize % 2];
-        let x = f64::from(bin) * em;
-        if count >= 3 && x > width * 0.18 && x < width * 0.82 {
-            let slot = &mut split[turn as usize];
-            if slot.is_none_or(|(_, old)| count > old) {
-                *slot = Some((x, count));
+        let candidates: Vec<_> = gutters
+            .iter()
+            .filter_map(|(&(candidate_turn, bin), &count)| {
+                (candidate_turn == turn).then_some((bin, count))
+            })
+            .collect();
+        let mut best = None;
+        for &(bin, _) in &candidates {
+            // Individual line ends move by a few ems under justification and
+            // mixed fonts. Combine adjacent bins before deciding that the
+            // whole page has a persistent gutter.
+            let total: usize = candidates
+                .iter()
+                .filter(|(other, _)| (other - bin).abs() <= 1)
+                .map(|(_, count)| *count)
+                .sum();
+            if total < 3 {
+                continue;
             }
+            let weighted = candidates
+                .iter()
+                .filter(|(other, _)| (other - bin).abs() <= 1)
+                .map(|(other, count)| f64::from(*other) * *count as f64)
+                .sum::<f64>()
+                / total as f64;
+            let x = weighted * em;
+            if x > width * 0.18 && x < width * 0.82 && best.is_none_or(|(_, old)| total > old) {
+                best = Some((x, total));
+            }
+        }
+        if let Some((x, count)) = best {
+            split[turn as usize] = Some((x, count));
         }
     }
     for line in lines {
         let turn = line.glyphs[0].turn;
-        let width = frame(&line.glyphs[0], size)[2];
+        // frame() returns [left, right, page_width, page_height] for the
+        // visual reading direction.  line.left/right and gutter are both in
+        // this same page-frame coordinate system.
+        let width = size[turn as usize % 2];
         let Some((gutter, _)) = split[turn as usize] else {
             line.column_id = 0;
             line.column_interval = [0., 1.];
             continue;
         };
-        let left = line.left / width;
-        let right = line.right / width;
+        let left = (line.left / width).clamp(0., 1.);
+        let right = (line.right / width).clamp(0., 1.);
         let midpoint = gutter / width;
-        if right <= gutter {
+        if line.right <= gutter {
             line.column_id = 0;
             line.column_interval = [0., midpoint];
         } else if line.left >= gutter {
             line.column_id = 1;
             line.column_interval = [midpoint, 1.];
-        } else {
+        } else if line.left < gutter - em
+            && line.right > gutter + em
+            && line.right - line.left >= 0.34 * width
+        {
             // A true spanning line is isolated. It can never join either
             // column's body paragraph or cross the gutter in a mask.
             line.column_id = 255;
             line.column_interval = [left, right];
+        } else if (line.left + line.right) * 0.5 < gutter {
+            line.column_id = 0;
+            line.column_interval = [0., midpoint];
+        } else {
+            line.column_id = 1;
+            line.column_interval = [midpoint, 1.];
         }
     }
 }
@@ -782,7 +844,7 @@ impl Layout {
                 if i == row.len() || {
                     let left = frame(&row[i], size)[0];
                     let gap = left - right;
-                    let bin = ((left + right) / em).round() as i32;
+                    let bin = ((left + right) / (2. * em)).round() as i32;
                     // Small caps and mixed-size italic runs still belong to
                     // one justified line. Use the page body scale as a floor
                     // so a reduced glyph cannot turn ordinary word spacing

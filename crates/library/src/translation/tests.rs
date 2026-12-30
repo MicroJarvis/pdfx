@@ -229,19 +229,32 @@ fn flow_v5_rejects_pollution_and_never_falls_back_to_v4() {
     let mut current = block("flow-hash", "A stable paragraph.");
     current.model_key = r#"["translation-v5-flow",{"modelId":"new"}]"#.into();
     let lookup = lib.lookup(&current, false).unwrap();
+    lib.store_translation(&current, &lookup, "旧有效译文")
+        .unwrap();
     assert_eq!(
-        lib.store_translation(&current, &lookup, "[[[105]]]"),
+        lib.lookup(&current, false).unwrap().cached.as_deref(),
+        Some("旧有效译文")
+    );
+    let invalid_lookup = lib.lookup(&current, false).unwrap();
+    assert_eq!(
+        lib.store_translation(&current, &invalid_lookup, "[[[105]]]"),
         Err(ErrorCode::ProtocolError)
     );
     assert_eq!(
-        lib.store_translation(&current, &lookup, "译文 ⟦PX0⟧"),
+        lib.store_translation(&current, &invalid_lookup, "译文 ⟦PX0⟧"),
         Err(ErrorCode::ProtocolError)
     );
-    let mut old = block("flow-hash", "A stable paragraph.");
+    assert_eq!(
+        lib.lookup(&current, false).unwrap().cached.as_deref(),
+        Some("旧有效译文")
+    );
+    let mut legacy = block("legacy-flow-hash", "A stable paragraph.");
+    legacy.model_key = r#"["translation-v5-flow",{"modelId":"new"}]"#.into();
+    let mut old = block("legacy-flow-hash", "A stable paragraph.");
     old.model_key = r#"["translation-v4-markup",{"modelId":"old"}]"#.into();
     let old_lookup = lib.lookup(&old, false).unwrap();
     lib.store_translation(&old, &old_lookup, "旧译文").unwrap();
-    let fresh = lib.lookup(&current, false).unwrap();
+    let fresh = lib.lookup(&legacy, false).unwrap();
     assert!(fresh.cached.is_none());
 }
 

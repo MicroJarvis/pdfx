@@ -103,8 +103,12 @@ async fn paper_order_location_and_reopen() {
                 .source
                 .starts_with("We start this comparison with self-attention")
         );
+        // The hyphenated carry is deliberately kept within its source
+        // column. It must not be reconstructed by joining the next column.
+        assert!(blocks.iter().any(|b| b.source.contains("compact repre")));
+        assert!(blocks.iter().any(|b| b.source.contains("sentation with")));
         assert!(
-            blocks
+            !blocks
                 .iter()
                 .any(|b| b.source.contains("compact representation"))
         );

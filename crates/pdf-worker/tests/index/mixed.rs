@@ -22,6 +22,21 @@ BT /F 12 Tf 67 118 Td (Figure 1. Scores across the three experiments.) Tj ET\n";
     )
 }
 
+fn two_column_pdf() -> Vec<u8> {
+    let content = "BT /F 12 Tf 40 710 Td (3.1. Autoregressive diffusion) Tj ET
+BT /F 10 Tf 40 680 Td (Diffusion. block x... z_t and details here) Tj ET
+BT /F 10 Tf 405 680 Td (a noisy copy of the input image is sampled.) Tj ET
+BT /F 10 Tf 40 660 Td (Diffusion. block x... z_t and details here) Tj ET
+BT /F 10 Tf 405 660 Td (a noisy copy of the input image is sampled.) Tj ET
+BT /F 10 Tf 40 640 Td (Diffusion. block x... z_t and details here) Tj ET
+BT /F 10 Tf 405 640 Td (a noisy copy of the input image is sampled.) Tj ET
+BT /F 10 Tf 40 620 Td (eq:factorization x = y) Tj ET\n";
+    rotated_pdf(
+        content,
+        "/MediaBox [0 0 612 792] /CropBox [0 0 612 792] /UserUnit 1",
+    )
+}
+
 fn rotated_pdf(content: &str, geometry: &str) -> Vec<u8> {
     let image =
         "E4ECE1 548EAE 94C2C8 D6E1EF 79BB9E C7EBCA 8BB4C3 5285AB 9BD8B2 DCEDD2 81C3A0 B4CADE>";
@@ -205,6 +220,7 @@ async fn mixed_page_graphics() {
         (8, "/paper-6/mask-6/"),
         (9, "/paper-6/mask-7/"),
         (10, "/paper-7/mask-7/"),
+        (11, "/paper-12/mask-8/"),
     ] {
         for table in ["text_page", "academic_index", "index_summary"] {
             let current = "/paper-13/mask-9/";
@@ -221,7 +237,7 @@ async fn mixed_page_graphics() {
         assert!(!status.cached && status.batches > 0);
         println!("rebuilt from {old} pages={}", status.pages);
     }
-    let rebuilt = open(&h, 11, path.clone()).await.unwrap();
+    let rebuilt = open(&h, 12, path.clone()).await.unwrap();
     let hit = wait(&h, &rebuilt, 1, 0, true).await;
     assert!(hit.cached && hit.batches == 0);
     println!(
@@ -233,6 +249,65 @@ async fn mixed_page_graphics() {
     println!("mixed.pdf before={before} after={after}");
     assert_eq!(before, after);
     assert_eq!(violations, [0; 4]);
+    h.reset();
+}
+
+#[tokio::test]
+async fn synthetic_two_column_pdfium_layout_isolated_by_column() {
+    let (h, dir) = host();
+    let out = dir.with_extension("columns");
+    let path = out.join("two-column.pdf");
+    let bytes = two_column_pdf();
+    fs::create_dir_all(&out).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let before = sha256(&bytes);
+    let doc = open(&h, 1, path.clone()).await.unwrap();
+    wait(&h, &doc, 1, 0, true).await;
+    let page = h.text_page(1, &doc.doc_handle, 0).unwrap();
+    page.validate(0).unwrap();
+    assert!(page.text.contains("3.1. Autoregressive diffusion"));
+    assert!(page.text.contains("Diffusion. block x... z_t"));
+    assert!(page.text.contains("a noisy copy of the input image"));
+
+    let ids: std::collections::BTreeSet<_> = page
+        .lines
+        .iter()
+        .filter(|line| line.role == Role::Body)
+        .map(|line| line.column_id)
+        .collect();
+    assert!(ids.contains(&0) && ids.contains(&1), "column ids={ids:?}");
+    for line in &page.lines {
+        if line.role == Role::Body && line.column_id == 0 {
+            assert!(line.column_interval[1] <= 0.52, "{line:?}");
+        }
+        if line.role == Role::Body && line.column_id == 1 {
+            assert!(line.column_interval[0] >= 0.48, "{line:?}");
+        }
+    }
+
+    let blocks = h
+        .translation_blocks(1, &doc.doc_handle, doc.doc_id.as_str(), 0)
+        .unwrap();
+    assert!(
+        blocks
+            .iter()
+            .any(|block| block.heading && block.source.starts_with("3.1."))
+    );
+    assert!(
+        blocks
+            .iter()
+            .any(|block| block.source.contains("Diffusion."))
+    );
+    assert!(
+        blocks
+            .iter()
+            .any(|block| block.source.contains("a noisy copy"))
+    );
+    for block in &blocks {
+        assert!(block.bbox[2] <= 0.52 || block.bbox[0] >= 0.48, "{block:?}");
+        assert!(!(block.source.contains("Diffusion.") && block.source.contains("a noisy copy")));
+    }
+    assert_eq!(before, sha256(&fs::read(path).unwrap()));
     h.reset();
 }
 

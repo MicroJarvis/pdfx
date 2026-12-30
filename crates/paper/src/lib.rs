@@ -644,6 +644,61 @@ mod tests {
     }
 
     #[test]
+    fn synthetic_two_column_page_assigns_columns_and_keeps_blocks_isolated() {
+        let raw = layout(&[
+            ("3.1. Autoregressive diffusion", 40, 80),
+            ("Diffusion. block x... z_t and details here", 40, 110),
+            ("a noisy copy of the input image is sampled.", 320, 110),
+            ("Atlas is an autoregressive diffusion model", 40, 124),
+            ("a noisy copy of the input image is sampled.", 320, 124),
+            ("model output is decoded step by step today", 40, 138),
+            ("a noisy copy of the input image is sampled.", 320, 138),
+        ]);
+        let page = raw.finish(&Context::default());
+        page.validate(0).unwrap();
+
+        let rows = page.text.lines().zip(page.lines.iter());
+        let mut columns = std::collections::BTreeSet::new();
+        for (text, line) in rows {
+            if text.starts_with("3.1.") {
+                assert!(line.heading);
+            }
+            if text.contains("Diffusion.") || text.contains("Atlas is") {
+                assert_eq!(line.column_id, 0, "{text}");
+                assert!(line.column_interval[1] <= 0.52, "{text}: {line:?}");
+                columns.insert(line.column_id);
+            }
+            if text.starts_with("a noisy") {
+                assert_eq!(line.column_id, 1, "{text}");
+                assert!(line.column_interval[0] >= 0.48, "{text}: {line:?}");
+                columns.insert(line.column_id);
+            }
+        }
+        assert_eq!(columns.into_iter().collect::<Vec<_>>(), vec![0, 1]);
+
+        let blocks = page.translation_blocks([600., 800.]);
+        assert!(
+            blocks
+                .iter()
+                .any(|block| block.heading && block.source.starts_with("3.1."))
+        );
+        assert!(
+            blocks
+                .iter()
+                .any(|block| block.source.contains("Diffusion."))
+        );
+        assert!(
+            blocks
+                .iter()
+                .any(|block| block.source.contains("a noisy copy"))
+        );
+        for block in &blocks {
+            assert!(block.bbox[2] <= 0.52 || block.bbox[0] >= 0.48, "{block:?}");
+            assert!(!block.source.contains("Diffusion.") || !block.source.contains("a noisy"));
+        }
+    }
+
+    #[test]
     fn protect_moving_headers_and_ambiguous_references() {
         for samples in [
             [("Moving", 50, 35), ("Moving", 180, 35), ("Moving", 350, 35)],
