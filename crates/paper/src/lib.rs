@@ -13,7 +13,7 @@ pub use layout::Layout;
 
 /// Keep the worker writer and library search reader in sync. Earlier indexes
 /// can bind a reference title word as the first author.
-pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-10/mask-8";
+pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-11/mask-8";
 
 pub const MAX_CHARS: usize = 64_000;
 pub const MAX_BYTES: usize = 16 << 20;
@@ -383,6 +383,68 @@ mod tests {
         assert!(blocks[0].styles.iter().any(|s| s.bold));
         assert!(blocks[0].styles.iter().any(|s| s.italic));
         assert!(blocks[0].styles.iter().any(|s| s.math));
+    }
+
+    #[test]
+    fn same_baseline_bold_head_and_body_keep_one_natural_paragraph() {
+        let mut glyphs = Vec::new();
+        let mut push = |text: &str, left: f64, bold: bool| {
+            for (offset, ch) in text.chars().enumerate() {
+                let x = left + offset as f64 * 6.;
+                glyphs.push(Glyph {
+                    raw: glyphs.len() as u32,
+                    ch,
+                    bbox: [x / 600., 92. / 800., (x + 5.) / 600., 102. / 800.],
+                    turn: 0,
+                    baseline: 102.,
+                    em: 10.,
+                    bold,
+                    italic: false,
+                    math: false,
+                });
+            }
+        };
+        push("2 Related Work", 60., true);
+        push("We introduce RICE", 60. + 13. * 6. + 16., false);
+        let page = Layout::new(0, glyphs, [600., 800.]).finish(&Context::default());
+        let blocks = page.translation_blocks([600., 800.]);
+        assert_eq!(blocks.len(), 1);
+        assert!(
+            blocks[0]
+                .source
+                .contains("2 Related Work We introduce RICE")
+        );
+        assert!(blocks[0].styles.iter().any(|style| style.bold));
+    }
+
+    #[test]
+    fn justified_single_column_line_keeps_stretched_word_gaps() {
+        let mut glyphs = Vec::new();
+        for (offset, ch) in "We introduce RICE".chars().enumerate() {
+            let extra = if offset >= 10 {
+                36.
+            } else if offset >= 3 {
+                18.
+            } else {
+                0.
+            };
+            let x = 60. + offset as f64 * 6. + extra;
+            glyphs.push(Glyph {
+                raw: glyphs.len() as u32,
+                ch,
+                bbox: [x / 600., 92. / 800., (x + 5.) / 600., 102. / 800.],
+                turn: 0,
+                baseline: 102.,
+                em: 10.,
+                bold: false,
+                italic: false,
+                math: false,
+            });
+        }
+        let page = Layout::new(0, glyphs, [600., 800.]).finish(&Context::default());
+        let blocks = page.translation_blocks([600., 800.]);
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].source.contains("RICE"));
     }
 
     #[test]

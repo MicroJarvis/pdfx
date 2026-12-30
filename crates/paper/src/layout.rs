@@ -89,7 +89,7 @@ fn segment(glyphs: &[Glyph], size: [f64; 2], em: f64, row: usize) -> Segment {
         if !g.ch.is_whitespace()
             && !text.ends_with(' ')
             && i > 0
-            && glyphs[i - 1].raw.abs_diff(g.raw) > 1
+            && (glyphs[i - 1].raw.abs_diff(g.raw) > 1 || glyphs[i - 1].bold != g.bold)
             && x - right > 0.24 * em
         {
             text.push(' ');
@@ -151,6 +151,47 @@ pub(super) fn main_glyph(glyphs: &[Glyph]) -> &Glyph {
 }
 
 pub(super) const WORD_GAP: f64 = 1.5;
+
+fn merge_inline_bold_heads(lines: &mut Vec<Segment>, em: f64) {
+    let mut i = 0;
+    while i + 1 < lines.len() {
+        let (left, right) = (&lines[i], &lines[i + 1]);
+        let gap = right.left - left.right;
+        let same_row = left.row == right.row
+            && left
+                .glyphs
+                .first()
+                .zip(right.glyphs.first())
+                .is_some_and(|(a, b)| a.turn == b.turn);
+        let bold_head = left.glyphs.iter().any(|g| g.bold)
+            && right.glyphs.iter().all(|g| !g.bold)
+            && left.text.chars().count() <= 96;
+        if !same_row
+            || left.artifact
+            || right.artifact
+            || !bold_head
+            || !(0.35 * em..=4.5 * em).contains(&gap)
+        {
+            i += 1;
+            continue;
+        }
+        let mut merged = lines.remove(i);
+        let next = lines.remove(i);
+        if !merged.text.ends_with(char::is_whitespace)
+            && !next.text.starts_with(char::is_whitespace)
+        {
+            merged.text.push(' ');
+            merged.source.push(None);
+        }
+        merged.text.push_str(&next.text);
+        merged.source.extend(next.source);
+        merged.glyphs.extend(next.glyphs);
+        merged.right = merged.right.max(next.right);
+        merged.solo = false;
+        merged.overlaps_graphic |= next.overlaps_graphic;
+        lines.insert(i, merged);
+    }
+}
 
 fn attach_scripts(rows: &mut [Vec<Glyph>], size: [f64; 2]) {
     // Decide against the original rows. Never chain through another script
@@ -572,6 +613,11 @@ impl Layout {
         }
         mark_numbers(&mut lines, size, em, false);
         mark_numbers(&mut lines, size, em, true);
+        // LaTeX commonly emits a bold paragraph head and the first body run
+        // as separate same-baseline text objects. Rejoin only that local pair
+        // before reading order and paragraph construction, preserving glyph
+        // styles and rejecting column-sized gaps.
+        merge_inline_bold_heads(&mut lines, em);
         Self {
             diagnostic: Default::default(),
             page_index,

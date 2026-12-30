@@ -94,13 +94,18 @@
 .translation-progress button { color: #155949; background: #edf4ef; padding: 1px 7px; }
 .page-route { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .page-paragraph { display: contents; }
+.page-paragraph[data-flow=true] { position: absolute; z-index: 1; display: block; pointer-events: none; overflow: visible; }
 .page-ink, .page-retry {
-  position: absolute; z-index: 1; border-radius: 0; padding: 0; border: none; overflow: hidden;
+  position: absolute; z-index: 1; box-sizing: border-box; border-radius: 0; padding: 0; border: none; overflow: visible;
   background: white; color: #171b1b; line-height: 1; cursor: zoom-in;
 }
 .page-mask { position: absolute; pointer-events: none; }
-.page-ink { background: transparent; }
-.page-ink span { display: block; position: absolute; white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
+.page-ink { background: transparent; pointer-events: auto; }
+.page-ink span { display: block; position: relative; white-space: normal; overflow: visible; overflow-wrap: anywhere; line-height: 1.12; }
+.page-ink.page-single > span { position: absolute; white-space: nowrap; overflow-wrap: normal; }
+.page-ink.page-flow { text-align: left; }
+.page-ink.page-flow > .page-flow-text { position: relative; width: 100%; height: auto; white-space: normal; overflow: visible; }
+.page-flow-line { white-space: normal; overflow-wrap: anywhere; }
 .page-dialog strong { font-weight: 700; }
 .page-dialog em { font-style: italic; }
 .page-ink strong { font-weight: 700; }

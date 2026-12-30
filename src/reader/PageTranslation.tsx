@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
+import React, { memo, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import type { Document } from "../ipc/pdf";
 import type { ReadingState } from "./DocumentTabs";
 import { PageQueue, type Block } from "./pageQueue";
@@ -262,6 +262,38 @@ export function typeset(lengths: number[], height: number, text: string, measure
 
 type Ink = { x: number; y: number; w: number; h: number };
 
+function measureInlineText(ctx: CanvasRenderingContext2D, text: string, size: number, baseWeight: number) {
+  let width = 0;
+  let cursor = 0;
+  let bold = baseWeight >= 600;
+  let italic = false;
+  const events = [...text.matchAll(/(?:\[\[?\s*PDF(?:X)?[_ -]?(?:BOLD|ITALIC)[_ -]?(?:OPEN|CLOSE)\]?\]?|PDF(?:X)?[_ -]?(?:BOLD|ITALIC)[_ -]?(?:OPEN|CLOSE))|<\/?(?:b|strong|i|em)>|\*\*|\\\(([^\n]*?)\\\)|\$([^$\n]+?)\$/gi)]
+    .map(match => ({ start: match.index!, end: match.index! + match[0].length, value: match[0], expression: match[1] ?? match[2] }))
+    .sort((a, b) => a.start - b.start || b.end - a.end);
+  const add = (value: string) => {
+    if (!value) return;
+    ctx.font = `${italic ? "italic " : ""}${bold ? 700 : 400} ${size}px system-ui, sans-serif`;
+    width += ctx.measureText(value).width;
+  };
+  for (const event of events) {
+    add(text.slice(cursor, event.start));
+    if (event.expression !== undefined) {
+      ctx.font = `${size}px serif`;
+      width += ctx.measureText(event.expression).width + size * .18;
+    } else {
+      const marker = markerKind(event.value);
+      const tag = /^<\/?(b|strong|i|em)>$/i.exec(event.value);
+      const kind = marker?.kind ?? (["b", "strong"].includes(tag?.[1]?.toLowerCase() ?? "") ? "strong" : "em");
+      const open = marker ? marker.open : !event.value.startsWith("</");
+      if (kind === "strong") bold = open ? true : baseWeight >= 600;
+      else italic = open;
+    }
+    cursor = event.end;
+  }
+  add(text.slice(cursor));
+  return width;
+}
+
 // A form or page-sized background can hide multiple paints behind one PDFium
 // object. Sample both long edges of each actual run in backing-store pixels.
 // If the two sides disagree, leave that region in the original raster.
@@ -373,10 +405,7 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
     const ctx = document.createElement("canvas").getContext("2d")!;
     const heights = lines.map(l => l.size).sort((a, b) => a - b);
     const median = heights[Math.floor(heights.length / 2)] ?? 1;
-    return typeset(lines.map(l => l.length), median, text, (s, size) => {
-      ctx.font = weight + " " + size + "px system-ui, sans-serif";
-      return ctx.measureText(s).width;
-    });
+    return typeset(lines.map(l => l.length), median, text, (s, size) => measureInlineText(ctx, s, size, weight));
   }, [lines, text, weight]);
   const richLines = useMemo(() => inlineLineSlices(text, fit.lines), [text, fit.lines]);
   // A narrow seam can only join two painted lines in the same paragraph.
@@ -398,18 +427,59 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
       style={{ background: color, left, top, width: w, height: h }} />;
   });
   const firstVisible = paper.findIndex((ink, i) => ink && (!streaming || fit.lines[i]));
-  return <div ref={root} className="page-paragraph" data-overflow={fit.overflow} data-streaming={streaming}>
-    {seams}
-    {lines.map(({x,y,w,h}, i) => paper[i] && (!streaming || fit.lines[i]) &&
-      <div key={i} className="page-mask" style={{background:paper[i].background,left:x,top:y,width:w,height:h}} />)}
-    {lines.map(({ x, y, w, h, length, room }, i) => !paper[i] || (streaming && !fit.lines[i]) ? null : <button key={i} className="page-ink" title={text}
-      onClick={() => dialog.current?.showModal()} tabIndex={i === firstVisible ? 0 : -1} aria-label={i === firstVisible ? text : "查看完整译文"}
-      style={{ color: paper[i].color, left: x, top: y, width: w, height: h, fontSize: fit.overflow ? Math.min(w,h,10) : undefined }}>
-      <span style={{ width: length, height: room, left: (w-length)/2, top: (h-room)/2,
-        transform: "rotate(" + block.turn * 90 + "deg)", lineHeight: vertical ? room + "px" : 1.5, fontSize: Math.min(fit.size, Math.max(1, room-3)), fontWeight: weight,
-        whiteSpace: vertical ? "pre" : "normal", overflowWrap: "anywhere",
-        textAlign: block.heading ? "center" : "left" }}>{parseInlineMarkup(richLines[i]!)}</span>
-    </button>)}
+  const originX = Math.min(...lines.map(line => line.x));
+  const originY = Math.min(...lines.map(line => line.y));
+  const inkRight = Math.max(...lines.map(line => line.x + line.w));
+  const inkBottom = Math.max(...lines.map(line => line.y + line.h));
+  const flowWidth = Math.max(...lines.map(line => line.length), inkRight - originX);
+  const flowLineHeight = Math.max(fit.size * 1.12, 1);
+  const requiredFlowHeight = Math.max(...lines.map(line => line.y - originY + Math.max(line.h, flowLineHeight)));
+  const flowHeight = Math.max(inkBottom - originY, requiredFlowHeight, flowLineHeight * Math.max(1, fit.lines.length));
+  const horizontalFlow = !vertical && lines.length > 1 && !block.heading;
+  const visibleLines = lines
+    .map((line, i) => ({ line, i }))
+    .filter(({ i }) => paper[i] && (!streaming || fit.lines[i]));
+  const masks = lines.map(({ x, y, w, h }, i) => paper[i] && (!streaming || fit.lines[i]) &&
+    <div key={i} className="page-mask" style={{ background: paper[i].background,
+      left: horizontalFlow ? x - originX : x, top: horizontalFlow ? y - originY : y, width: w, height: h }} />);
+  const seamsRelative = horizontalFlow ? seams.map((seam, i) => seam && React.cloneElement(seam, {
+    key: `seam-${i}`,
+    style: { ...seam.props.style, left: Number(seam.props.style?.left ?? 0) - originX,
+      top: Number(seam.props.style?.top ?? 0) - originY },
+  })) : seams;
+  const richFlow = horizontalFlow
+    ? visibleLines.map(({ line, i }, n) => {
+      const previous = visibleLines[n - 1]?.line;
+      const marginTop = previous ? Math.max(0, line.y - (previous.y + previous.h)) : Math.max(0, line.y - originY);
+      return <span key={i} className="page-flow-line" style={{ display: "block", width: line.length,
+        minHeight: Math.max(line.h, flowLineHeight), marginTop, lineHeight: `${flowLineHeight}px`,
+        fontSize: fit.size, fontWeight: weight }}>{parseInlineMarkup(richLines[i]!)}</span>;
+    })
+    : null;
+  return <div ref={root} className="page-paragraph" data-overflow={fit.overflow} data-streaming={streaming}
+    data-flow={horizontalFlow} style={{ left: horizontalFlow ? originX : undefined, top: horizontalFlow ? originY : undefined,
+      width: horizontalFlow ? flowWidth : undefined, height: horizontalFlow ? flowHeight : undefined }}>
+    {horizontalFlow ? <>
+      {seamsRelative}{masks}
+      <button className="page-ink page-flow" title={text} onClick={() => dialog.current?.showModal()}
+        aria-label={text} style={{ left: 0, top: 0, width: flowWidth, minHeight: flowHeight, height: flowHeight,
+          color: paper[firstVisible]?.color ?? "#171b1b", fontSize: fit.size }}>
+        <span className="page-flow-text" style={{ width: flowWidth, minHeight: flowHeight, fontSize: fit.size,
+          lineHeight: `${flowLineHeight}px`, fontWeight: weight }}>{richFlow}</span>
+      </button>
+    </> : <>
+      {seams}{masks}{lines.map(({ x, y, w, h, length, room }, i) => !paper[i] || (streaming && !fit.lines[i]) ? null :
+        <button key={i} className="page-ink page-single" title={text} onClick={() => dialog.current?.showModal()}
+          tabIndex={i === firstVisible ? 0 : -1} aria-label={i === firstVisible ? text : "查看完整译文"}
+          style={{ color: paper[i].color, left: x, top: y, width: w, height: Math.max(h, 1.08 * fit.size + 1), fontSize: fit.overflow ? Math.min(w, h, 10) : undefined }}>
+          <span style={{ width: length, height: Math.max(room, 1.08 * fit.size), left: (w-length)/2, top: (h-Math.max(room, 1.08 * fit.size))/2,
+            transform: "rotate(" + block.turn * 90 + "deg)", lineHeight: `${Math.max(room, 1.08 * fit.size)}px`,
+            fontSize: Math.min(fit.size, Math.max(1, room-1)), fontWeight: weight,
+            whiteSpace: "nowrap", overflowWrap: "normal", textAlign: block.heading ? "center" : "left" }}>
+            {parseInlineMarkup(richLines[i]!)}
+          </span>
+        </button>)}
+    </>}
     <dialog className="page-dialog" ref={dialog} aria-label="完整译文">
       <form method="dialog"><button>关闭</button></form><b>完整译文</b><p>{parseInlineMarkup(text)}</p>
     </dialog>

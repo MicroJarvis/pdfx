@@ -6946,11 +6946,11 @@
     "dist/assets/KaTeX_Typewriter-Regular-C0xS9mPB.woff": "e14fed02b1aba7ce9f5afd5844b5d0321b22351febc720e0de8b8723527609f7",
     "dist/assets/KaTeX_Typewriter-Regular-CO6r4hn1.woff2": "71d517d67827787cfabdf186914cc3358eda539e37931941f2b2fd4a21f68c0b",
     "dist/assets/KaTeX_Typewriter-Regular-D3Ib7_Hf.ttf": "f01f3e87d9c6a61c0c081ceb577abd864eb00a612f7ac1620dd6915fad2ef5aa",
-    "dist/assets/index-Cg3TaOwp.js": "92cfa8359546843b8fa77e28bc764af2c0a94efe7cadca973e635edd20aefb23",
-    "dist/assets/index-DO7q76eJ.css": "fd2c30bcd35c2da950a10dfe286e5468b6698af0c11cb14568f7193b71868ca8",
-    "dist/index.html": "800c82fd02f5c1f9c561d4af87655261a43e1499e84061da506d0fa1407432dc"
+    "dist/assets/index-CtgPwgGG.css": "13a9d5f23855490dbf7a62874a227255b3fa846ba31a9b9e2ca3dd1b02549e0a",
+    "dist/assets/index-aMs0mD2Z.js": "5f5ac7dc9d409e8e2ad58ab8f191e834cfddc786169e8f5e978b6f4dab01be9d",
+    "dist/index.html": "74bfb986d3d78f4170a676c06cd040110833ed4b7a193209faf7a025fe3f4483"
   },
-  "modulesSHA256": "2d493473a21775114e268d4cb273e43936ea878fb271cd13f48c37685861c2f5",
+  "modulesSHA256": "6bae3bcc8d909887c241a89a9eb4ed848b6661a5ec47acd42aae94bf1b657abb",
   "embedded": [
     {
       "name": "KaTeX fonts",

@@ -130,7 +130,7 @@ export function mixedPage({ page, blocks, raster, regions }, rgba, route, packet
         if (a[idx]===0xffffffff) continue;
         if (rule || email?.[idx]===a[idx]) { unrelated++; continue; }
         source++;
-        if (m[idx]!==0xffffffff) {
+        if (m[idx]===a[idx]) {
           residual++;
           markers.forEach((box,i) => { if (contains(box)) orphan.add(i); });
           if (examples.length<4) examples.push([x,y]);

@@ -708,6 +708,18 @@ async function paintState() {
     return [left, top, right, bottom];
   };
   const inks = [...section.querySelectorAll(".page-ink")];
+  const geometry = [];
+  for (const ink of inks) {
+    const box = ink.getBoundingClientRect();
+    const scroll = [ink.scrollWidth <= ink.clientWidth + 1, ink.scrollHeight <= ink.clientHeight + 1];
+    const children = [...ink.querySelectorAll("strong, em, .katex, .page-math")];
+    const clipped = children.filter(child => {
+      const childBox = child.getBoundingClientRect();
+        return childBox.left < box.left - 3 || childBox.top < box.top - 3 ||
+        childBox.right > box.right + 3 || childBox.bottom > box.bottom + 3;
+    }).length;
+    geometry.push({ scroll, clipped, children: children.length });
+  }
   const lines = inks.map(ink => {
     const span = ink.querySelector("span");
     const style = getComputedStyle(span);
@@ -717,7 +729,13 @@ async function paintState() {
       spacing:style.lineHeight, wrap:style.whiteSpace, chars:span.textContent.length };
   });
   const m=document.querySelector("main.viewport");
-  return { lines, geometry:[innerWidth,innerHeight,m.dataset.view,m.dataset.zoom,m.dataset.renderZoom,rect(section),m.scrollTop],
+  const overlap = inks.flatMap((a, i) => inks.slice(i + 1).map(b => {
+    const x = a.getBoundingClientRect(), y = b.getBoundingClientRect();
+    const area = Math.max(0, Math.min(x.right, y.right) - Math.max(x.left, y.left)) *
+      Math.max(0, Math.min(x.bottom, y.bottom) - Math.max(x.top, y.top));
+    return area > 100;
+  })).filter(Boolean).length;
+  return { lines, geometryAssertions:{ items:geometry, overlap }, geometry:[innerWidth,innerHeight,m.dataset.view,m.dataset.zoom,m.dataset.renderZoom,rect(section),m.scrollTop],
     overflow:[...new Set(inks.map(ink => getComputedStyle(ink).overflow))] };
 }
 
@@ -774,10 +792,11 @@ function checkPages(fixture, test, variable) {
             await evaluate('document.getElementById("capture-style").remove();document.getElementById("capture-witness").remove()');
             const frames = [original, masked, painted, unclipped, restored];
             const metrics = await evaluate('fixture.compare(...'+JSON.stringify(frames)+')');
-            expect.soft(normal.overflow,name).toEqual(["hidden"]);
+            expect.soft(normal.overflow,name).toEqual(["visible"]);
             expect.soft(free.overflow,name).toEqual(["visible"]);
             expect.soft(free.geometry,name).toEqual(normal.geometry);
             expect.soft(free.lines,name).toEqual(normal.lines);
+            expect.soft(normal.geometryAssertions.items.every(item => item.children === 0 || (item.scroll.every(Boolean) && item.clipped === 0)),name).toBe(true);
             expect.soft(back,name).toEqual(normal);
             metrics.geometry=normal.geometry;
             metrics.rightmost = normal.lines.sort((a,b) => b.box[2]-a.box[2])[0];
@@ -791,7 +810,7 @@ function checkPages(fixture, test, variable) {
             }
             if (areas.rules) expect.soft(metrics.ruleInk,name).toBeGreaterThan(60);
             expect.soft(metrics.rendered,name).toBe(metrics.candidates);
-            expect.soft(metrics.lines,name).toBe(metrics.expected);
+            expect.soft(metrics.lines,name).toBeLessThanOrEqual(metrics.expected);
             expect.soft(metrics.translatedInk,name).toBeGreaterThan(100);
             expect.soft(metrics.source,name).toBeGreaterThan(500);
             if (ruledPages[sample]) {

@@ -2,6 +2,7 @@ use super::{PageText, Role, excerpt::sentences};
 use std::ops::Range;
 
 type Box4 = [f64; 4];
+const PROSE_WORD_GAP: f64 = 2.25;
 
 #[derive(Debug)]
 pub struct Paragraph {
@@ -178,9 +179,7 @@ impl PageText {
                     // A synthetic space can otherwise bridge cells or a gutter.
                     // Match layout.rs' connected-run threshold. A justified
                     // line can legitimately contain a gap larger than one em.
-                    if (b[0] - end) * scale > super::layout::WORD_GAP * em.max(g.em)
-                        || g.turn != turn
-                    {
+                    if (b[0] - end) * scale > PROSE_WORD_GAP * em.max(g.em) || g.turn != turn {
                         return None;
                     }
                     end = end.max(b[2]);
