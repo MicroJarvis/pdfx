@@ -105,9 +105,10 @@ interface AgentSidebarProps {
 function errorText(error: unknown) {
   const code = error instanceof Error ? error.message : String(error);
   switch (code) {
-    case "WRONG_SERVICE": return "连接到了非 Magpie 服务。";
-    case "OFFLINE": return "Magpie 当前不可达。";
-    case "AUTH_REQUIRED": return "Magpie 拒绝了请求，请检查授权。";
+    case "BAD_INPUT": return "Magpie 地址格式无效，未保存配置。";
+    case "WRONG_SERVICE": return "连接到了非 Magpie 服务，未保存配置。";
+    case "OFFLINE": return "Magpie 当前不可达，未保存配置。";
+    case "AUTH_REQUIRED": return "Magpie 拒绝了请求，请检查授权，未保存配置。";
     case "TOOL_DENIED": return "当前会话未授权这项读取。";
     case "TOOL_LIMIT": return "已达到本轮工具读取上限。";
     case "CANCELLED": return "已停止本轮生成。";
@@ -516,31 +517,48 @@ export function AgentSidebar({
     else chooser.current?.showModal();
   }, [backlink, view]);
 
-  async function refresh() {
+  function clearMagpieState(nextStatus: string) {
+    setModels([]);
+    setModelId("");
+    setProtocol("anthropic-messages");
+    setVisionCapability("unknown");
+    setToolCapability(undefined);
     setMagpieAvailable(undefined);
-    setStatus("检测中…");
+    setEffectiveEndpoint("");
+    setEndpointSource(undefined);
+    setStatus(nextStatus);
+  }
+
+  async function refresh() {
+    clearMagpieState("检测中…");
     try {
       const [hello, catalogue, settings] = await Promise.all([probeMagpie(), fetchMagpieModels(), loadMagpieSettings()]);
       setMagpieAvailable(true);
       setModels(catalogue.data);
-      setSettings(settings);
       setEndpointDraft(settings.endpoint ?? "");
       setEndpointError("");
       setEffectiveEndpoint(hello.origin);
       setEndpointSource(hello.source);
       setSettingsReady(true);
       setDiscoveryError("");
-      const fallback = settings[slot].modelId ? undefined : defaultAgentModel(catalogue.data, settings[slot].protocol ?? undefined);
-      const preferred = settings[slot].modelId ?? fallback?.model.id ?? "";
+      const configuredModel = settings[slot].modelId && catalogue.data.some(model => model.id === settings[slot].modelId)
+        ? settings[slot].modelId : null;
+      const fallback = configuredModel ? undefined : defaultAgentModel(catalogue.data, settings[slot].protocol ?? undefined);
+      const preferred = configuredModel ?? fallback?.model.id ?? "";
+      const resolvedSettings = settings[slot].modelId && !configuredModel
+        ? { ...settings, [slot]: { ...settings[slot], modelId: null } }
+        : settings;
+      setSettings(resolvedSettings);
       setModelId(preferred);
-      setProtocol(settings[slot].protocol ?? fallback?.protocol ?? "anthropic-messages");
+      setProtocol(resolvedSettings[slot].protocol ?? fallback?.protocol ?? "anthropic-messages");
       const preferredModel = catalogue.data.find(model => model.id === preferred);
       setVisionCapability(preferredModel ? visualCapability(preferredModel) : "unknown");
       setToolCapability(undefined);
       setStatus(`已连接 · ${hello.hello.version}`);
     } catch (error) {
+      clearMagpieState(errorText(error));
       setMagpieAvailable(false);
-      setStatus(errorText(error));
+      setDiscoveryError(errorText(error));
     }
   }
 
@@ -595,24 +613,22 @@ export function AgentSidebar({
     }
     setEndpointError("");
     setEndpointSaveStatus("保存中…");
-    const next = { ...settings, endpoint };
+    const previousEndpoint = settings.endpoint ?? "";
+    clearMagpieState("检测中…");
     try {
+      if (endpoint !== null) await probeMagpie(endpoint);
+      const next = { ...settings, endpoint };
       await saveMagpieSettings(next);
       setSettings(next);
       setEndpointDraft(endpoint ?? "");
-      setEffectiveEndpoint(endpoint ? (() => {
-        try {
-          const parsed = validateMagpieEndpoint(endpoint)!;
-          const address = parsed.startsWith("http://") ? parsed.slice("http://".length) : parsed;
-          return address.startsWith("[") ? `http://${address}` : `http://${address}`;
-        } catch {
-          return endpoint;
-        }
-      })() : "");
-      setEndpointSource(endpoint ? "Custom" : undefined);
       setEndpointSaveStatus("已保存");
       window.dispatchEvent(new Event("pdfx-translation-change"));
+      await refresh();
     } catch (error) {
+      clearMagpieState(errorText(error));
+      setMagpieAvailable(false);
+      setDiscoveryError(errorText(error));
+      setEndpointDraft(previousEndpoint);
       setEndpointSaveStatus("保存失败");
       onError(error);
     }
@@ -932,6 +948,7 @@ export function AgentSidebar({
           <input
             value={endpointDraft}
             placeholder="127.0.0.1:3425"
+            aria-label="Magpie 地址"
             onChange={event => {
               const value = event.target.value;
               setEndpointDraft(value);

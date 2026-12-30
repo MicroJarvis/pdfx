@@ -43,11 +43,11 @@ export interface MagpieSettings {
 }
 
 export function validateMagpieEndpoint(value: string): string | null {
-  const input = value.trim();
-  if (!input) return null;
-  if (input.includes(" ") || input.includes("\t") || input.includes("\n") || input.includes("\r")) {
+  if (value === "") return null;
+  if (value.includes(" ") || value.includes("\t") || value.includes("\n") || value.includes("\r")) {
     throw new TypeError("地址不能包含空白字符");
   }
+  const input = value;
   if (input.startsWith("https://") || input.includes("?") || input.includes("#") || input.includes("@")) {
     throw new TypeError("只允许本机 HTTP 地址，不允许路径、查询参数、片段或用户信息");
   }

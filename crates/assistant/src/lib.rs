@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     io::{Read, Write},
     mem,
     net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
@@ -212,32 +214,19 @@ pub struct DiscoveredEndpoint {
 }
 
 pub fn discover_endpoint(manual: Option<&str>) -> Result<DiscoveredEndpoint, GatewayError> {
-    let environment = env::var_os("MAGPIE_ADDR")
-        .map(|raw| {
-            raw.to_str()
-                .map(str::to_owned)
-                .ok_or(GatewayError::BadInput)
-        })
-        .transpose()?;
+    let environment = env::var_os("MAGPIE_ADDR");
     discover_endpoint_with(manual, environment.as_deref(), &pdfx_settings_path())
 }
 
 fn discover_endpoint_with(
     manual: Option<&str>,
-    environment: Option<&str>,
+    environment: Option<&OsStr>,
     pdfx_path: &Path,
 ) -> Result<DiscoveredEndpoint, GatewayError> {
-    if let Some(raw) = manual.filter(|raw| !raw.trim().is_empty()) {
+    if let Some(raw) = manual.filter(|raw| !raw.is_empty()) {
         return Ok(DiscoveredEndpoint {
             endpoint: MagpieEndpoint::parse(raw)?,
             source: EndpointSource::Manual,
-            settings_path: None,
-        });
-    }
-    if let Some(raw) = environment {
-        return Ok(DiscoveredEndpoint {
-            endpoint: MagpieEndpoint::parse(raw)?,
-            source: EndpointSource::Environment,
             settings_path: None,
         });
     }
@@ -247,6 +236,14 @@ fn discover_endpoint_with(
             endpoint: MagpieEndpoint::parse(raw)?,
             source: EndpointSource::Custom,
             settings_path: Some(pdfx_path.to_owned()),
+        });
+    }
+    if let Some(raw) = environment {
+        let raw = raw.to_str().ok_or(GatewayError::BadInput)?;
+        return Ok(DiscoveredEndpoint {
+            endpoint: MagpieEndpoint::parse(raw)?,
+            source: EndpointSource::Environment,
+            settings_path: None,
         });
     }
     let path = magpie_settings_path();
@@ -1980,7 +1977,7 @@ impl Default for StreamControl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{net::TcpListener, thread};
+    use std::{ffi::OsStr, net::TcpListener, thread};
 
     fn read_request_headers(stream: &mut std::net::TcpStream) {
         let mut request = Vec::new();
@@ -2098,7 +2095,7 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_discovery_priority_skips_empty_manual_and_honors_environment() {
+    fn endpoint_discovery_priority_prefers_custom_then_environment() {
         let directory = std::env::temp_dir().join(format!(
             "pdfx-assistant-discovery-priority-{}-{}",
             std::process::id(),
@@ -2116,11 +2113,29 @@ mod tests {
             },
         )
         .unwrap();
-        let discovered = discover_endpoint_with(Some("  "), Some("localhost:4101"), &path).unwrap();
+        let discovered =
+            discover_endpoint_with(Some(""), Some(OsStr::new("localhost:4101")), &path).unwrap();
+        assert_eq!(discovered.source, EndpointSource::Custom);
+        assert_eq!(discovered.endpoint.port(), 4100);
+        fs::write(
+            &path,
+            br#"{"primary":{"modelId":null},"translation":{"modelId":null}}"#,
+        )
+        .unwrap();
+        let discovered =
+            discover_endpoint_with(Some(""), Some(OsStr::new("localhost:4101")), &path).unwrap();
         assert_eq!(discovered.source, EndpointSource::Environment);
         assert_eq!(discovered.endpoint.port(), 4101);
-        let discovered =
-            discover_endpoint_with(Some("localhost:4102"), Some("localhost:4101"), &path).unwrap();
+        assert_eq!(
+            discover_endpoint_with(Some(" "), Some(OsStr::new("localhost:4101")), &path),
+            Err(GatewayError::BadInput)
+        );
+        let discovered = discover_endpoint_with(
+            Some("localhost:4102"),
+            Some(OsStr::new("localhost:4101")),
+            &path,
+        )
+        .unwrap();
         assert_eq!(discovered.source, EndpointSource::Manual);
         assert_eq!(discovered.endpoint.port(), 4102);
         let _ = fs::remove_dir_all(directory);
@@ -2737,7 +2752,7 @@ mod tests {
         assert_eq!(load_gateway_settings(&path).unwrap(), settings);
         let original = fs::read(&path).unwrap();
         let invalid = GatewaySettings {
-            endpoint: Some("192.168.0.1:4100".into()),
+            endpoint: Some(" 127.0.0.1:4100".into()),
             ..settings.clone()
         };
         assert_eq!(
@@ -2745,6 +2760,17 @@ mod tests {
             Err(GatewayError::BadInput)
         );
         assert_eq!(fs::read(&path).unwrap(), original);
+        for endpoint in ["127.0.0.1:4100 ", "\t127.0.0.1:4100", "127.0.0.1:4100\n"] {
+            let invalid = GatewaySettings {
+                endpoint: Some(endpoint.into()),
+                ..settings.clone()
+            };
+            assert_eq!(
+                save_gateway_settings(&path, &invalid),
+                Err(GatewayError::BadInput)
+            );
+            assert_eq!(fs::read(&path).unwrap(), original);
+        }
         fs::write(&path, br#"{"primary":{"model_id":null,"model_id":null}}"#).unwrap();
         assert_eq!(load_gateway_settings(&path), Err(GatewayError::BadInput));
         let _ = fs::remove_dir_all(directory);

@@ -195,11 +195,11 @@ describe("on-demand Agent default", () => {
 });
 
 describe("Magpie endpoint configuration", () => {
-  it("accepts supported loopback forms and trims before saving", () => {
-    for (const value of ["127.0.0.1:3425", " http://127.0.0.1:4100 ", "[::1]:3425", "localhost:3425"]) {
-      expect(validateMagpieEndpoint(value)).toBe(value.trim());
+  it("accepts supported loopback forms and only an empty string clears", () => {
+    for (const value of ["127.0.0.1:3425", "http://127.0.0.1:4100", "[::1]:3425", "localhost:3425"]) {
+      expect(validateMagpieEndpoint(value)).toBe(value);
     }
-    expect(validateMagpieEndpoint("   ")).toBeNull();
+    expect(validateMagpieEndpoint("")).toBeNull();
     expect(endpointSourceLabel("Custom")).toBe("自定义配置");
     expect(endpointSourceLabel("Environment")).toBe("MAGPIE_ADDR");
   });
@@ -209,6 +209,7 @@ describe("Magpie endpoint configuration", () => {
       "192.168.0.1:3425", "0.0.0.0:3425", "https://127.0.0.1:3425",
       "127.0.0.1", "127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:3425/path",
       "127.0.0.1:3425?x=1", "user@127.0.0.1:3425", "[::1]3425",
+      " 127.0.0.1:3425", "127.0.0.1:3425 ", "\t127.0.0.1:3425", "127.0.0.1:3425\n", "   ",
     ]) {
       expect(() => validateMagpieEndpoint(value)).toThrow();
     }
