@@ -337,7 +337,7 @@ impl Input {
                 return Err(ErrorCode::Denied);
             }
             (
-                "Translate only the selection field. Context is read-only. Use glossary [source, target] pairs where applicable to the target language. Copy every ⟦PXn⟧ token literally, once, in the original order. Preserve controlled <b>...</b> and <i>...</i> formatting, or the legacy PDFX bold and italic markers, in balanced pairs. Never include context tokens, scripts, or arbitrary HTML.",
+                "Translate only the selection field. Context is read-only. Use glossary [source, target] pairs where applicable to the target language. Copy every ⟦PXn⟧ token literally, once, in the original order. Preserve controlled <b>...</b> and <i>...</i> formatting in balanced pairs. Keep inline math commands and inequalities intact. Never include context tokens, scripts, or arbitrary HTML.",
                 json!({"selection":shield.masked,"glossary":terms,"context":Shield::new(&self.preview.context,"CTX").masked}),
             )
         };

@@ -3,7 +3,7 @@
 export function pageFixture(packet, geometryVersion, route) {
   const ink = [[.09,.07,.91,.096], [.09,.14,.46,.156], [.54,.14,.91,.156], [.09,.38,.91,.398]];
   const english = ["Learning from scientific papers", "We train the model.", "The results improve.", "Figure 1. Accuracy across training epochs."];
-  const chinese = ["<strong>从科学论文中学习</strong> <em>样本</em>", "我们使用合成语料训练模型，保留句子、公式和参考文献。".repeat(7), "实验结果有所改善。", "图 1. 不同训练轮次下的准确率。"];
+  const chinese = ["<b>从科学论文中学习</b> <i>样本</i> \\(S\\) x < y", "我们使用合成语料训练模型，保留句子、公式和参考文献。".repeat(7), "实验结果有所改善。", "图 1. 不同训练轮次下的准确率。"];
   const storage = new Map();
   const requests = [], plans = [], pending = [], cancelled = [];
   let fail = true, peak = 0, probes = 0, hold = false;

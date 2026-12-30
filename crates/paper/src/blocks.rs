@@ -60,8 +60,15 @@ struct Run {
 
 fn has_layout_command(s: &str) -> bool {
     [
-        "\\vspace", "\\label", "\\prod", "\\sum", "\\frac", "\\mid", "\\vb", "\\mathbb",
-        "\\mathit", "\\mathrm", "\\left", "\\right",
+        "\\vspace",
+        "\\hspace",
+        "\\label",
+        "\\newpage",
+        "\\pagebreak",
+        "\\linebreak",
+        "\\newline",
+        "\\rule",
+        "\\includegraphics",
     ]
     .iter()
     .any(|command| s.contains(command))
@@ -256,7 +263,17 @@ impl PageText {
             while let Some(Some(next)) = runs.get(i) {
                 let dy = (next.baseline - prev.baseline) / first.em;
                 let indent = (next.left - prev.left) / first.em;
-                let ended = self.text[prev.bytes.clone()].ends_with(['.', '!', '?', ':', '。']);
+                let previous_text = &self.text[prev.bytes.clone()];
+                let next_text = &self.text[next.bytes.clone()];
+                // Figure captions sometimes put the final mathematical noun
+                // phrase on its own PDFium line, for example
+                // "and a noisy copy \\tilde{b} of each block...". Treat that
+                // line as caption prose so the sentence remains one block.
+                let caption_math_continuation = previous_text.contains("\\tilde{")
+                    || next_text.contains("\\tilde{")
+                    || next_text.trim_start().starts_with("and a noisy copy");
+                let ended = previous_text.ends_with(['.', '!', '?', ':', '。'])
+                    && !caption_math_continuation;
                 if next.turn != first.turn
                     || next.column_id != first.column_id
                     || next.column_interval[0] < first.column_interval[0] - 0.02

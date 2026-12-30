@@ -70,11 +70,16 @@ impl Store {
             .recursive(true)
             .create(dir)
             .map_err(|_| rusqlite::Error::InvalidPath(dir.into()))?;
-        let meta = dir
+        // macOS exposes /tmp through /private/tmp. Canonicalize only after
+        // creating the requested directory so symlinked ancestors work while
+        // the final cache directory still receives the permission check.
+        let canonical_dir =
+            fs::canonicalize(dir).map_err(|_| rusqlite::Error::InvalidPath(dir.into()))?;
+        let meta = canonical_dir
             .symlink_metadata()
-            .map_err(|_| rusqlite::Error::InvalidPath(dir.into()))?;
+            .map_err(|_| rusqlite::Error::InvalidPath(canonical_dir.clone()))?;
         if !meta.is_dir() {
-            return Err(rusqlite::Error::InvalidPath(dir.into()));
+            return Err(rusqlite::Error::InvalidPath(canonical_dir));
         }
         #[cfg(unix)]
         {
@@ -83,7 +88,7 @@ impl Store {
                 return Err(rusqlite::Error::InvalidPath(dir.into()));
             }
         }
-        let path = dir.join("cache.sqlite");
+        let path = canonical_dir.join("cache.sqlite");
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -270,4 +275,35 @@ fn digest_bytes(key: &str, data: &[u8]) -> Vec<u8> {
     digest.update(key);
     digest.update(data);
     digest.finalize().to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Store;
+    use std::{
+        fs,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    #[cfg(unix)]
+    #[test]
+    fn connect_accepts_symlinked_tmp_ancestor_and_initializes_sqlite() {
+        use std::os::unix::fs::symlink;
+        let id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("pdfx-cache-{id}"));
+        let real = root.join("private");
+        let alias = root.join("tmp");
+        fs::create_dir_all(&real).unwrap();
+        symlink(&real, &alias).unwrap();
+        let dir = alias.join("nested");
+        let db = Store::connect(&dir).unwrap();
+        db.execute("CREATE TABLE IF NOT EXISTS probe(value TEXT)", [])
+            .unwrap();
+        assert!(real.join("nested/cache.sqlite").metadata().unwrap().len() > 0);
+        drop(db);
+        let _ = fs::remove_dir_all(root);
+    }
 }

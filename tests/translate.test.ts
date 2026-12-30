@@ -44,6 +44,7 @@ describe("controlled translation", () => {
     expect(markup).toContain("<strong>粗<em>斜</em></strong>");
     expect(plainInlineText("[[PDFX_BOLD_OPEN]]文本[[PDFX_BOLD_CLOSE]]")).toBe("文本");
     expect(parseInlineMarkup("[[PDFX_BOLD_OPEN]]漏闭")).toBe("漏闭");
+    expect(plainInlineText("尾部 \\(" )).toBe("尾部 ");
   });
   it("normalizes drifted markers, markdown and inline math without exposing HTML", () => {
     const markup = renderToStaticMarkup(createElement("p", null,
@@ -55,6 +56,17 @@ describe("controlled translation", () => {
     expect(markup).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
     expect(markup).not.toContain("PDF_BOLD");
     expect(markup).not.toContain("$x_i");
+  });
+  it("renders the live b/i protocol and keeps inequalities and math fragments in DOM nodes", () => {
+    const markup = renderToStaticMarkup(createElement("p", null,
+      parseInlineMarkup("<b>粗</b> <i>斜</i> x < y, 0 < t < 1 \\(,\\) \\(−\\) \\(S\\)\\(−\\)")));
+    expect(markup).toContain("<strong>粗</strong>");
+    expect(markup).toContain("<em>斜</em>");
+    expect(markup.match(/class=\"katex\"/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(markup).not.toContain("\\(");
+    expect(markup).not.toContain("\\)");
+    expect(markup).toContain("x &lt; y");
+    expect(markup).toContain("0 &lt; t &lt; 1");
   });
   it("previews only registered selection IDs and never sends on selection", async () => {
     const selection = selectionFor(doc, [pill, { ...pill, id: "text_2" }]);

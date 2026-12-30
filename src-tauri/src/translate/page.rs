@@ -3,10 +3,10 @@
 use super::*;
 use pdfx_pdf_worker::Paragraph;
 
-const BOLD_OPEN: &str = "[[PDFX_BOLD_OPEN]]";
-const BOLD_CLOSE: &str = "[[PDFX_BOLD_CLOSE]]";
-const ITALIC_OPEN: &str = "[[PDFX_ITALIC_OPEN]]";
-const ITALIC_CLOSE: &str = "[[PDFX_ITALIC_CLOSE]]";
+const BOLD_OPEN: &str = "<b>";
+const BOLD_CLOSE: &str = "</b>";
+const ITALIC_OPEN: &str = "<i>";
+const ITALIC_CLOSE: &str = "</i>";
 
 fn marked_source(paragraph: &Paragraph) -> String {
     let mut out = String::with_capacity(paragraph.source.len() + paragraph.styles.len() * 24);
@@ -20,9 +20,17 @@ fn marked_source(paragraph: &Paragraph) -> String {
         if style.math {
             // Math is shielded as a whole expression. Style markers are
             // deliberately omitted because formulas must survive byte-for-byte.
-            out.push_str(r"\(");
-            out.push_str(text);
-            out.push_str(r"\)");
+            // A PDFium math flag occasionally lands on an isolated comma or
+            // sentence mark at a run boundary. Keep ordinary punctuation as
+            // prose so it cannot become a standalone formula node.
+            let math = text.trim();
+            if math.is_empty() || math.chars().all(|ch| ",.;:!?，。；：！？".contains(ch)) {
+                out.push_str(text);
+            } else {
+                out.push_str(r"\(");
+                out.push_str(text);
+                out.push_str(r"\)");
+            }
         } else {
             if style.bold {
                 out.push_str(BOLD_OPEN);
@@ -199,4 +207,53 @@ pub(crate) async fn translate_block(
     .await
     .map_err(|_| ErrorCode::IoFailed)??;
     publish(host, runtime, library.inner().clone(), prepared, on_event).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marked_source_uses_live_tags_and_preserves_math_fragments() {
+        let paragraph = Paragraph {
+            source: "Bold italic S − ,".into(),
+            context: String::new(),
+            bbox: [0., 0., 1., 1.],
+            lines: vec![[0., 0., 1., 0.1]],
+            limits: vec![],
+            turn: 0,
+            column_id: 0,
+            column_interval: [0., 1.],
+            heading: false,
+            styles: vec![
+                pdfx_pdf_worker::InlineStyle {
+                    start: 0,
+                    end: 4,
+                    bold: true,
+                    italic: false,
+                    math: false,
+                },
+                pdfx_pdf_worker::InlineStyle {
+                    start: 5,
+                    end: 11,
+                    bold: false,
+                    italic: true,
+                    math: false,
+                },
+                pdfx_pdf_worker::InlineStyle {
+                    start: 12,
+                    end: 17,
+                    bold: false,
+                    italic: false,
+                    math: true,
+                },
+            ],
+        };
+        let source = marked_source(&paragraph);
+        assert!(source.contains("<b>Bold</b>"));
+        assert!(source.contains("<i>italic</i>"));
+        assert!(source.contains(r"\(S −\)"));
+        assert!(source.ends_with(" ,"));
+        assert!(!source.contains("PDFX_BOLD") && !source.contains("PDFX_ITALIC"));
+    }
 }

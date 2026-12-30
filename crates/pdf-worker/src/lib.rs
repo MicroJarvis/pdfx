@@ -13,6 +13,6 @@ pub fn sha256(bytes: &[u8]) -> String {
 }
 
 mod process;
-pub use pdfx_paper::Paragraph;
 pub use pdfx_paper::academic::AcademicIndex;
+pub use pdfx_paper::{InlineStyle, Paragraph};
 pub use supervisor::{Action, Document, IndexStatus, Outcome, Output, Supervisor, read_snapshot};

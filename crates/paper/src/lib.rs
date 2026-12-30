@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 mod blocks;
-pub use blocks::Paragraph;
+pub use blocks::{InlineStyle, Paragraph};
 mod excerpt;
 mod quality;
 pub use quality::{Diagnostic, OcrProvider, PageKind, suspicious};
@@ -397,6 +397,26 @@ mod tests {
         assert!(blocks[0].styles.iter().any(|s| s.bold));
         assert!(blocks[0].styles.iter().any(|s| s.italic));
         assert!(blocks[0].styles.iter().any(|s| s.math));
+    }
+
+    #[test]
+    fn figure_caption_math_continuation_stays_in_one_paragraph() {
+        let page = layout(&[
+            (
+                "Figure 3. Inference is improved by matching each block.",
+                40,
+                100,
+            ),
+            (
+                "and a noisy copy \\tilde{b} of each block to match inference better.",
+                40,
+                114,
+            ),
+        ])
+        .finish(&Context::default());
+        let blocks = page.translation_blocks([600., 800.]);
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].source.contains("\\tilde{b}"));
     }
 
     #[test]

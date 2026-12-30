@@ -90,12 +90,26 @@ function parseSafeHtml(html: string): ReactNode {
   return root.children;
 }
 
-function inlineMath(text: string): Array<{ start: number; end: number; expression: string }> {
-  const result: Array<{ start: number; end: number; expression: string }> = [];
+function inlineMath(text: string): Array<{ start: number; end: number; expression: string; plain?: string }> {
+  const result: Array<{ start: number; end: number; expression: string; plain?: string }> = [];
   const pattern = /\\\(([^\n]*?)\\\)|\$([^$\n]+?)\$/g;
   for (const match of text.matchAll(pattern)) {
     if (match.index === undefined || match[0].startsWith("$$")) continue;
-    result.push({ start: match.index, end: match.index + match[0].length, expression: match[1] ?? match[2]! });
+    const expression = match[1] ?? match[2]!;
+    const significant = expression.trim();
+    if (!significant) continue;
+    if (/^[,.;:!?，。；：！？]+$/.test(significant)) {
+      result.push({ start: match.index, end: match.index + match[0].length, expression: "", plain: significant });
+      continue;
+    }
+    const previous = result.at(-1);
+    const between = previous ? text.slice(previous.end, match.index) : "";
+    if (previous && !previous.plain && /^\s*$/.test(between)) {
+      previous.end = match.index + match[0].length;
+      previous.expression += between + expression;
+      continue;
+    }
+    result.push({ start: match.index, end: match.index + match[0].length, expression });
   }
   return result;
 }
@@ -105,6 +119,7 @@ export function plainInlineText(text: string) {
     .replace(INLINE_MARKER, "")
     .replace(/<\/?(?:b|strong|i|em)>|\*\*(?=\S)|(?<=\S)\*\*/gi, "")
     .replace(/\\\(([^\n]*?)\\\)|\$([^$\n]+?)\$/g, (_, a, b) => a ?? b ?? "")
+    .replace(/\\[()]/g, "")
     .replace(/\u00ad/g, "");
 }
 
@@ -116,7 +131,7 @@ export function parseInlineMarkup(text: string): ReactNode {
   const append = (value: ReactNode) => (stack.at(-1) ?? root).children.push(value);
   const tokens = /(?:\[\[?\s*PDF(?:X)?[_ -]?(?:BOLD|ITALIC)[_ -]?(?:OPEN|CLOSE)\]?\]?|PDF(?:X)?[_ -]?(?:BOLD|ITALIC)[_ -]?(?:OPEN|CLOSE))|<\/?(?:b|strong|i|em)>|\*\*/gi;
   const math = inlineMath(text);
-  type InlineEvent = { start: number; end: number; value: string; math?: { expression: string } };
+  type InlineEvent = { start: number; end: number; value: string; math?: { expression: string; plain?: string } };
   const events: InlineEvent[] = [...text.matchAll(tokens)].map(match => ({ start: match.index!, end: match.index! + match[0].length, value: match[0] }))
     .concat(math.map(item => ({ start: item.start, end: item.end, value: text.slice(item.start, item.end), math: item })))
     .sort((a, b) => a.start - b.start || b.end - a.end);
@@ -125,7 +140,7 @@ export function parseInlineMarkup(text: string): ReactNode {
     if (event.start > cursor) append(text.slice(cursor, event.start));
     const mathEvent = "math" in event ? event.math : undefined;
     if (mathEvent) {
-      append(katexNode(mathEvent.expression, `math-${event.start}`));
+      append(mathEvent.plain ?? katexNode(mathEvent.expression, `math-${event.start}`));
       cursor = event.end;
       continue;
     }
@@ -397,8 +412,10 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
     const sample = () => setPaper(paperColors(page, lines.map(line => line.ink), vertical));
     sample();
     const observer = new MutationObserver(sample);
-    observer.observe(page, { attributes: true, attributeFilter: ["data-view"], subtree: true });
-    return () => observer.disconnect();
+    observer.observe(page, { attributes: true, attributeFilter: ["data-view", "width", "height"], childList: true, subtree: true });
+    const resize = new ResizeObserver(sample);
+    resize.observe(page);
+    return () => { observer.disconnect(); resize.disconnect(); };
   }, [lines, vertical]);
   const weight = block.heading ? 600 : 400;
   const horizontalFlow = !vertical && lines.length > 1 && !block.heading && block.columnId !== 255;
@@ -425,7 +442,7 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
     const ctx = document.createElement("canvas").getContext("2d")!;
     const availableWidth = Math.max(1, safeRight - safeLeft);
     const availableHeight = Math.max(1, safeBottom - safeTop);
-    const lineHeight = Math.max(fit.size * 1.12, 1);
+    const lineHeight = Math.max(fit.size * 1.36, 1);
     const capacity = Math.max(1, Math.floor(availableHeight / lineHeight));
     const words = plainInlineText(text).replace(/\s+/g, " ").trim().split(" ").filter(Boolean)
       .flatMap(word => /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(word) ? Array.from(word) : [word]);
@@ -436,13 +453,13 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
     };
     let low = 1;
     let high = Math.max(1, Math.min(availableHeight * .97, fit.size * 1.35));
-    if (!measure(low)) return { size: low, lineHeight: Math.max(low * 1.12, 1), overflow: true };
+    if (!measure(low)) return { size: low, lineHeight: Math.max(low * 1.36, 1), overflow: true };
     for (let i = 0; i < 12; i++) {
       const middle = (low + high) / 2;
       if (measure(middle)) low = middle;
       else high = middle;
     }
-    return { size: low, lineHeight: Math.max(low * 1.12, 1), overflow: false };
+    return { size: low, lineHeight: Math.max(low * 1.36, 1), overflow: false };
   }, [fit.size, safeBottom, safeLeft, safeRight, safeTop, text, weight]);
   // A narrow seam can only join two painted lines in the same paragraph.
   // Leave the ragged ends, missing tiles, and any intervening rules intact.
@@ -462,15 +479,38 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
     return w>0 && h>0 && <div className="page-mask" key={i}
       style={{ background: color, left, top, width: w, height: h }} />;
   });
+  const [flowSize, setFlowSize] = useState<number>();
   const firstVisible = paper.findIndex((ink, i) => ink && (!streaming || fit.lines[i]));
-  const originX = Math.min(...lines.map(line => line.x), safeLeft);
-  const originY = Math.min(...lines.map(line => line.y), safeTop);
+  const inkLeft = Math.min(...lines.map(line => line.x));
+  const inkTop = Math.min(...lines.map(line => line.y));
   const inkRight = Math.max(...lines.map(line => line.x + line.w));
   const inkBottom = Math.max(...lines.map(line => line.y + line.h));
-  const flowWidth = Math.max(1, safeRight - originX, inkRight - originX);
-  const flowLineHeight = Math.max(fit.size * 1.12, 1);
+  const originX = Math.max(inkLeft, safeLeft);
+  const originY = Math.max(inkTop, safeTop);
+  const flowWidth = Math.max(1, Math.min(inkRight, safeRight) - originX);
+  const flowLineHeight = Math.max((flowSize ?? fit.size) * 1.36, 1);
   const requiredFlowHeight = Math.max(...lines.map(line => line.y - originY + Math.max(line.h, flowLineHeight)));
-  const flowHeight = Math.max(1, safeBottom - originY, inkBottom - originY, requiredFlowHeight);
+  const flowHeight = Math.max(1, Math.min(inkBottom, safeBottom) - originY, requiredFlowHeight);
+  const masksReady = lines.length > 0 && lines.every((_, i) => Boolean(paper[i]));
+  const flowBackground = masksReady && paper.every(sample => sample?.background === paper[0]?.background)
+    ? paper[0]?.background : undefined;
+  useLayoutEffect(() => {
+    if (!horizontalFlow) {
+      setFlowSize(undefined);
+      return;
+    }
+    const node = root.current?.querySelector<HTMLElement>(".page-flow-text");
+    if (!node) return;
+    let size = flowFit.size;
+    for (let i = 0; i < 24 && node.scrollHeight > node.clientHeight + 0.5 && size > 1; i++) {
+      size = Math.max(1, size * 0.96);
+      node.style.fontSize = `${size}px`;
+      node.style.lineHeight = `${Math.max(size * 1.36, 1)}px`;
+    }
+    setFlowSize(previous => previous === undefined || Math.abs(previous - size) > 0.05 ? size : previous);
+  }, [flowFit.size, horizontalFlow, text, flowWidth, flowHeight]);
+  const renderedFlowSize = flowSize ?? flowFit.size;
+  const renderedFlowLineHeight = Math.max(renderedFlowSize * 1.36, 1);
   const masks = lines.map(({ x, y, w, h }, i) => paper[i] && (!streaming || fit.lines[i]) &&
     <div key={i} className="page-mask" style={{ background: paper[i].background,
       left: horizontalFlow ? x - originX : x, top: horizontalFlow ? y - originY : y, width: w, height: h }} />);
@@ -484,14 +524,15 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
     data-flow={horizontalFlow} style={{ left: horizontalFlow ? originX : undefined, top: horizontalFlow ? originY : undefined,
       width: horizontalFlow ? flowWidth : undefined, height: horizontalFlow ? flowHeight : undefined }}>
     {horizontalFlow ? <>
+      {flowBackground && <div className="page-mask page-flow-mask" style={{ background: flowBackground, left: 0, top: 0, width: flowWidth, height: flowHeight }} />}
       {seamsRelative}{masks}
-      <button className="page-ink page-flow" title={text} onClick={() => dialog.current?.showModal()}
+      {masksReady && <button className="page-ink page-flow" title={text} onClick={() => dialog.current?.showModal()}
         aria-label={text} style={{ left: 0, top: 0, width: flowWidth, minHeight: flowHeight, height: flowHeight,
           color: paper[firstVisible]?.color ?? "#171b1b", fontSize: fit.size }}>
         <span className="page-flow-text" style={{ width: flowWidth, minHeight: flowHeight, maxHeight: flowHeight,
-          fontSize: flowFit.size, lineHeight: `${flowFit.lineHeight}px`, fontWeight: weight,
-          whiteSpace: contiguous ? "normal" : "nowrap", overflow: "hidden" }}>{parseInlineMarkup(text)}</span>
-      </button>
+          fontSize: renderedFlowSize, lineHeight: `${renderedFlowLineHeight}px`, fontWeight: weight,
+          whiteSpace: contiguous ? "normal" : "nowrap", overflow: "visible" }}>{parseInlineMarkup(text)}</span>
+      </button>}
     </> : <>
       {seams}{masks}{lines.map(({ x, y, w, h, length, room }, i) => !paper[i] || (streaming && !fit.lines[i]) ? null :
         <button key={i} className="page-ink page-single" title={text} onClick={() => dialog.current?.showModal()}

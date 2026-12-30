@@ -214,12 +214,29 @@ fn contaminated_legacy_markup_cache_is_invalidated_and_new_markup_is_canonical()
         )
         .unwrap();
     let fresh = lib.lookup(&b, false).unwrap();
-    assert!(fresh.cached.is_none());
+    assert_eq!(fresh.cached.as_deref(), Some("<strong>旧污染</strong>"));
     lib.store_translation(&b, &fresh, "[[PDF_BOLD_OPEN]]粗[[PDF_BOLD_CLOSE]]")
         .unwrap();
     let canonical = lib.lookup(&b, false).unwrap().cached.unwrap();
     assert_eq!(canonical, "<strong>粗</strong>");
     assert!(!canonical.contains("PDFX_BOLD"));
+}
+
+#[test]
+fn flow_markup_accepts_inline_math_rejects_layout_and_balances_html() {
+    assert!(!invalid_flow_translation(
+        "<b>粗</b> <i>斜</i> x < y, 0 < t < 1 \\(\\frac{S}{T}\\)"
+    ));
+    assert!(!invalid_flow_translation(
+        "\\(\\sum_i x_i\\) \\(\\prod_j y_j\\) \\(\\left|x\\right|\\)"
+    ));
+    assert!(invalid_flow_translation("<strong>漏闭"));
+    assert!(invalid_flow_translation("<script>alert(1)</script>"));
+    assert!(invalid_flow_translation("\\vspace{1em}"));
+    assert_eq!(
+        sanitize_translation_markup("<b>粗</b><i>斜</i> [[PDFX_BOLD_OPEN]]旧[[PDFX_BOLD_CLOSE]]"),
+        "<strong>粗</strong><em>斜</em> <strong>旧</strong>"
+    );
 }
 
 #[test]

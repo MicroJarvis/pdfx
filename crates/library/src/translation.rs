@@ -107,7 +107,32 @@ pub fn sanitize_translation_markup(text: &str) -> String {
         output = output.replace(marker, replacement);
         output = output.replace(&marker.to_ascii_lowercase(), replacement);
     }
-    output
+    let mut canonical = String::with_capacity(output.len());
+    let mut cursor = 0;
+    while let Some(relative) = output[cursor..].find('<') {
+        let start = cursor + relative;
+        canonical.push_str(&output[cursor..start]);
+        let Some(relative_end) = output[start..].find('>') else {
+            canonical.push_str(&output[start..]);
+            cursor = output.len();
+            break;
+        };
+        let end = start + relative_end + 1;
+        let tag = &output[start..end];
+        let normalized = match tag.to_ascii_lowercase().as_str() {
+            "<b>" => Some("<strong>"),
+            "</b>" => Some("</strong>"),
+            "<i>" => Some("<em>"),
+            "</i>" => Some("</em>"),
+            _ => None,
+        };
+        canonical.push_str(normalized.unwrap_or(tag));
+        cursor = end;
+    }
+    if cursor < output.len() {
+        canonical.push_str(&output[cursor..]);
+    }
+    canonical
 }
 
 fn has_inline_marker(text: &str) -> bool {
@@ -124,27 +149,45 @@ fn strict_flow_key(model_key: &str) -> bool {
 
 fn has_raw_layout_command(text: &str) -> bool {
     [
-        "\\vspace", "\\label", "\\prod", "\\sum", "\\frac", "\\mid", "\\vb", "\\mathbb",
-        "\\mathit", "\\mathrm", "\\left", "\\right",
+        "\\vspace",
+        "\\hspace",
+        "\\label",
+        "\\newpage",
+        "\\pagebreak",
+        "\\linebreak",
+        "\\newline",
+        "\\rule",
+        "\\includegraphics",
     ]
     .iter()
     .any(|command| text.contains(command))
 }
 
 fn invalid_flow_translation(text: &str) -> bool {
+    let text = sanitize_translation_markup(text);
     if text.trim().is_empty()
         || text.contains("[[[")
         || text.contains("]]]")
         || text.contains('⟦')
-        || has_inline_marker(text)
-        || has_raw_layout_command(text)
+        || has_inline_marker(&text)
+        || has_raw_layout_command(&text)
     {
         return true;
     }
     let mut strong = 0_i32;
     let mut italic = 0_i32;
-    let mut rest = text;
+    let mut rest = text.as_str();
     while let Some(start) = rest.find('<') {
+        let after = &rest[start + 1..];
+        let tag_start = after.strip_prefix('/').unwrap_or(after);
+        if !tag_start
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphabetic())
+        {
+            rest = &rest[start + 1..];
+            continue;
+        }
         let Some(end) = rest[start..].find('>') else {
             return true;
         };
@@ -154,6 +197,8 @@ fn invalid_flow_translation(text: &str) -> bool {
             "</strong>" => strong -= 1,
             "<em>" => italic += 1,
             "</em>" => italic -= 1,
+            "<script>" | "</script>" | "<img>" | "</img>" | "<iframe>" | "</iframe>" | "<svg>"
+            | "</svg>" => return true,
             _ => return true,
         }
         if strong < 0 || italic < 0 {
@@ -458,10 +503,11 @@ impl PaperLibrary {
                             block.source,
                             summary(&terms)
                         ],
-                        |row| row.get(0),
+                        |row| row.get::<_, String>(0),
                     )
                     .optional()
                     .map_err(io)?;
+                let exact = exact.map(|text| sanitize_translation_markup(&text));
                 if exact.as_deref().is_some_and(|text| {
                     strict_flow_key(block.model_key.as_str()) && invalid_flow_translation(text)
                         || !strict_flow_key(block.model_key.as_str()) && has_inline_marker(text)
@@ -490,10 +536,11 @@ impl PaperLibrary {
                                 block.source,
                                 summary(&terms)
                             ],
-                            |row| row.get(0),
+                            |row| row.get::<_, String>(0),
                         )
                         .optional()
                         .map_err(io)?;
+                    let fallback = fallback.map(|text| sanitize_translation_markup(&text));
                     if fallback.as_deref().is_some_and(|text| {
                         strict_flow_key(block.model_key.as_str()) && invalid_flow_translation(text)
                             || !strict_flow_key(block.model_key.as_str()) && has_inline_marker(text)
@@ -542,10 +589,10 @@ impl PaperLibrary {
         {
             return Err(ErrorCode::Conflict);
         }
-        if strict_flow_key(block.model_key.as_str()) && invalid_flow_translation(text) {
+        let text = sanitize_translation_markup(text);
+        if strict_flow_key(block.model_key.as_str()) && invalid_flow_translation(&text) {
             return Err(ErrorCode::ProtocolError);
         }
-        let text = sanitize_translation_markup(text);
         // Validate the incoming response before replacing the existing row.
         // A malformed stream must leave a previously valid offline result
         // available for lookup.

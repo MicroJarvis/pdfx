@@ -645,6 +645,56 @@ it.runIf(chrome)("leaves a run spanning two background colors uncovered even wit
     expect(await count()).toBe(before-1);
   }, "?pages")), 30000);
 
+it.runIf(chrome)("v1 UX7 stage three keeps live markup, math and masks stable through three zooms", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ evaluate, resize, pointer }) => {
+    await resize(1360, 900);
+    await pointer(".translation-modes button:nth-child(2)");
+    await evaluate("new Promise(resolve => setTimeout(resolve, 420))");
+    const inspect = () => evaluate(`(() => {
+      const page = document.querySelector('main.viewport section[data-page="0"]');
+      const inks = [...page.querySelectorAll('.page-ink')];
+      const masks = [...page.querySelectorAll('.page-mask')];
+      const covered = inks.every(ink => {
+        const r = ink.getBoundingClientRect();
+        return masks.some(mask => { const m = mask.getBoundingClientRect();
+          return m.left <= (r.left+r.right)/2 && m.right >= (r.left+r.right)/2 &&
+            m.top <= (r.top+r.bottom)/2 && m.bottom >= (r.top+r.bottom)/2 &&
+            getComputedStyle(mask).backgroundColor !== 'rgba(0, 0, 0, 0)'; });
+      });
+      return { zoom:+document.querySelector('main.viewport').dataset.zoom,
+        raw:[...document.querySelectorAll('.page-ink')].some(n => /\\\\[()]/.test(n.textContent)),
+        strong:page.querySelectorAll('.page-ink strong').length,
+        em:page.querySelectorAll('.page-ink em').length,
+        math:page.querySelectorAll('.page-ink .katex').length,
+        masks:masks.length, covered,
+        overflow:[...inks].filter(n => { const r=n.getBoundingClientRect(), p=page.getBoundingClientRect();
+          return r.left<p.left-1 || r.right>p.right+1 || r.top<p.top-1 || r.bottom>p.bottom+1; }).length };
+    })()`);
+    const initial = await inspect();
+    expect(initial.strong).toBeGreaterThan(0);
+    expect(initial.em).toBeGreaterThan(0);
+    expect(initial.math).toBeGreaterThan(0);
+    expect(initial.raw).toBe(false);
+    expect(initial.masks).toBeGreaterThan(0);
+    expect(initial.covered).toBe(true);
+    expect(initial.overflow).toBe(0);
+    for (let i=0; i<5; i++) { await pointer('[aria-label="缩小"]'); await evaluate('new Promise(resolve => setTimeout(resolve, 80))'); }
+    for (const state of [await inspect()]) {
+      expect(state.zoom).toBeGreaterThan(0.2);
+      expect(state.overflow).toBe(0);
+      expect(state.raw).toBe(false);
+      expect(state.covered).toBe(true);
+    }
+    await pointer('.translation-modes button:nth-child(3)');
+    await evaluate("new Promise(resolve => setTimeout(resolve, 420))");
+    const dual = await evaluate(`(() => [...document.querySelectorAll('.viewport')].map(view => ({
+      label:view.getAttribute('aria-label'), masks:view.querySelectorAll('.page-mask').length,
+      ink:view.querySelectorAll('.page-ink').length,
+      opaque:[...view.querySelectorAll('.page-mask')].every(n => getComputedStyle(n).backgroundColor !== 'rgba(0, 0, 0, 0)')
+    })) )()`);
+    expect(dual.filter(p => p.label === 'PDF 原址译文').every(p => p.ink > 0 && p.masks > 0 && p.opaque)).toBe(true);
+  }, "?pages")), 60000);
+
 // Rebuild native evidence each run. No checked-in PDF, bitmap or expected block list.
 const nativeBrowser = it.runIf(chrome && process.platform === "darwin" && process.arch === "arm64");
 nativeBrowser("preserves real PDFium chart pixels in both translation modes at all four rotations",
