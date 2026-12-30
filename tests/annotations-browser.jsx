@@ -39,6 +39,8 @@ window.__TAURI_INTERNALS__ = {
         return packet(key, { name: paper.fileName, docHandle: "doc-" + (++epoch), docId, pages, pageCount: 4, lastPageIndex: 0 });
       }
       case "paper_library_list": return papers;
+      case "paper_library_archive_root": return "/tmp/pdfx-library";
+      case "paper_library_open_archive": return;
       case "paper_library_directories": return [];
       case "paper_library_save_state": return;
       case "paper_library_load_state": return null;

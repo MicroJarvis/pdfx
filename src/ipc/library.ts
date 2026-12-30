@@ -27,6 +27,14 @@ export async function listPapers(): Promise<PaperRecord[]> {
   return invoke<PaperRecord[]>("paper_library_list");
 }
 
+export async function libraryArchiveRoot(): Promise<string> {
+  return invoke<string>("paper_library_archive_root");
+}
+
+export async function openLibraryArchive(): Promise<void> {
+  await invoke("paper_library_open_archive");
+}
+
 export async function setPaperTitle(docId: DocId, title: string): Promise<void> {
   await invoke("paper_library_set_title", { docId, title });
 }

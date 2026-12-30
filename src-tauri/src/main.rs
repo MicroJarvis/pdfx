@@ -32,7 +32,6 @@ mod grounding;
 mod installation;
 mod library_watch;
 mod translate;
-mod zotero;
 use grounding::{GroundingEvidence, GroundingSnapshot, valid_evidence_id};
 
 #[cfg(all(reader_trace, debug_assertions))]
@@ -3337,24 +3336,47 @@ async fn paper_library_directories(
 }
 
 #[tauri::command]
+fn paper_library_archive_root(
+    window: WebviewWindow,
+    library: State<'_, PaperLibrary>,
+) -> Result<String, ErrorCode> {
+    authorize(&window)?;
+    library
+        .archive_root()
+        .ok_or(ErrorCode::IoFailed)
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn paper_library_open_archive(
+    window: WebviewWindow,
+    library: State<'_, PaperLibrary>,
+) -> Result<(), ErrorCode> {
+    authorize(&window)?;
+    let root = library.archive_root().ok_or(ErrorCode::IoFailed)?;
+    let status = if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(&root).status()
+    } else if cfg!(target_os = "windows") {
+        std::process::Command::new("explorer").arg(&root).status()
+    } else {
+        std::process::Command::new("xdg-open").arg(&root).status()
+    }
+    .map_err(|_| ErrorCode::IoFailed)?;
+    status.success().then_some(()).ok_or(ErrorCode::IoFailed)
+}
+
+#[tauri::command]
 async fn paper_library_pick_directory(
     window: WebviewWindow,
     library: State<'_, PaperLibrary>,
 ) -> Result<Vec<PaperRecord>, ErrorCode> {
     authorize(&window)?;
-    #[cfg(all(debug_assertions, feature = "reader-smoke"))]
-    let grant = zotero_fixture().map(|p| p.join("local"));
-    #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
-    let grant = None;
-    let path = match grant {
-        Some(path) => path,
-        None => rfd::AsyncFileDialog::new()
-            .pick_folder()
-            .await
-            .ok_or(ErrorCode::Cancelled)?
-            .path()
-            .to_owned(),
-    };
+    let path = rfd::AsyncFileDialog::new()
+        .pick_folder()
+        .await
+        .ok_or(ErrorCode::Cancelled)?
+        .path()
+        .to_owned();
     library_watch::background(&library, move |store| {
         store.add_directory(&path)?;
         store.scan_watched()?;
@@ -3474,24 +3496,6 @@ fn access_fixture() -> Option<String> {
 }
 
 #[cfg(all(debug_assertions, feature = "reader-smoke"))]
-fn zotero_fixture() -> Option<std::path::PathBuf> {
-    if std::env::var("PDFX_SMOKE_FIXTURE").as_deref() != Ok("zotero") {
-        return None;
-    }
-    let path = std::path::PathBuf::from(std::env::var_os("PDFX_SMOKE_ROOT").expect("fixture root"));
-    assert!(
-        path.parent() == Some(std::env::temp_dir().canonicalize().unwrap().as_path())
-            && path.canonicalize().is_ok_and(|canonical| canonical == path)
-            && path
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("pdfx-z7-")
-    );
-    Some(path)
-}
-
-#[cfg(all(debug_assertions, feature = "reader-smoke"))]
 fn smoke_path() -> std::path::PathBuf {
     use std::sync::atomic::{AtomicBool, Ordering};
     static FIRST: AtomicBool = AtomicBool::new(true);
@@ -3532,7 +3536,6 @@ async fn open_document(
     library: State<'_, PaperLibrary>,
     key: Envelope,
     doc_id: Option<String>,
-    attachment: Option<String>,
 ) -> Result<Response, ErrorCode> {
     authorize(&window)?;
     Cursor::new(&key)?;
@@ -3540,16 +3543,13 @@ async fn open_document(
         return Err(ErrorCode::StaleHandle);
     }
     #[cfg(all(debug_assertions, feature = "reader-smoke"))]
-    let grant = zotero_fixture().is_none().then(smoke_path);
+    let grant = Some(smoke_path());
     #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
     let grant = installation::enabled()
         .then(installation::fixture)
         .transpose()?;
     let expected_doc_id = doc_id.map(DocId::try_from).transpose()?;
-    let authorized = if let Some(expected) = expected_doc_id
-        .as_ref()
-        .filter(|_| attachment.is_none() && grant.is_none())
-    {
+    let authorized = if let Some(expected) = expected_doc_id.as_ref().filter(|_| grant.is_none()) {
         library
             .authorized_path(expected.as_str())
             .map_err(|_| ErrorCode::Denied)?
@@ -3557,57 +3557,38 @@ async fn open_document(
         None
     };
     let from_catalog = authorized.is_some();
-    let snapshot = if let Some(id) = expected_doc_id
-        .as_ref()
-        .filter(|_| !from_catalog && grant.is_none())
-    {
-        window
-            .state::<zotero::Source>()
-            .snapshot(id.as_str().to_owned(), attachment.clone())
-            .await?
-    } else {
-        None
+    let path = match grant.or(authorized) {
+        Some(path) => path,
+        None => rfd::AsyncFileDialog::new()
+            .add_filter("PDF", &["pdf"])
+            .pick_file()
+            .await
+            .ok_or(ErrorCode::Cancelled)?
+            .path()
+            .to_owned(),
     };
-    let from_zotero = snapshot.is_some();
-    if attachment.is_some() && !from_zotero {
-        return Err(ErrorCode::Denied);
-    }
-    let (path, metadata, action) = if let Some((name, bytes)) = snapshot {
-        tauri::async_runtime::spawn_blocking(move || {
-            (
-                std::path::PathBuf::from(&name),
-                Metadata::pdf(&bytes, &name),
-                Action::OpenBytes(name, bytes),
-            )
-        })
-        .await
-        .map_err(|_| ErrorCode::IoFailed)?
+    let read_path = path.clone();
+    let (bytes, metadata, name) = tauri::async_runtime::spawn_blocking(move || {
+        let bytes = metadata_bytes(&read_path)?;
+        if installation::enabled() {
+            installation::verify(&bytes)?;
+        }
+        let name = pdfx_library::display_filename(&read_path);
+        let metadata = Metadata::pdf(&bytes, &name);
+        Ok::<_, ErrorCode>((bytes, metadata, name))
+    })
+    .await
+    .map_err(|_| ErrorCode::IoFailed)??;
+    let digest = format!("sha256:{}", pdfx_pdf_worker::sha256(&bytes));
+    let stored_path = if from_catalog {
+        path.clone()
     } else {
-        let path = match grant.or(authorized) {
-            Some(path) => path,
-            None => rfd::AsyncFileDialog::new()
-                .add_filter("PDF", &["pdf"])
-                .pick_file()
-                .await
-                .ok_or(ErrorCode::Cancelled)?
-                .path()
-                .to_owned(),
-        };
-        tauri::async_runtime::spawn_blocking(move || {
-            let bytes = metadata_bytes(&path)?;
-            if installation::enabled() {
-                installation::verify(&bytes)?;
-            }
-            let name = pdfx_library::display_filename(&path);
-            Ok::<_, ErrorCode>((
-                path,
-                Metadata::pdf(&bytes, &name),
-                Action::OpenBytes(name, bytes),
-            ))
-        })
-        .await
-        .map_err(|_| ErrorCode::IoFailed)??
+        library
+            .archive_bytes(&digest, &bytes)
+            .map_err(|_| ErrorCode::IoFailed)?
+            .ok_or(ErrorCode::IoFailed)?
     };
+    let action = Action::OpenBytes(name, bytes);
     // A scan or root removal may have run during the blocking metadata read.
     let still_authorized = || {
         !from_catalog
@@ -3637,29 +3618,17 @@ async fn open_document(
             return Err(ErrorCode::Denied);
         }
         let immediate_title = metadata.title.as_deref().unwrap_or(&fallback_title);
-        let record = if from_zotero {
-            library.record_attachment(
+        let record = library
+            .upsert_open(
                 document.doc_id.as_str(),
-                &document.name,
+                &stored_path,
                 document.page_count as u32,
                 immediate_title,
             )
-        } else {
-            library.upsert_open(
-                document.doc_id.as_str(),
-                &path,
-                document.page_count as u32,
-                immediate_title,
-            )
-        }
-        .map_err(|_| ErrorCode::IoFailed)?;
+            .map_err(|_| ErrorCode::IoFailed)?;
         library
             .apply_metadata(&record.doc_id, &metadata, false)
             .map_err(|_| ErrorCode::IoFailed)?;
-        window
-            .state::<zotero::Source>()
-            .enrich(library.inner().clone(), record.doc_id.clone(), attachment)
-            .await;
         initial_page = record
             .page_index
             .min(document.page_count.saturating_sub(1) as u32);
@@ -4042,6 +4011,25 @@ fn worker_path() -> std::io::Result<std::path::PathBuf> {
         .with_file_name(format!("pdfx-pdf-worker{}", std::env::consts::EXE_SUFFIX)))
 }
 
+fn migrate_legacy_catalog(old: &std::path::Path, current: &std::path::Path) -> std::io::Result<()> {
+    if current.exists() || !old.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = current.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::rename(old, current)?;
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let old_sidecar = std::path::PathBuf::from(format!("{}{}", old.to_string_lossy(), suffix));
+        let current_sidecar =
+            std::path::PathBuf::from(format!("{}{}", current.to_string_lossy(), suffix));
+        if old_sidecar.exists() && !current_sidecar.exists() {
+            std::fs::rename(old_sidecar, current_sidecar)?;
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     let exe = worker_path().expect("PDFX executable");
     let engine = Supervisor::new(exe);
@@ -4061,27 +4049,18 @@ fn main() {
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
                 trace::show_background(&app.get_webview_window("main").unwrap());
             }
+            let local = app.path().app_local_data_dir()?;
+            let catalog = local.join("papers.sqlite");
+            let archive = local.join("library");
+            let legacy_catalog = app.path().app_cache_dir()?.join("papers.sqlite");
+            migrate_legacy_catalog(&legacy_catalog, &catalog)?;
             #[cfg(all(debug_assertions, feature = "reader-smoke"))]
             let cache = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../target/reader-cache")
-                .join(std::process::id().to_string());
+                .join(std::process::id().to_string())
+                .join("text");
             #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
             let cache = app.path().app_cache_dir()?.join("text");
-            #[cfg(all(debug_assertions, feature = "reader-smoke"))]
-            let cache = zotero_fixture().map_or(cache, |root| root.join("cache"));
-            #[cfg(all(debug_assertions, feature = "reader-smoke"))]
-            let catalog = cache.join("papers.sqlite");
-            // As in the shipping app, keep the index in its own private
-            // directory. Creating the catalogue first must not determine
-            // the permissions of the index directory under umask 022.
-            #[cfg(all(debug_assertions, feature = "reader-smoke"))]
-            let cache = if zotero_fixture().is_some() {
-                cache
-            } else {
-                cache.join("text")
-            };
-            #[cfg(not(all(debug_assertions, feature = "reader-smoke")))]
-            let catalog = app.path().app_cache_dir()?.join("papers.sqlite");
             if installation::enabled() {
                 let root = installation::fixture()
                     .expect("isolated installation")
@@ -4101,11 +4080,10 @@ fn main() {
             )?;
             app.manage(library_watch::PageCache(cache.join("cache.sqlite")));
             app.manage(engine.with_cache(cache));
-            app.manage(PaperLibrary::new(catalog));
+            app.manage(PaperLibrary::with_archive(catalog, archive));
             library_watch::start(app.handle().clone());
             Ok(())
         })
-        .manage(zotero::Source::default())
         .manage(GatewayRuntime::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
@@ -4142,16 +4120,6 @@ fn main() {
                     Ok("long-reopen") => webview.eval("window.pdfxLongMode = 'reopen'").unwrap(),
                     _ => {}
                 }
-                if zotero_fixture().is_some() {
-                    let mode = std::env::var("PDFX_SMOKE_MODE").unwrap();
-                    webview
-                        .eval(format!("window.smokeMode={};", json!(mode)))
-                        .unwrap();
-                    webview
-                        .eval(include_str!("../../tests/zotero-smoke.js"))
-                        .unwrap();
-                    return;
-                }
                 let smoke = include_str!("../../tests/reader-smoke.js");
                 #[cfg(all(reader_trace, debug_assertions))]
                 if let Some(control) = trace::mode(webview.label()) {
@@ -4182,15 +4150,14 @@ fn main() {
         translate::translate_stream,
         translate::cancel_translation,
         magpie_cancel_stream,
-        zotero::zotero_refresh,
-        zotero::zotero_storage,
-        zotero::zotero_files,
         paper_library_list,
         paper_library_edit_metadata,
         paper_library_set_title,
         paper_library_update_progress,
         paper_library_remove,
         paper_library_directories,
+        paper_library_archive_root,
+        paper_library_open_archive,
         paper_library_pick_directory,
         paper_library_remove_directory,
         paper_library_scan,
@@ -4235,15 +4202,14 @@ fn main() {
         translate::translate_stream,
         translate::cancel_translation,
         magpie_cancel_stream,
-        zotero::zotero_refresh,
-        zotero::zotero_storage,
-        zotero::zotero_files,
         paper_library_list,
         paper_library_edit_metadata,
         paper_library_set_title,
         paper_library_update_progress,
         paper_library_remove,
         paper_library_directories,
+        paper_library_archive_root,
+        paper_library_open_archive,
         paper_library_pick_directory,
         paper_library_remove_directory,
         paper_library_scan,
@@ -4268,10 +4234,6 @@ fn main() {
     #[cfg(all(debug_assertions, feature = "reader-smoke"))]
     let context = {
         let mut context = context;
-        if zotero_fixture().is_some() {
-            context.config_mut().app.windows[0].profile_identifier =
-                Some(serde_json::from_str(&std::env::var("PDFX_SMOKE_PROFILE").unwrap()).unwrap());
-        }
         // Keep the entire 1120 × 760 fixture viewport available on macOS.
         context.config_mut().app.windows[0].decorations = false;
         #[cfg(all(reader_trace, debug_assertions))]

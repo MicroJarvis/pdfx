@@ -15,7 +15,6 @@
 1. **坚决保持原版 PDF 样式**：绝不做 AI 流式重排（Reflow）；所有解析、翻译、溯源、引用弹窗与悬浮 Portal 均以**原版页面上的透明语义覆盖层（Semantic Overlay）**与侧栏形态存在。
 2. **桌面本地优先（Tauri + Rust + PDFium/pdf.js）**：95% 以上主流数字原生学术 PDF（arXiv / CVPR / ICCV / NeurIPS / ICLR / ACL / IEEE / ACM / Springer / Nature）的版面与引用解析在 Rust 核心本地确定性完成，零云端依赖、零 GPU 强依赖、零解析期 LLM Token 消耗。
 3. **内置 Agent 经本机 Magpie 网关转发**：全部 LLM 调用（文本、流式、Tool Calling、多模态图像输入）均通过用户本机 `yetone/magpie` 网关复用已有订阅（Anthropic Messages / OpenAI Responses & Chat），MVP 阶段不引入外部 Agent 协议。
-4. **服务 MVP 五项核心能力**：精准划词与框选截图喂 Agent、双向溯源定位高亮、零打断引用弹窗与图表/公式悬浮 Portal、非侵入式翻译辅助、本地批注持久化与 Zotero/本地文件夹联动。
 
 ### 0.2 总体数据流架构
 
@@ -124,7 +123,6 @@ Rust 侧基于 PDFium 提取每一页的四类底层原语，而非仅提取纯�
 解析阶段同时产出反向索引 `ref_id → mentions[]`，点击/悬停文中引用标记时零延迟弹出卡片，包含：
 - 标题、作者、年份、发表会议/期刊、DOI/arXiv 外链；
 - 本文引用统计与快捷跳转（例如：`本文共引用 4 次：§1 (P.1)、§2.1 (P.2)、§4.2 (P.7)`）；
-- 快捷操作：`跳转至文末原位`、`复制 BibTeX`、`让 Agent 解释本文为何引用这篇`、以及（联动 Zotero 时）`本地库已存在 · 新标签打开`。
 
 ---
 
@@ -341,10 +339,8 @@ flowchart TD
 
 为确保 M0 联合设计无接口断层，以下问题需在汇总评审阶段明确拍板：
 
-### 6.1 与 Jeff（系统架构 / Tauri + Rust / PDFium 渲染 / 本地存储与 Zotero）对齐
 1. **解析与渲染单一真源（Single Source of Truth）**：建议**全部底层几何提取、`/Link` & `/Outlines` 读取、以及局部高清位图裁切均由 Rust 侧 PDFium 统一完成**（前端即使使用 pdf.js 或 PDFium Canvas 仅负责消费统一归一化坐标），避免两套 PDF 引擎对字符框/旋转角理解不一致导致高亮偏移。请确认渲染底座选型与 PDFium FFI 封装边界。
 2. **统一本地 SQLite Schema 与缓存生命周期**：版面语义索引（AST/Blocks/Entities/Citations）、Document Glossary、翻译缓存、对话双向溯源快照是否共库落盘（以 `doc_sha256` 为主键），并确认大文档的磁盘配额与 `parser_version` 升级后的平滑重建策略。
-3. **Zotero 联动只读匹配接口**：引用弹窗内“检查 Zotero 库中是否已收藏该文献并一键打开”的能力，需对齐按 `DOI / arXiv ID / normalized_title` 查询本地 Zotero 库（SQLite 镜像或 Zotero Local API）的接口协议与延迟目标（期望 `< 30ms`）。
 
 ### 6.2 与 Steve（产品设计 / 交互体验 / 原版覆盖层 UI）对齐
 1. **划词 vs 框选截图的手势与智能吸附**：在原版 PDF 上，默认光标为精准划词，如何最自然地触发公式/图表框选截图？（建议：支持快捷键按住 `Option/Cmd` 临时拉框 + 鼠标悬停已识别的 Figure/Table/Equation 区域右上角时轻量浮现 `[固定 Portal]` `[问 Agent]` `[截高清图]` 三个非侵入微按钮）。

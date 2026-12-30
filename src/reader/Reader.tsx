@@ -21,7 +21,6 @@ import { TranslateBubble } from "./TranslateBubble";
 import { AGENT_PANE_RESIZER_WIDTH, clampAgentPaneWidth, loadAgentPaneWidth, maxAgentPaneWidth, MIN_AGENT_PANE_WIDTH, resetAgentPaneWidth, saveAgentPaneWidth } from "./agentPane";
 import { layout, pageAt, pointsToCss, project, projectedPoint, readingPoint, visible, withReturnTiles, type Bounds, type Layout } from "./layout";
 import { DocumentTabs, openTab, persistPosition, portalSource, useReopen, type ReadingState, type PaperTab } from "./DocumentTabs";
-import { useZotero } from "./ZoteroLibrary";
 import { PaperLibraryList } from "./PaperLibraryList";
 import { browseReaderMode, escapeReaderMode, isReaderModePressed, toggleReaderMode, type ReaderMode, type SelectableReaderMode } from "./selectionMode";
 import { scheduler, TileSurfaces } from "./tileScheduler";
@@ -1021,7 +1020,6 @@ export function Reader() {
   const [tabs, setTabs] = useState<PaperTab[]>([]);
   const [doc, setDoc] = useState<Document>();
   const capture = useRef<() => ReadingState>(null);
-  const zotero = useZotero();
   const [papers, setPapers] = useState<PaperRecord[]>([]);
   const [directories, setDirectories] = useState<WatchedDirectory[]>([]);
   const [error, setError] = useState("");
@@ -1070,7 +1068,7 @@ export function Reader() {
     setError(message(reason));
   }, [doc]);
 
-  async function activate(id?: Document["docId"], action: "tab" | "picker" | "close" = "tab", attachment?: string) {
+  async function activate(id?: Document["docId"], action: "tab" | "picker" | "close" = "tab") {
     if (switching.current || (action === "tab" && id === doc?.docId)) return;
     switching.current = true;
     const reading = capture.current?.();
@@ -1090,7 +1088,7 @@ export function Reader() {
 
       // Always obtain a fresh native snapshot, even if the picker ultimately
       // returns the current paper. Only the verified digest selects a tab.
-      const opened = await openDocument(id, attachment);
+      const opened = await openDocument(id);
       if (id && opened.docId !== id) {
         await closeDocument(opened);
         throw new Error("DOC_CHANGED");
@@ -1160,7 +1158,7 @@ export function Reader() {
     {doc ? <div className="reader-center" inert={busy}>
       <Viewer key={`${doc.docHandle}:${doc.epoch}`} doc={doc} documentTitle={currentPaper?.title ?? doc.name}
         capture={capture} initial={currentTab?.reading} opening={busy} revoke={revoke} onLibraryError={reportLibraryError} />
-    </div> : <PaperLibraryList zotero={zotero} onAttachment={(id, key) => void activate(id, "tab", key)} records={papers} directories={directories} desktop={desktop} busy={busy}
+    </div> : <PaperLibraryList records={papers} directories={directories} desktop={desktop} busy={busy}
       onOpen={record => void activate(record?.docId, record ? "tab" : "picker")}
       onMetadataSaved={refreshPapers}
       onRemove={record => void deleteRecord(record)} onAddDirectory={() => void addDirectory()}

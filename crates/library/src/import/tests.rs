@@ -338,9 +338,7 @@ fn attachment_keeps_local_grant_user_fields_and_indexed_identifier_hints() {
     store
         .set_index_text(&id, "DOI: 10.1234/Test arXiv: 2103.12345v2 Title")
         .unwrap();
-    let row = store
-        .record_attachment(&id, "copy.pdf", 3, "New title")
-        .unwrap();
+    let row = store.upsert_open(&id, &path, 3, "New title").unwrap();
     assert_eq!(row.title, "My paper");
     assert_eq!(row.author, "Custom");
     assert_eq!(row.tags, ["edited"]);
@@ -356,9 +354,78 @@ fn attachment_keeps_local_grant_user_fields_and_indexed_identifier_hints() {
         Some(path.canonicalize().unwrap())
     );
     store
-        .record_attachment("other", "copy.pdf", 3, "New title")
+        .upsert_open("other", &f.0.join("copy.pdf"), 3, "New title")
         .unwrap();
     assert!(f.library().authorized_path("other").unwrap().is_none());
+}
+
+#[test]
+fn managed_archive_is_atomic_deduplicated_and_safe_to_remove() {
+    let f = Fixture::new();
+    let archive = f.0.join("app-support/library");
+    let store = PaperLibrary::with_archive(f.0.join("app-support/papers.sqlite"), archive.clone());
+    let first = f.pdf("first.pdf");
+    let second = f.pdf("second.pdf");
+    fs::write(&second, fs::read(&first).unwrap()).unwrap();
+    let before = fs::read(&first).unwrap();
+    let mtime = fs::symlink_metadata(&first).unwrap().modified().unwrap();
+    let imported = store.import_pdf(&first).unwrap();
+    let expected = archive.canonicalize().unwrap().join(format!(
+        "{}.pdf",
+        imported.doc_id.trim_start_matches("sha256:")
+    ));
+    assert_eq!(imported.path, expected);
+    assert_eq!(fs::read(&first).unwrap(), before);
+    assert_eq!(
+        fs::symlink_metadata(&first).unwrap().modified().unwrap(),
+        mtime
+    );
+    assert_eq!(store.import_pdf(&second).unwrap().path, expected);
+    assert!(expected.is_file());
+    let row = store.get(&imported.doc_id).unwrap().unwrap();
+    assert!(row.path_exists);
+    store.remove(&imported.doc_id).unwrap();
+    assert!(!expected.exists());
+    assert!(first.exists());
+    assert!(second.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn managed_remove_rejects_symlink_and_outside_archive() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    let archive = f.0.join("app-support/library");
+    let store = PaperLibrary::with_archive(f.0.join("app-support/papers.sqlite"), archive.clone());
+    let source = f.pdf("source.pdf");
+    let imported = store.import_pdf(&source).unwrap();
+    let destination = imported.path.clone();
+    let outside = f.0.join("outside.pdf");
+    fs::rename(&destination, &outside).unwrap();
+    symlink(&outside, &destination).unwrap();
+    assert!(store.remove(&imported.doc_id).is_err());
+    assert!(outside.exists());
+    assert!(source.exists());
+}
+
+#[test]
+fn watched_external_pdf_stays_readable_from_archive_after_source_is_removed() {
+    let f = Fixture::new();
+    let archive = f.0.join("app-support/library");
+    let store = PaperLibrary::with_archive(f.0.join("app-support/papers.sqlite"), archive);
+    let source = f.pdf("a/watched.pdf");
+    store.add_directory(&f.0.join("a")).unwrap();
+    let id = store.scan_watched().unwrap().added.remove(0);
+    let archived = store.authorized_path(&id).unwrap().unwrap();
+    assert!(archived.ends_with(format!("{}.pdf", id.trim_start_matches("sha256:"))));
+    fs::remove_file(source).unwrap();
+    assert!(store.scan_watched().unwrap().removed.is_empty());
+    drop(store);
+    let reopened = PaperLibrary::with_archive(
+        f.0.join("app-support/papers.sqlite"),
+        f.0.join("app-support/library"),
+    );
+    assert_eq!(reopened.authorized_path(&id).unwrap(), Some(archived));
 }
 
 #[test]
@@ -398,12 +465,11 @@ fn v5_preserves_text_and_custom_flags_across_reopen_and_late_sources() {
     assert_eq!(store.pending_metadata().unwrap(), ["two", "one"]);
     assert_eq!(store.search("quasar").unwrap()[0].author, "Jane Doe");
     assert_eq!(store.get("one").unwrap().unwrap().tags, ["red,green"]);
-    let z = Metadata::zotero(Some("Zoe Doe".into()), "Zotero Journal", "2019");
     let pdf = Metadata::pdf(
         b"/Author (John Smith; Mary Lee) /Subject (CVPR 2024)",
         "x.pdf",
     );
-    store.apply_metadata("two", &z, true).unwrap();
+    store.apply_metadata("two", &pdf, true).unwrap();
     assert_eq!(store.get("two").unwrap().unwrap().author, "");
     assert_eq!(store.get("two").unwrap().unwrap().title, "Manual title");
     store
@@ -415,12 +481,11 @@ fn v5_preserves_text_and_custom_flags_across_reopen_and_late_sources() {
             },
         )
         .unwrap();
-    store.apply_metadata("one", &z, false).unwrap();
     store.apply_metadata("one", &pdf, true).unwrap();
     let row = store.get("one").unwrap().unwrap();
     assert!(!row.has_custom_title);
-    assert_eq!(row.author, "Zoe Doe");
-    assert_eq!(row.published_year, Some(2019));
+    assert_eq!(row.author, "John Smith");
+    assert_eq!(row.published_year, Some(2024));
     assert_eq!(row.venue, "Local venue");
     assert!(store.pending_metadata().unwrap().is_empty());
     assert_eq!(
@@ -430,7 +495,7 @@ fn v5_preserves_text_and_custom_flags_across_reopen_and_late_sources() {
         Some("venue")
     );
     assert_eq!(
-        store.search("2019").unwrap()[0].match_source.as_deref(),
+        store.search("2024").unwrap()[0].match_source.as_deref(),
         Some("year")
     );
     for bad in [
@@ -478,7 +543,6 @@ fn v5_preserves_text_and_custom_flags_across_reopen_and_late_sources() {
             .unwrap();
         again.set_auto_title("one", "Reindexed title").unwrap();
         again.apply_metadata("one", &pdf, true).unwrap();
-        again.apply_metadata("one", &z, false).unwrap();
         let row = again.get("one").unwrap().unwrap();
         assert!(row.has_custom_title && row.tags.is_empty());
         assert_eq!(
@@ -519,6 +583,56 @@ fn legacy_paths_and_body_snippets_are_redacted() {
     assert_eq!(hit.tags, ["a,b"]);
     assert!(!hit.match_summary.unwrap().contains("hidden"));
     assert!(store.set_title("one", "/private/path").is_err());
+    let privacy_paths = [
+        "Note `/usr/local/share/demo/secret.pdf`",
+        "路径为/data/demo/secret.pdf",
+        "路径→/data/demo/secret.pdf",
+        "**/usr/local/share/demo/secret.pdf**",
+        "https://example.org/docs→C:/demo/secret.pdf",
+        r"→D:\demo\secret.pdf",
+        "https://example.org/a/-/b→/data/demo/secret.pdf",
+        "https://example.org/a/-/b **/usr/local/share/demo/secret.pdf**",
+        "https://example.org/a/-/b**/data/demo/secret.pdf**",
+        "https://example.org/a/-/b中文/data/demo/secret.pdf",
+        "https://example.org/a/-/b\"/data/demo/secret.pdf\"",
+        "https://example.org/a/-/b'/data/demo/secret.pdf'",
+        "https://example.org/a/-/b`/data/demo/secret.pdf`",
+        "https://example.org/a/-/b→C:/demo/secret.pdf",
+        r"https://example.org/a/-/b**D:\demo\secret.pdf**",
+        "https://example.org/@alice/library/paper.pdf→/data/demo/secret.pdf",
+        "https://example.org/a;b/home/doc**/usr/demo/secret.pdf**",
+        "https://example.org/Foo_(bar)/home中文/data/demo/secret.pdf",
+        "https://example.org/a+b:c/data\"/data/demo/secret.pdf\"",
+        "https://example.org/a!$b/library/a'/data/demo/secret.pdf'",
+        "https://example.org/v[2]/library/a`/data/demo/secret.pdf`",
+        "https://example.org/x,y/home/doc*C:/demo/secret.pdf",
+        r"https://example.org/a;b/home/doc→D:\demo\secret.pdf",
+        "https://example.org/@alice/library/paper.pdf /data/demo/secret.pdf",
+        "https://example.org/docs→/data/demo/secret.pdf",
+        "https://example.org/a/b→C:/demo/secret.pdf",
+        "https://example.org/a/-/b**/usr/local/share/demo/secret.pdf**",
+        "http://example.org/a/-/b→/data/demo/secret.pdf",
+        "https://gitlab.example.org/g/p/-/blob/main/paper.pdf**/usr/local/share/demo/secret.pdf**",
+        "https://example.org/_/demo路径为/data/demo/secret.pdf",
+        "https://example.org/~/papers`/usr/local/share/demo/secret.pdf`",
+        "https://example.org/_/demo **/usr/local/share/demo/secret.pdf**",
+        "https://example.org/a;b/home/doc*/data/demo/secret.pdf*",
+        "https://example.org/Foo_(bar)/home\"/data/demo/secret.pdf\"",
+        "https://example.org/Foo_(bar)/home'/data/demo/secret.pdf'",
+        "https://example.org/a+b:c/data`/data/demo/secret.pdf`",
+        "https://example.org/a;b/home/doc中文/data/demo/secret.pdf",
+        "https://example.org/a**/data/secret.pdf**",
+    ];
+    let mut intercepted = 0;
+    for bad in privacy_paths {
+        assert!(
+            !crate::metadata::safe(bad),
+            "private path was not intercepted: {bad}"
+        );
+        intercepted += 1;
+    }
+    assert_eq!(intercepted, 38);
+    println!("managed library private paths {intercepted}/38");
     for bad in [
         "Note `/usr/local/share/demo/secret.pdf`",
         "路径为/data/demo/secret.pdf",

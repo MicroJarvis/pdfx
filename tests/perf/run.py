@@ -116,7 +116,7 @@ if __name__=="__main__":
         base.mkdir()
         with subprocess.Popen(['git','archive',BASE,'Cargo.toml','Cargo.lock','contracts',
                                'crates','src-tauri','src','package.json','package-lock.json','tsconfig.json',
-                               'index.html','tests/reader-trace.js','tests/zotero-smoke.js'],stdout=subprocess.PIPE) as archive_process:
+                               'index.html','tests/reader-trace.js'],stdout=subprocess.PIPE) as archive_process:
             subprocess.run(['tar','-x','-C',base],stdin=archive_process.stdout,check=True)
             assert archive_process.wait()==0
         shutil.copytree(ROOT/'tests/perf',base/'tests/perf')

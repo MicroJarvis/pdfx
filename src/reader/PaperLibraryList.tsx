@@ -1,11 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { filterPapers, paperProgress, searchPapers, displayAuthor, editMetadata, type MetadataEdit, type PaperRecord } from "../ipc/library";
-
-import { ZoteroControls, ZoteroRows, type Source } from "./ZoteroLibrary";
+import { filterPapers, libraryArchiveRoot, paperProgress, searchPapers, displayAuthor, editMetadata, openLibraryArchive, type MetadataEdit, type PaperRecord } from "../ipc/library";
 
 interface PaperLibraryListProps {
-  zotero: Source;
-  onAttachment: (id: PaperRecord["docId"], key?: string) => void;
   records: PaperRecord[];
   busy: boolean;
   desktop: boolean;
@@ -92,9 +88,10 @@ function MetadataEditor({ record, close, refresh }: {
   </dialog>;
 }
 
-export function PaperLibraryList({ zotero, onAttachment, records, busy, desktop, onOpen, onRemove, onMetadataSaved, directories = [], onAddDirectory, onRemoveDirectory }: PaperLibraryListProps) {
+export function PaperLibraryList({ records, busy, desktop, onOpen, onRemove, onMetadataSaved, directories = [], onAddDirectory, onRemoveDirectory }: PaperLibraryListProps) {
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<PaperRecord>();
+  const [archiveRoot, setArchiveRoot] = useState("");
   const [matches, setMatches] = useState<{ query: string; records: PaperRecord[]; hits: PaperRecord[] }>();
   useEffect(() => {
     if (!desktop || !query.trim()) return;
@@ -107,6 +104,10 @@ export function PaperLibraryList({ zotero, onAttachment, records, busy, desktop,
     return () => { active = false; window.clearTimeout(timer); };
   }, [desktop, query, records]);
   const visible = matches?.query === query && matches.records === records ? matches.hits : filterPapers(records, query);
+  useEffect(() => {
+    if (!desktop) return;
+    void libraryArchiveRoot().then(setArchiveRoot).catch(() => setArchiveRoot(""));
+  }, [desktop]);
 
   return <main className="paper-library" aria-label="文献库">
     <div className="library-heading">
@@ -116,9 +117,9 @@ export function PaperLibraryList({ zotero, onAttachment, records, busy, desktop,
     </div>
     <div className="library-tools">
       <span>共 {records.length} 篇文献</span>
-      <small>{desktop ? "仅移除文献库记录，原 PDF 始终只读。" : "请在桌面应用中打开 PDF。"}</small>
+      <small>{desktop ? `托管状态：已启用 · 归档目录：${archiveRoot || "应用专属数据目录"} · 原 PDF 始终只读。` : "请在桌面应用中打开 PDF。"}</small>
+      {desktop && <button disabled={busy} onClick={() => void openLibraryArchive()}>打开归档目录</button>}
       {desktop && onAddDirectory && <button disabled={busy} onClick={onAddDirectory}>添加文件夹</button>}
-      {desktop && <ZoteroControls source={zotero} busy={busy} />}
       <input type="search" aria-label="搜索标题、作者、期刊 / 会议、年份、标签、DOI、arXiv、文件名或正文" value={query}
         onChange={event => { setQuery(event.target.value); setEditing(undefined); }} placeholder="搜索标题、作者、期刊 / 会议、年份、标签、DOI、arXiv、文件名或正文" />
     </div>
@@ -130,8 +131,7 @@ export function PaperLibraryList({ zotero, onAttachment, records, busy, desktop,
         <thead><tr>{["标题", "作者", "期刊 / 会议", "年份", "阅读进度", "操作"].map(label =>
           <th scope="col" key={label}>{label}</th>)}</tr></thead>
         <tbody>
-          <ZoteroRows source={zotero} records={records} visible={visible} query={query} busy={busy} open={onAttachment} />
-          {!zotero.filter && visible.map(record => <tr key={record.docId} data-file-name={record.fileName}>
+          {visible.map(record => <tr key={record.docId} data-file-name={record.fileName}>
             <td>
               <button className="paper-library-open" title={record.title || "—"} disabled={busy} onClick={() => onOpen(record)}>
                 <span>{record.title || "—"}</span>
@@ -154,7 +154,7 @@ export function PaperLibraryList({ zotero, onAttachment, records, busy, desktop,
             </td>
           </tr>)}</tbody>
       </table>
-      {!visible.length && !zotero.catalog && <p className="paper-library-empty">{records.length ? "没有匹配的文献" : "打开本地 PDF 后，文献和阅读进度会显示在这里。"}</p>}
+      {!visible.length && <p className="paper-library-empty">{records.length ? "没有匹配的文献" : "打开本地 PDF 后，文献和阅读进度会显示在这里。"}</p>}
     </div>
     {editing && <MetadataEditor record={editing} close={() => setEditing(undefined)} refresh={onMetadataSaved} />}
   </main>;

@@ -1,17 +1,20 @@
 //! Deterministic, read-only local PDF directory importing.
 
 use super::{LibraryChange, Metadata, PaperLibrary, StoreError, filename_title, now_millis};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 pub const MAX_DEPTH: usize = 8;
 pub const MAX_FILES: usize = 10_000;
 pub const MAX_PDF_BYTES: u64 = 256 * 1024 * 1024;
+
+static ARCHIVE_TEMP: AtomicU64 = AtomicU64::new(0);
 
 pub fn sha256(bytes: &[u8]) -> String {
     let mut state = [
@@ -219,7 +222,7 @@ fn inspect(
     path: &Path,
     expected: &Stamp,
     root: Option<&Root>,
-) -> io::Result<Option<(String, Metadata)>> {
+) -> io::Result<Option<(String, Metadata, Vec<u8>)>> {
     let file = fs::File::open(path)?;
     if stamp(&file.metadata()?)? != *expected || root.is_some_and(|r| !r.contains(path)) {
         return Err(denied());
@@ -247,10 +250,136 @@ fn inspect(
                 .to_str()
                 .unwrap_or_default(),
         ),
+        bytes,
     )))
 }
 
 impl PaperLibrary {
+    fn archive_root_canonical(&self) -> Result<Option<PathBuf>, StoreError> {
+        let Some(root) = self.archive_root.as_deref() else {
+            return Ok(None);
+        };
+        fs::create_dir_all(root)?;
+        let metadata = fs::symlink_metadata(root)?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(denied().into());
+        }
+        Ok(Some(fs::canonicalize(root)?))
+    }
+
+    pub(super) fn archive_destination(&self, doc_id: &str) -> Result<Option<PathBuf>, StoreError> {
+        let Some(root) = self.archive_root_canonical()? else {
+            return Ok(None);
+        };
+        let digest = doc_id.strip_prefix("sha256:").ok_or_else(denied)?;
+        if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(denied().into());
+        }
+        Ok(Some(root.join(format!("{digest}.pdf"))))
+    }
+
+    /// Atomically install a verified byte snapshot below the private archive
+    /// root. A complete same-digest copy is reused, while a damaged copy is
+    /// replaced through the same temporary-file and rename sequence.
+    pub fn archive_bytes(&self, doc_id: &str, bytes: &[u8]) -> Result<Option<PathBuf>, StoreError> {
+        let Some(destination) = self.archive_destination(doc_id)? else {
+            return Ok(None);
+        };
+        let digest = doc_id.strip_prefix("sha256:").ok_or_else(denied)?;
+        if sha256(bytes) != digest || !bytes.starts_with(b"%PDF-") {
+            return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+        }
+        if let Ok(metadata) = fs::symlink_metadata(&destination) {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(denied().into());
+            }
+            if metadata.len() == bytes.len() as u64
+                && fs::read(&destination).is_ok_and(|existing| existing == bytes)
+            {
+                return Ok(Some(destination));
+            }
+        }
+
+        let root = destination.parent().ok_or_else(denied)?;
+        let counter = ARCHIVE_TEMP.fetch_add(1, Ordering::Relaxed);
+        let temporary = root.join(format!(
+            ".{}.tmp.{}.{}",
+            digest,
+            std::process::id(),
+            counter
+        ));
+        let result = (|| -> io::Result<()> {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            fs::rename(&temporary, &destination)?;
+            #[cfg(unix)]
+            {
+                fs::File::open(root)?.sync_all()?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        result?;
+        Ok(Some(destination))
+    }
+
+    /// Return the archive path only when the database row points at the exact
+    /// deterministic file below the canonical archive root. External and
+    /// legacy paths are deliberately left untouched.
+    pub(super) fn remove_managed_copy(&self, doc_id: &str) -> Result<(), StoreError> {
+        let Some(root) = self.archive_root_canonical()? else {
+            return Ok(());
+        };
+        let db = self.connection()?;
+        let record = db
+            .query_row(
+                "SELECT path,managed FROM papers WHERE doc_id=?1",
+                [doc_id],
+                |row| {
+                    Ok((
+                        PathBuf::from(row.get::<_, String>(0)?),
+                        row.get::<_, bool>(1)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((path, managed)) = record else {
+            return Ok(());
+        };
+        if !managed {
+            return Ok(());
+        }
+        let Some(expected) = self.archive_destination(doc_id)? else {
+            return Ok(());
+        };
+        if path != expected
+            || path.parent() != Some(root.as_path())
+            || path.file_name().and_then(|name| name.to_str())
+                != expected.file_name().and_then(|name| name.to_str())
+        {
+            return Ok(());
+        }
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(denied().into());
+        }
+        if fs::canonicalize(&path).ok().as_deref() != Some(path.as_path()) {
+            return Err(denied().into());
+        }
+        fs::remove_file(path)?;
+        Ok(())
+    }
+
     pub fn authorized_path(&self, doc_id: &str) -> Result<Option<PathBuf>, StoreError> {
         use rusqlite::OptionalExtension;
         let db = self.connection()?;
@@ -269,8 +398,19 @@ impl PaperLibrary {
         let Some((path, managed)) = record else {
             return Ok(None);
         };
-        if managed && !roots(&db)?.iter().any(|root| root.contains(&path)) {
-            return Ok(None);
+        if managed {
+            if self.archive_root.is_some() {
+                let Some(root) = self.archive_root_canonical()? else {
+                    return Ok(None);
+                };
+                if path.parent() != Some(root.as_path())
+                    || self.archive_destination(doc_id)?.as_deref() != Some(path.as_path())
+                {
+                    return Ok(None);
+                }
+            } else if !roots(&db)?.iter().any(|root| root.contains(&path)) {
+                return Ok(None);
+            }
         }
         Ok((path.is_file()
             && path.is_absolute()
@@ -284,18 +424,21 @@ impl PaperLibrary {
             return Err(denied().into());
         }
         let info = stamp(&path.symlink_metadata()?)?;
-        let (doc_id, data) = inspect(&path, &info, None)?.ok_or_else(denied)?;
+        let (doc_id, data, bytes) = inspect(&path, &info, None)?.ok_or_else(denied)?;
+        let stored_path = self
+            .archive_bytes(&doc_id, &bytes)?
+            .unwrap_or_else(|| path.clone());
         let db = self.connection()?;
         let tx = db.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO papers(doc_id,path,title,page_index,page_count,first_opened,last_opened)
-             VALUES(?1,?2,?3,0,1,?4,?4) ON CONFLICT(doc_id) DO UPDATE SET path=excluded.path,offline=0",
-            params![doc_id,path.to_string_lossy(),data.title.clone().unwrap_or_else(||filename_title(&path)),now_millis()])?;
+            "INSERT INTO papers(doc_id,path,title,page_index,page_count,first_opened,last_opened,managed)
+             VALUES(?1,?2,?3,0,1,?4,?4,?5) ON CONFLICT(doc_id) DO UPDATE SET path=excluded.path,offline=0,managed=excluded.managed",
+            params![doc_id,stored_path.to_string_lossy(),data.title.clone().unwrap_or_else(||filename_title(&path)),now_millis(),self.archive_root.is_some()])?;
         data.apply(&tx, &doc_id, false)?;
         tx.commit()?;
         Ok(ImportedPdf {
             doc_id,
-            path,
+            path: stored_path,
             size: info.size,
             modified: info.modified,
         })
@@ -320,6 +463,7 @@ impl PaperLibrary {
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         let mut seen = BTreeMap::new();
         let mut metadata = BTreeMap::new();
+        let mut archive = BTreeMap::new();
         for root in roots(&db)? {
             let mut paths = Vec::new();
             walk(&root, &root.path, 0, &mut paths);
@@ -335,7 +479,14 @@ impl PaperLibrary {
                     previous.id.clone()
                 } else {
                     match inspect(&path, &info, Some(&root)) {
-                        Ok(Some((id, data))) => {
+                        Ok(Some((id, data, bytes))) => {
+                            if self.archive_root.is_some() {
+                                if let Ok(Some(stored)) = self.archive_bytes(&id, &bytes) {
+                                    archive.insert(id.clone(), stored);
+                                } else {
+                                    continue;
+                                }
+                            }
                             metadata.insert(id.clone(), data);
                             Some(id)
                         }
@@ -350,13 +501,21 @@ impl PaperLibrary {
         let mut found = BTreeMap::new();
         for (path, file) in &seen {
             if let Some(id) = &file.id {
-                found.entry(id).or_insert(path);
+                let stored = archive
+                    .get(id)
+                    .cloned()
+                    .or_else(|| self.archive_destination(id).ok().flatten())
+                    .unwrap_or_else(|| PathBuf::from(path));
+                found.entry(id).or_insert(stored);
             }
         }
         let existing = db
             .prepare("SELECT doc_id,path FROM papers WHERE managed=1 AND offline=0")?
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    PathBuf::from(row.get::<_, String>(1)?),
+                ))
             })?
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         let mut change = LibraryChange {
@@ -368,7 +527,7 @@ impl PaperLibrary {
             && found.len() == existing.len()
             && found
                 .iter()
-                .all(|(id, path)| existing.get(*id) == Some(*path))
+                .all(|(id, path)| existing.get(*id) == Some(path))
         {
             return Ok(change);
         }
@@ -385,7 +544,7 @@ impl PaperLibrary {
         }
         for (id, path) in &found {
             match existing.get(*id) {
-                Some(previous) if previous == *path => continue,
+                Some(previous) if previous == path => continue,
                 Some(_) => change.changed.push((*id).clone()),
                 None => change.added.push((*id).clone()),
             }
@@ -393,12 +552,21 @@ impl PaperLibrary {
             tx.execute("INSERT INTO papers(doc_id,path,title,page_index,page_count,first_opened,last_opened,managed)
                  VALUES(?1,?2,?3,0,1,?4,?4,1)
                  ON CONFLICT(doc_id) DO UPDATE SET path=excluded.path,managed=1,offline=0",
-                 params![id,path,data.and_then(|d|d.title.clone()).unwrap_or_else(||filename_title(Path::new(path))),now_millis()])?;
+                params![id,path.to_string_lossy(),data.and_then(|d|d.title.clone()).unwrap_or_else(||filename_title(path)),now_millis()])?;
             if let Some(data) = data {
                 data.apply(&tx, id, false)?;
             }
         }
         for id in existing.keys().filter(|id| !found.contains_key(*id)) {
+            if self.archive_root.is_some()
+                && self
+                    .archive_destination(id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|path| path.is_file())
+            {
+                continue;
+            }
             tx.execute(
                 "UPDATE papers SET offline=1 WHERE doc_id=?1 AND managed=1",
                 [id],

@@ -4,9 +4,7 @@ M0 联合评审稿 · 2026-12-26 · macOS 优先，保留 Windows 与 Linux 发�
 
 **建议采用 Tauri v2 + Rust + PDFium 单引擎，React + TypeScript 负责视口与交互。** 原 PDF 只读，页像素、字符位置和高分辨率裁片由同一版本的 PDFium 给出。一个跨层锚点把划词、图表、批注、翻译和对话证据连起来。先验证“点回答能回到原文的那个字”，再扩大解析范围。
 
-**产品约束**　原版 PDF 始终可见，禁止 AI 重排、替换原文或生成替代页。断网或没有 Magpie 仍可读、搜、选、批注、回看。所有推理包括翻译均由内嵌侧栏发起，经本机 yetone/magpie 复用用户已有订阅。PDFX 不直连厂商、不接入或暴露外部 Agent 协议，不注册外部客户端、不启动 Magpie、不代管订阅凭据。Zotero 本地只读接口独立于推理链路。
 
-**证据口径**　“实测”仅指本机两个 Magpie GET。“已核”指查阅下列上游源码或官方文档。其余设计、限制值、估算及验收线均为提案，未做 PDFX 性能测试、模型调用或真实 Zotero 库操作。
 
 ## 1. 为什么首选 PDFium
 
@@ -29,7 +27,6 @@ React 视口、叠层、Portal、侧栏
 Rust 主进程
   ├─ 文档会话与调度 ↔ PDF 子进程（每进程一条 PDFium 调用线程）
   ├─ 字符空间索引 → 结构解析与检索 → 锚点和引用图
-  ├─ 本地资料库 ↔ 私有 SQLite、公开格式伴生文件、目录与 Zotero 只读适配
   └─ 侧栏会话 → 权限与预算检查 → 本地工具循环 ↔ HTTP/SSE ↔ 回环 Magpie
 ```
 
@@ -111,7 +108,6 @@ POST JSON 使用 `stream:true`，请求 SSE。Rust 使用增量 UTF-8 解码，�
 | --- | --- |
 | PDFX 私有 `library.sqlite` | 单写入队列，短事务。documents 以 `doc_sha256` 标识原文件全部字节的版本，locations 记录多个授权入口。另存 reading_state、anchors、annotations、threads、messages、message_anchors、translations、glossary、outbox。外键启用，批注独立持有锚点，删除会话只清相关边和消息。UI 在事务提交后显示本机已保存 |
 | 可重建 `cache.sqlite` 与裁片目录 | 页原语、块、实体、引用图、译文临时缓存和 [SQLite FTS5](https://www.sqlite.org/fts5.html) 检索索引。CJK 可用 trigram，短查询回原文。磁盘先限 1 GiB，按 LRU 淘汰，裁片默认只在内存。引擎或解析升级后台分代重建，事务切换完成代，保留用户锚点快照。用户明确保存的译文、术语和批注不受淘汰影响 |
-| 开放伴生文件 | UTF-8 `<doc_sha256>.pdfx.json`，默认在应用私有目录，按需导出至用户选择的位置。可选对普通自有文件启用同目录副本。绝不写入 Zotero 目录。Markdown 人读导出含题名、页序、摘录、批注、来源类型及裁区坐标 |
 
 本机数据库是编辑期间的事务依据。一次事务写入数据、递增 revision 并追加 outbox。导出器按版本取一致快照，写同目录临时文件、刷盘、原子替换后确认 outbox。中断重启可幂等补写。数据库失败保留草稿，伴生文件失败单列“副本待写入”。检测到外部修改先按上次导出摘要比较，冲突生成待合并版本，禁止最后写入者静默覆盖。只对 PDFX 自有库启用 WAL，备份用 SQLite Backup API，恢复时检查完整性和迁移版本。
 
@@ -157,23 +153,17 @@ POST JSON 使用 `stream:true`，请求 SSE。Rust 使用增量 UTF-8 解码，�
 - 文件大小、mtime、文件 ID 仅用于快速筛选。改名、移动或跨库且 SHA-256 相同，自动新增入口并复用阅读状态。相同路径不同摘要则新建版本，旧批注独立可读。按页文本指纹、引文前后缀、几何和图注找候选，跨版本由用户确认后复制新锚点并保留原记录。图像无上下文、重复命中或证据不足时手动重框。解析升级且字节相同时优先恢复已存区域。
 - 密码只驻内存，遵守文档复制和提取权限。受保护文档默认不持久化正文缓存或裁片。删除私有数据时说明外部导出与备份仍独立存在。
 
-## 5. Zotero 7 与任意文件夹
 
 ### 5.1 对运行库零直接加锁
 
-**已核边界**　Zotero [本地 API 文档](https://www.zotero.org/support/dev/web_api/v3/local_api)覆盖多个版本，本方案以 [7.0.15 本地 API](https://github.com/zotero/zotero/blob/7.0.15/chrome/content/zotero/xpcom/localAPI/server_localAPI.js#L28-L126) 和[附件处理代码](https://github.com/zotero/zotero/blob/7.0.15/chrome/content/zotero/xpcom/localAPI/server_localAPI.js#L721-L741)为版本证据。该版只支持 v3，本地读取无需账号密钥，开关关闭返回 403。`/file/view/url` 返回纯文本本地 URL，`/file` 或 `/file/view` 返回重定向。其他 7.x 版本启动时做能力检查。
 
-**默认路径**　用户启用该来源后从 Rust GET `http://localhost:23119/api/`，只连回环，检查 `Zotero-API-Version: 3`。用 `/api/users/0/items?itemType=attachment&start=0&limit=100` 分页获取附件，按 parentItem 补题录，群组使用 `/api/groups/{groupID}/items`。以来源配置、库类型与 ID、附件 key 标识入口。同题录多份 PDF 明示选择。读取前后检查版本头、总数及条目变化，分页去重、周期全量核对，变化时重读并保留上一份完整镜像。分页与文件读取没有共同事务，不能承诺同一时点快照。403 引导开启本机通信，未启动提示启动，旧版本缺能力时退至手选文件，不探查运行库。
 
-**附件读取**　请求 `.../items/{attachmentKey}/file/view/url`。不自动跟随重定向。只接受授权根下的本地 file URL，规范化并检查实际打开文件的身份，拒绝越界、设备文件、网络路径与链接逃逸。外部链接附件单独授权。按只读、允许其他进程写入和重命名的方式短暂读取，不施加应用级排他锁。复制到受限临时快照时校验前后文件身份、长度、修改时间和摘要，变化则丢弃重试，关闭文档清理快照。验证 PDF 文件头及可解析性。云端占位或未下载则提示在 Zotero 下载。批注、缓存、索引与监听状态均在 PDFX 私有目录。
 
 ### 5.2 何时可读 SQLite 副本
 
 已核 [SQLite WAL](https://sqlite.org/wal.html)、[URI 参数](https://www.sqlite.org/uri.html)、[热备份限制](https://www.sqlite.org/howtocorrupt.html) 和 [Online Backup](https://sqlite.org/backup.html)。只读连接仍可能需要共享锁或 WAL 辅助文件。已提交事务可能只在 `-wal`，逐一复制主库、WAL 和 SHM 也没有原子性。`immutable=1` 跳过锁和变化检测，文件仍在变化可产生错误结果。`nolock=1` 同样不能提供一致性。Online Backup 能形成一致副本，但每次读取源页时仍需短暂读锁。
 
-因此“无锁”指 **PDFX 从不直接打开或锁定运行中的 Zotero 数据库**。不在原库调用 Backup、checkpoint、PRAGMA 或修改日志模式，不依靠进程名、文件静默时间或缺少 WAL 来判定已关闭。可选离线入口仅接受用户按 [Zotero 备份说明](https://www.zotero.org/support/zotero_data)正常退出后制作的独立完整副本，或由可信来源完成的一致快照。来源不明、热日志待恢复、文件集不完整或无法确认一致性时拒绝，改用本地 API。仅在私有静态副本用 `mode=ro`、`query_only=ON`，检查 `quick_check` 和表列版本。完整性检查本身无法证明副本没有漏掉已提交事务。
 
-按 [7.0.15 数据表](https://github.com/zotero/zotero/blob/7.0.15/resource/schema/userdata.sql#L158-L222)与[链接类型](https://github.com/zotero/zotero/blob/7.0.15/chrome/content/zotero/xpcom/attachments.js#L30-L36)做只读适配。以 items.itemID 连接 itemAttachments，parentItemID 找父项，过滤 deletedItems 中的父子记录。通过 itemData、itemDataValues 与字段表读取题名及 DOI。导入模式 0/1 的 `storage:` 解析到授权数据目录的 `storage/<附件 key>/`，链接文件模式 2 的 `attachments:` 用用户授权的链接基目录解析，绝对路径重新检查权限，跳过 URL 和嵌入图像。库表变化停用该版本适配器，禁止猜路径。快照不保证附件尚在，打开时照常核对。
 
 ### 5.3 任意授权文件夹
 
@@ -190,12 +180,10 @@ crates/pdf-worker/   PDFium 动态加载、句柄、字符、链接、原页和�
 crates/geometry/     坐标、选区、锚点、投影和共享测试向量
 crates/paper/        分栏、段落、实体、引用图、全文索引
 crates/assistant/    Magpie 发现、三种 SSE 适配器、工具与授权策略
-crates/library/      SQLite 迁移、伴生导入导出、Zotero 和目录监听
 contracts/           IPC 类型、JSON Schema、事件与格式版本
 tests/               合规样页、锚点金样、模拟网关、合成库快照、性能回归
 ```
 
-- 依赖候选为 React、TypeScript、Vite、TanStack Virtual 与 Tauri JS API。Rust 侧用 serde 与类型生成器共享契约，Tokio、tokio-util、hyper 单连接 HTTP/1、bytes 处理取消与流式 IO，Zotero 使用独立 reqwest 客户端，rstar、unicode-segmentation、png、sha2 处理几何、文字与图像，rusqlite 配自带 SQLite/FTS5，notify 负责目录监听。版本以 M1 构建验证后的锁文件为准。
 - 为各目标架构分别构建并校验固定版本的 PDFium、Rust 子进程与绑定。Tauri externalBin 使用目标三元组后缀，动态库仅从受控包路径加载。macOS 优先 arm64，验证 x86_64，依次签名 dylib、辅助进程、主包并公证。Windows 验证 DLL 搜索路径、WebView2 与签名，Linux 验证 so、运行时搜索路径和 WebKitGTK。每次升级检查来源摘要、ABI、许可证清单、字体资源与金样差异。PDF.js 候补不随默认安装包一起发布。
 
 ## 7. M1–M3 工作量与验收
@@ -216,6 +204,5 @@ tests/               合规样页、锚点金样、模拟网关、合成库快�
 | --- | --- | --- |
 | Steve · 产品交互 | 默认划词、显式框选和翻译，单 Portal，多张跨页卡片，选材后再发送。P0 只跳可靠内链和已发送证据，未知能力提示后可尝试 | 用 PRD 开篇任务确定窄窗布局、停止与重试、发送确认粒度、未知路由标签及未核实角标。确认会话导出默认关闭 |
 | Kaiming · 学术解析 | 沿用 §2 的 1 基归一化接口、离散 ID 与短引文。PDFium 单线程取原语，纯 Rust 并行分析。用户锚点与解析缓存分库，跨版本迁移须确认。默认不自动附全篇结构、历史或批注 | 联合冻结 20 个锚点和有链、无链、歧义样本，明确 quad 顺序、字符簇映射、置信度和工具范围。核对 1568 px 发送档是否损伤小公式，实测本地题录命中延迟。模糊命中只做候选 |
-| Elon · 工程与联调 | 首选 PDFium 单引擎，Magpie 三协议共用受限工具循环，Zotero API 优先。主路由由用户选择，暂不自动切换轻量模型 | 锁定基准机、样本、PDFium 构建来源及签名策略。以非默认端口、路由组标识、工具图片回传、缓存透传、取消和额度错误实测决定兼容矩阵。核定性能线、49–70 人日和跨平台排期 |
 
 M0 的决策点是引擎、坐标格式、发送边界和资料库访问方式。若路由或解析能力未通过验证，保留手动选材、原页预览、离线批注与用户明确重试的路径。

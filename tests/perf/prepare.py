@@ -73,7 +73,7 @@ def diagnostic(out, script="wk.js", *, audit=False):
     src.mkdir()
     for name in ("src-tauri", "contracts", "crates"):
         shutil.copytree(name, src/name, ignore=shutil.ignore_patterns("gen","target"))
-    for name in ("Cargo.toml","Cargo.lock","tests/reader-trace.js","tests/zotero-smoke.js"):
+    for name in ("Cargo.toml","Cargo.lock","tests/reader-trace.js"):
         (src/name).parent.mkdir(exist_ok=True,parents=True)
         shutil.copyfile(name,src/name)
     shutil.copytree('dist', src/'dist')
@@ -81,7 +81,7 @@ def diagnostic(out, script="wk.js", *, audit=False):
     patch(src/'src-tauri/build.rs', '== Ok("debug")', '== Ok("release")')
     patch(main, 'all(reader_trace, debug_assertions)', 'reader_trace')
     patch(main, 'all(debug_assertions, feature = "reader-smoke")', 'feature = "reader-smoke"')
-    patch(main, 'let grant = zotero_fixture().is_none().then(smoke_path);', '''
+    patch(main, 'let grant = Some(smoke_path());', '''
     let grant = doc_id.is_none().then(|| {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let list = std::env::var("PERF_LIST").unwrap();

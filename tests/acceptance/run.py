@@ -154,7 +154,7 @@ def main():
         with loopback(root) as port:
             native("protocols", "gateway_matrix", PDFX_MATRIX_PORT=port)
         native("carrier", "isolated_carrier")
-        rust("native", ["-p", "pdfx", "--bin", "pdfx", "--", "--nocapture"], 54)
+        rust("native", ["-p", "pdfx", "--bin", "pdfx", "--", "--nocapture"], 45)
         rust("transport", ["-p", "pdfx-assistant", "-p", "pdfx-geometry", "-p", "pdfx-contracts",
                            "-p", "pdfx-paper",
                            "-p", "pdfx-library", "--", "--nocapture"], 111)
@@ -170,7 +170,7 @@ def main():
         result = out / "vitest.json"
         run(out, "browser", ["node_modules/.bin/vitest", "run", "--reporter=json", "--outputFile", result], env, 480)
         suite = json.loads(result.read_text())
-        assert suite["success"] and suite["numPassedTests"] == suite["numTotalTests"] >= 186
+        assert suite["success"] and suite["numPassedTests"] == suite["numTotalTests"] >= 181
         names = {Path(row["name"]).name for row in suite["testResults"]}
         assert {p.name for p in Path("tests").glob("*browser.test.mjs")} <= names
         cases = [t["title"] for row in suite["testResults"] for t in row["assertionResults"]]
@@ -178,10 +178,6 @@ def main():
         assert "B2 hides expired backlinks after reopening and counts only current answers" in cases
         assert "B2 follows 20 low anchors, finds the right answer among siblings and returns" in cases
         print("Vitest", suite["numPassedTests"], flush=True)
-        output = run(out, "zotero", ["node", "tests/zotero-smoke.mjs"],
-                     dict(env, CARGO_TARGET_DIR=str(shell.parent)), 780)
-        directions = [json.loads(line)["direction"] for line in output.splitlines() if line.startswith('{"direction"')]
-        assert directions == ["local", "zotero"]
     finally:
         after = stamps(root)
         (out / "after.json").write_text(json.dumps(after, indent=2))

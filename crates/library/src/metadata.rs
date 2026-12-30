@@ -138,18 +138,6 @@ impl Metadata {
         true
     }
 
-    pub fn zotero(author: Option<String>, venue: &str, date: &str) -> Self {
-        Self {
-            author: author.filter(|a| safe(a) && !a.is_empty()),
-            venue: (!venue.is_empty() && safe(venue)).then(|| venue.to_owned()),
-            published_year: year(date),
-            author_rank: 3,
-            venue_rank: 4,
-            year_rank: 7,
-            ..Self::default()
-        }
-    }
-
     pub fn pdf(bytes: &[u8], filename: &str) -> Self {
         let info = pdf::Info::read(bytes);
         let mut result = Self {

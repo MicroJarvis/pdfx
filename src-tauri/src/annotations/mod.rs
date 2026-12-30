@@ -78,8 +78,6 @@ pub(crate) async fn annotations(
         .app_local_data_dir()
         .map_err(|_| ErrorCode::IoFailed)?
         .join("annotations");
-    #[cfg(all(debug_assertions, feature = "reader-smoke"))]
-    let root = crate::zotero_fixture().map_or(root, |p| p.join("annotations"));
     tauri::async_runtime::spawn_blocking(move || {
         let mut store = Store::new(&root, &doc.doc_id, doc.page_count as u32);
         store.trusted = trusted;
