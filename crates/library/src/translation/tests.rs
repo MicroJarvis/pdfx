@@ -199,6 +199,30 @@ fn cache_falls_back_across_model_and_protocol_route_changes() {
 }
 
 #[test]
+fn contaminated_legacy_markup_cache_is_invalidated_and_new_markup_is_canonical() {
+    let f = Fixture::new("markup-cache");
+    let lib = f.library();
+    let b = block("markup-hash", "A styled paragraph.");
+    let lookup = lib.lookup(&b, false).unwrap();
+    lib.store_translation(&b, &lookup, "[[PDFX_BOLD_OPEN]]粗[[PDFX_BOLD_CLOSE]]")
+        .unwrap();
+    rusqlite::Connection::open(f.0.join("papers.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE translations SET translation='[[PDFX_BOLD_OPEN]]旧污染[[PDFX_BOLD_CLOSE]]'",
+            [],
+        )
+        .unwrap();
+    let fresh = lib.lookup(&b, false).unwrap();
+    assert!(fresh.cached.is_none());
+    lib.store_translation(&b, &fresh, "[[PDF_BOLD_OPEN]]粗[[PDF_BOLD_CLOSE]]")
+        .unwrap();
+    let canonical = lib.lookup(&b, false).unwrap().cached.unwrap();
+    assert_eq!(canonical, "<strong>粗</strong>");
+    assert!(!canonical.contains("PDFX_BOLD"));
+}
+
+#[test]
 fn matching_respects_case_boundaries_and_prompt_budget() {
     let mut book = Glossary {
         glossary_version: 0,

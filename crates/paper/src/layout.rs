@@ -947,13 +947,22 @@ impl Layout {
             }
             if i > 0 {
                 let prev = &ordered[i - 1].text;
-                if let Some(left) = prev.strip_suffix(['-', '‐', '\u{ad}'])
+                let trimmed = prev.trim_end_matches(char::is_whitespace);
+                let trailing = prev[trimmed.len()..].chars().count();
+                if let Some(left) = trimmed.strip_suffix(['-', '‐', '‑', '‐', '−', '\u{ad}'])
                     && left.ends_with(char::is_alphabetic)
                     && line.text.starts_with(char::is_lowercase)
                 {
-                    if prev.ends_with('\u{ad}') || !ctx.keep_hyphen(left, &line.text) {
+                    let remove_hyphen = trimmed.chars().count() - left.chars().count();
+                    for _ in 0..trailing {
                         page.text.pop();
                         page.source.pop();
+                    }
+                    if trimmed.ends_with('\u{ad}') || !ctx.keep_hyphen(left, &line.text) {
+                        for _ in 0..remove_hyphen {
+                            page.text.pop();
+                            page.source.pop();
+                        }
                     }
                 } else {
                     page.text.push('\n');

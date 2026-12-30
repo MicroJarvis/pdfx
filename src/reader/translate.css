@@ -103,6 +103,10 @@
 .page-ink span { display: block; position: absolute; white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
 .page-dialog strong { font-weight: 700; }
 .page-dialog em { font-style: italic; }
+.page-ink strong { font-weight: 700; }
+.page-ink em { font-style: italic; }
+.page-ink .katex, .page-ink .page-math { white-space: nowrap; }
+.page-dialog .katex, .page-dialog .page-math { white-space: nowrap; }
 .page-paragraph:hover .page-ink, .page-ink:focus-visible { box-shadow: inset 0 -1px #418c78; }
 .page-paragraph[data-overflow=true] .page-ink:last-of-type::after {
   content: "…"; position: absolute; right: 0; bottom: 0; background: #155949; color: white; font-size: inherit; line-height: 1;

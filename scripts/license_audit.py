@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SBOM = Path("docs/14-m3-s4-sbom.json")
-REVIEWED = "5bd401d35a1f18c46f05a4bca862860bce42f2b4961d2dc680dd0cb744e4ea93"
+REVIEWED = "95f9926d873e887eaffb367feb9a44db23f6000a5a87fcce9dac834ec832df65"
 NOTICE = Path("THIRD_PARTY_NOTICES.md")
 REPORT = Path("docs/npm-license-report.md")
 PDFIUM = Path.home() / "Library/Caches/com.microjarvis.pdfx/pdfium-8179-mac-arm64"

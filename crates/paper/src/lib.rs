@@ -13,7 +13,7 @@ pub use layout::Layout;
 
 /// Keep the worker writer and library search reader in sync. Earlier indexes
 /// can bind a reference title word as the first author.
-pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-9/mask-8";
+pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-10/mask-8";
 
 pub const MAX_CHARS: usize = 64_000;
 pub const MAX_BYTES: usize = 16 << 20;
@@ -192,12 +192,16 @@ impl Context {
         for line in &page.lines {
             for word in line
                 .text
-                .split(|c: char| !c.is_alphabetic() && !matches!(c, '-' | '‐'))
+                .split(|c: char| !c.is_alphabetic() && !matches!(c, '-' | '‐' | '‑' | '−'))
             {
                 if !word.is_empty() {
                     *self
                         .words
-                        .entry(word.to_lowercase().replace('‐', "-"))
+                        .entry(
+                            word.to_lowercase()
+                                .replace(['‐', '‑', '‐', '−'], "-")
+                                .replace('\u{ad}', ""),
+                        )
                         .or_default() += 1;
                 }
             }
@@ -273,23 +277,12 @@ impl Context {
             return compound > joined;
         }
         matches!(
-            prefix.as_str(),
-            "self"
-                | "end"
-                | "to"
-                | "non"
-                | "semi"
-                | "cross"
-                | "well"
-                | "state"
-                | "real"
-                | "high"
-                | "low"
-                | "multi"
-                | "pre"
-                | "post"
-                | "co"
-                | "re"
+            (prefix.as_str(), suffix.as_str()),
+            ("self", "supervised")
+                | ("self", "contained")
+                | ("self", "attention")
+                | ("text-to", "world")
+                | ("text-to", "text")
         ) || left.ends_with("-to")
     }
 }
@@ -534,6 +527,50 @@ mod tests {
         let mut data = encode(&page).unwrap();
         data.push(0);
         assert!(decode::<PageText>(&data).is_err());
+    }
+
+    #[test]
+    fn joins_cross_line_hyphenation_without_dropping_real_compounds() {
+        let input = layout(&[
+            ("re-", 40, 100),
+            ("construction", 40, 120),
+            ("pre-", 40, 140),
+            ("dict", 40, 160),
+            ("co-", 40, 180),
+            ("herent", 40, 200),
+            ("auto-", 40, 220),
+            ("regressive", 40, 240),
+            ("to-", 40, 260),
+            ("gether", 40, 280),
+            ("real-", 40, 300),
+            ("istic", 40, 320),
+            ("state-", 40, 340),
+            ("ment", 40, 360),
+            ("self-", 40, 380),
+            ("supervised", 40, 400),
+            ("text-to-", 40, 420),
+            ("world", 40, 440),
+            ("high‑", 40, 460),
+            ("quality", 40, 480),
+            ("well−", 40, 500),
+            ("known", 40, 520),
+            ("soft\u{ad}", 40, 540),
+            ("ware", 40, 560),
+        ]);
+        let page = input.finish(&Context::default());
+        assert!(page.text.contains("reconstruction"));
+        assert!(page.text.contains("predict"));
+        assert!(page.text.contains("coherent"));
+        assert!(page.text.contains("autoregressive"));
+        assert!(page.text.contains("together"));
+        assert!(page.text.contains("realistic"));
+        assert!(page.text.contains("statement"));
+        assert!(page.text.contains("self-supervised"));
+        assert!(page.text.contains("text-to-world"));
+        assert!(page.text.contains("highquality"));
+        assert!(page.text.contains("wellknown"));
+        assert!(page.text.contains("software"));
+        assert_eq!(page.source.len(), page.text.chars().count());
     }
 
     #[test]

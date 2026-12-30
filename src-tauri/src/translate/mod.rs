@@ -337,7 +337,7 @@ impl Input {
                 return Err(ErrorCode::Denied);
             }
             (
-                "Translate only the selection field. Context is read-only. Use glossary [source, target] pairs where applicable to the target language. Copy every ⟦PXn⟧ token literally, once, in the original order. Preserve each [[PDFX_BOLD_OPEN]], [[PDFX_BOLD_CLOSE]], [[PDFX_ITALIC_OPEN]] and [[PDFX_ITALIC_CLOSE]] marker literally and in balanced pairs. Never include context tokens or invent markup.",
+                "Translate only the selection field. Context is read-only. Use glossary [source, target] pairs where applicable to the target language. Copy every ⟦PXn⟧ token literally, once, in the original order. Preserve controlled <b>...</b> and <i>...</i> formatting, or the legacy PDFX bold and italic markers, in balanced pairs. Never include context tokens, scripts, or arbitrary HTML.",
                 json!({"selection":shield.masked,"glossary":terms,"context":Shield::new(&self.preview.context,"CTX").masked}),
             )
         };
@@ -382,7 +382,7 @@ fn cache_block<'a>(
             Target::English => "en",
         },
         model_key: route
-            .map(|route| json!(["translation-v3", route]).to_string())
+            .map(|route| json!(["translation-v4-markup", route]).to_string())
             .unwrap_or_default(),
         hash: shield.block_hash(),
         source: normalize(source),

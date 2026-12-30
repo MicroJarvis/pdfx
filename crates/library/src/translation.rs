@@ -82,6 +82,42 @@ pub fn normalize(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+const INLINE_MARKERS: &[(&str, &str)] = &[
+    ("[[PDFX_BOLD_OPEN]]", "<strong>"),
+    ("[[PDFX_BOLD_CLOSE]]", "</strong>"),
+    ("[[PDFX_ITALIC_OPEN]]", "<em>"),
+    ("[[PDFX_ITALIC_CLOSE]]", "</em>"),
+    ("[[PDF_BOLD_OPEN]]", "<strong>"),
+    ("[[PDF_BOLD_CLOSE]]", "</strong>"),
+    ("[[PDF_ITALIC_OPEN]]", "<em>"),
+    ("[[PDF_ITALIC_CLOSE]]", "</em>"),
+    ("PDFX_BOLD_OPEN", "<strong>"),
+    ("PDFX_BOLD_CLOSE", "</strong>"),
+    ("PDFX_ITALIC_OPEN", "<em>"),
+    ("PDFX_ITALIC_CLOSE", "</em>"),
+    ("PDF_BOLD_OPEN", "<strong>"),
+    ("PDF_BOLD_CLOSE", "</strong>"),
+    ("PDF_ITALIC_OPEN", "<em>"),
+    ("PDF_ITALIC_CLOSE", "</em>"),
+];
+
+pub fn sanitize_translation_markup(text: &str) -> String {
+    let mut output = text.to_owned();
+    for &(marker, replacement) in INLINE_MARKERS {
+        output = output.replace(marker, replacement);
+        output = output.replace(&marker.to_ascii_lowercase(), replacement);
+    }
+    output
+}
+
+fn has_inline_marker(text: &str) -> bool {
+    let folded = text.to_ascii_uppercase();
+    folded.contains("PDFX_BOLD")
+        || folded.contains("PDF_BOLD")
+        || folded.contains("PDFX_ITALIC")
+        || folded.contains("PDF_ITALIC")
+}
+
 impl Rule {
     fn validated(mut self) -> Result<Self, ErrorCode> {
         for text in [&mut self.source_term, &mut self.target_term] {
@@ -380,26 +416,42 @@ impl PaperLibrary {
                     )
                     .optional()
                     .map_err(io)?;
-                if exact.is_some() {
+                if exact.as_deref().is_some_and(has_inline_marker) {
+                    tx.execute(
+                        "DELETE FROM translations WHERE doc_sha256=?1 AND target_lang=?2 AND model_key=?3 AND block_hash=?4",
+                        params![block.doc, block.target, block.model_key, block.hash],
+                    ).map_err(io)?;
+                    None
+                } else if exact.is_some() {
                     exact
                 } else {
-                    tx.query_row(
-                        "SELECT translation FROM translations
+                    let fallback = tx
+                        .query_row(
+                            "SELECT translation FROM translations
                     WHERE doc_sha256=?1 AND target_lang=?2 AND block_hash=?3
                     AND glossary_version<=?4 AND normalized_source=?5 AND matched_terms=?6
                     ORDER BY glossary_version DESC, rowid DESC LIMIT 1",
-                        params![
-                            block.doc,
-                            block.target,
-                            block.hash,
-                            book.glossary_version,
-                            block.source,
-                            summary(&terms)
-                        ],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .map_err(io)?
+                            params![
+                                block.doc,
+                                block.target,
+                                block.hash,
+                                book.glossary_version,
+                                block.source,
+                                summary(&terms)
+                            ],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(io)?;
+                    if fallback.as_deref().is_some_and(has_inline_marker) {
+                        tx.execute(
+                            "DELETE FROM translations WHERE doc_sha256=?1 AND target_lang=?2 AND block_hash=?3",
+                            params![block.doc, block.target, block.hash],
+                        ).map_err(io)?;
+                        None
+                    } else {
+                        fallback
+                    }
                 }
             };
             results.push(Lookup {
@@ -438,6 +490,7 @@ impl PaperLibrary {
         }
         tx.execute("DELETE FROM translations WHERE doc_sha256=?1 AND target_lang=?2 AND model_key=?3 AND block_hash=?4",
             params![block.doc,block.target,block.model_key,block.hash]).map_err(io)?;
+        let text = sanitize_translation_markup(text);
         tx.execute(
             "INSERT INTO translations VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
             params![

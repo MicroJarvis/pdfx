@@ -45,6 +45,17 @@ describe("controlled translation", () => {
     expect(plainInlineText("[[PDFX_BOLD_OPEN]]文本[[PDFX_BOLD_CLOSE]]")).toBe("文本");
     expect(parseInlineMarkup("[[PDFX_BOLD_OPEN]]漏闭")).toBe("漏闭");
   });
+  it("normalizes drifted markers, markdown and inline math without exposing HTML", () => {
+    const markup = renderToStaticMarkup(createElement("p", null,
+      parseInlineMarkup("**粗** <i>斜</i> PDF_BOLD_OPEN标记PDF_BOLD_CLOSE $x_i + α$ <script>alert(1)</script>")));
+    expect(markup).toContain("<strong>粗</strong>");
+    expect(markup).toContain("<em>斜</em>");
+    expect(markup).toContain("标记");
+    expect(markup).toContain('class="katex"');
+    expect(markup).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(markup).not.toContain("PDF_BOLD");
+    expect(markup).not.toContain("$x_i");
+  });
   it("previews only registered selection IDs and never sends on selection", async () => {
     const selection = selectionFor(doc, [pill, { ...pill, id: "text_2" }]);
     expect(invoke).not.toHaveBeenCalled();

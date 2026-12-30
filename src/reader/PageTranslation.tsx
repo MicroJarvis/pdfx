@@ -3,36 +3,194 @@ import type { Document } from "../ipc/pdf";
 import type { ReadingState } from "./DocumentTabs";
 import { PageQueue, type Block } from "./pageQueue";
 import { DocumentGlossary } from "./TranslatePanel";
+import { renderToString } from "katex";
 
 export type TranslationMode = NonNullable<ReadingState["translationMode"]>;
 export const views = { original: "原文", inplace: "全文原址译文", dual: "原文·译文双栏对照" };
 
-const INLINE_MARKER = /\[\[PDFX_(BOLD|ITALIC)_(OPEN|CLOSE)\]\]/g;
+const INLINE_MARKER = /(?:\[\[?\s*PDF(?:X)?[_ -]?(?:BOLD|ITALIC)[_ -]?(?:OPEN|CLOSE)\]?\]?|PDF(?:X)?[_ -]?(?:BOLD|ITALIC)[_ -]?(?:OPEN|CLOSE))/gi;
 
-export function plainInlineText(text: string) {
-  return text.replace(INLINE_MARKER, "");
+type InlineKind = "strong" | "em";
+
+function markerKind(value: string): { kind: InlineKind; open: boolean } | undefined {
+  const normalized = value.toUpperCase().replace(/[^A-Z]/g, "");
+  if (!normalized.includes("BOLD") && !normalized.includes("ITALIC")) return undefined;
+  return {
+    kind: normalized.includes("BOLD") ? "strong" : "em",
+    open: normalized.endsWith("OPEN"),
+  };
 }
 
-/** Parse only native translation markers. Malformed nesting degrades to text. */
+function katexNode(expression: string, key: string): ReactNode {
+  const source = expression.trim();
+  if (!source) return null;
+  try {
+    return <span key={key} className="katex" aria-label={source}>{parseSafeHtml(renderToString(source, {
+      displayMode: false,
+      throwOnError: false,
+      strict: false,
+      trust: false,
+    }))}</span>;
+  } catch {
+    return <span key={key} className="page-math" aria-label={source}>{source}</span>;
+  }
+}
+
+const SAFE_TAGS = new Set(["span", "math", "semantics", "mrow", "mi", "mo", "mn", "annotation", "br"]);
+
+function parseSafeHtml(html: string): ReactNode {
+  const root: { children: ReactNode[] } = { children: [] };
+  const stack: { tag: string; children: ReactNode[]; attrs: Record<string, string> }[] = [];
+  const append = (value: ReactNode) => (stack.at(-1) ?? root).children.push(value);
+  const attrs = (raw: string) => {
+    const out: Record<string, string> = {};
+    for (const match of raw.matchAll(/([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*["']([^"']*)["']/g)) {
+      const name = match[1]!.toLowerCase();
+      if (["class", "aria-label", "aria-hidden", "role", "style"].includes(name)) out[name] = match[2]!;
+    }
+    return out;
+  };
+  let cursor = 0;
+  for (const match of html.matchAll(/<\/?([a-zA-Z][\w:-]*)([^>]*)>/g)) {
+    if (match.index! > cursor) append(html.slice(cursor, match.index));
+    const tag = match[1]!.toLowerCase();
+    const closing = match[0]!.startsWith("</");
+    if (closing) {
+      const node = stack.pop();
+      if (!node || node.tag !== tag) {
+        if (node) stack.push(node);
+        append(match[0]!);
+      } else {
+        const props: Record<string, unknown> = {};
+        for (const [name, value] of Object.entries(node.attrs)) {
+          if (name === "class") props.className = value;
+          else if (name === "style") {
+            props.style = Object.fromEntries(value.split(";").flatMap(rule => {
+              const [property, ...rest] = rule.split(":");
+              if (!property || !rest.length) return [];
+              const key = property.trim().replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+              return [[key, rest.join(":").trim()]];
+            }));
+          } else props[name] = value;
+        }
+        append(<span key={`${tag}-${cursor}`} {...props}>{node.children}</span>);
+      }
+    } else if (SAFE_TAGS.has(tag)) {
+      stack.push({ tag, children: [], attrs: attrs(match[2]!) });
+    } else {
+      append(match[0]!);
+    }
+    cursor = match.index! + match[0]!.length;
+  }
+  if (cursor < html.length) append(html.slice(cursor));
+  while (stack.length) {
+    const node = stack.pop()!;
+    append(`<${node.tag}>${node.children.join("")}</${node.tag}>`);
+  }
+  return root.children;
+}
+
+function inlineMath(text: string): Array<{ start: number; end: number; expression: string }> {
+  const result: Array<{ start: number; end: number; expression: string }> = [];
+  const pattern = /\\\(([^\n]*?)\\\)|\$([^$\n]+?)\$/g;
+  for (const match of text.matchAll(pattern)) {
+    if (match.index === undefined || match[0].startsWith("$$")) continue;
+    result.push({ start: match.index, end: match.index + match[0].length, expression: match[1] ?? match[2]! });
+  }
+  return result;
+}
+
+export function plainInlineText(text: string) {
+  return text
+    .replace(INLINE_MARKER, "")
+    .replace(/<\/?(?:b|strong|i|em)>|\*\*(?=\S)|(?<=\S)\*\*/gi, "")
+    .replace(/\\\(([^\n]*?)\\\)|\$([^$\n]+?)\$/g, (_, a, b) => a ?? b ?? "")
+    .replace(/\u00ad/g, "");
+}
+
+/** Parse controlled formatting and math while leaving every other HTML tag as text. */
 export function parseInlineMarkup(text: string): ReactNode {
   const root: { children: ReactNode[] } = { children: [] };
-  const stack: { kind: "strong" | "em"; children: ReactNode[] }[] = [];
+  const stack: { kind: InlineKind; children: ReactNode[]; marker: boolean }[] = [];
   let cursor = 0;
   const append = (value: ReactNode) => (stack.at(-1) ?? root).children.push(value);
-  for (const match of text.matchAll(INLINE_MARKER)) {
-    if (match.index! > cursor) append(text.slice(cursor, match.index));
-    const kind = match[1] === "BOLD" ? "strong" : "em";
-    if (match[2] === "OPEN") {
-      stack.push({ kind, children: [] });
-    } else {
-      const node = stack.pop();
-      if (!node || node.kind !== kind) return plainInlineText(text);
-      append(kind === "strong" ? <strong>{node.children}</strong> : <em>{node.children}</em>);
+  const tokens = /(?:\[\[?\s*PDF(?:X)?[_ -]?(?:BOLD|ITALIC)[_ -]?(?:OPEN|CLOSE)\]?\]?|PDF(?:X)?[_ -]?(?:BOLD|ITALIC)[_ -]?(?:OPEN|CLOSE))|<\/?(?:b|strong|i|em)>|\*\*/gi;
+  const math = inlineMath(text);
+  type InlineEvent = { start: number; end: number; value: string; math?: { expression: string } };
+  const events: InlineEvent[] = [...text.matchAll(tokens)].map(match => ({ start: match.index!, end: match.index! + match[0].length, value: match[0] }))
+    .concat(math.map(item => ({ start: item.start, end: item.end, value: text.slice(item.start, item.end), math: item })))
+    .sort((a, b) => a.start - b.start || b.end - a.end);
+  for (const event of events) {
+    if (event.start < cursor) continue;
+    if (event.start > cursor) append(text.slice(cursor, event.start));
+    const mathEvent = "math" in event ? event.math : undefined;
+    if (mathEvent) {
+      append(katexNode(mathEvent.expression, `math-${event.start}`));
+      cursor = event.end;
+      continue;
     }
-    cursor = match.index! + match[0].length;
+    const marker = markerKind(event.value);
+    const tag = /^<\/?(b|strong|i|em)>$/i.exec(event.value);
+    const markdown = event.value === "**";
+    const kind = marker?.kind ?? (markdown ? "strong" : ["b", "strong"].includes(tag?.[1]?.toLowerCase() ?? "") ? "strong" : "em");
+    const open = markdown
+      ? !(stack.at(-1)?.kind === "strong" && stack.at(-1)?.marker)
+      : marker ? marker.open : !event.value.startsWith("</");
+    if (open) stack.push({ kind, children: [], marker: Boolean(marker) || markdown });
+    else {
+      const node = stack.pop();
+      if (!node || node.kind !== kind) {
+        if (!marker) append(event.value);
+        else if (node) stack.push(node);
+      } else {
+        append(kind === "strong" ? <strong key={`strong-${event.start}`}>{node.children}</strong> : <em key={`em-${event.start}`}>{node.children}</em>);
+      }
+    }
+    cursor = event.end;
   }
   if (cursor < text.length) append(text.slice(cursor));
-  return stack.length ? plainInlineText(text) : root.children;
+  if (stack.length) return plainInlineText(text);
+  return root.children;
+}
+
+function inlineLineSlices(text: string, lines: string[]): string[] {
+  const pieces: { plain: string; raw: string; strong: boolean; em: boolean }[] = [];
+  let strong = false, em = false, cursor = 0;
+  const events = [...text.matchAll(/(?:\[\[?\s*PDF(?:X)?[_ -]?(?:BOLD|ITALIC)[_ -]?(?:OPEN|CLOSE)\]?\]?|PDF(?:X)?[_ -]?(?:BOLD|ITALIC)[_ -]?(?:OPEN|CLOSE))|<\/?(?:b|strong|i|em)>|\*\*|\\\(([^\n]*?)\\\)|\$([^$\n]+?)\$/gi)]
+    .map(match => ({ start: match.index!, end: match.index! + match[0].length, value: match[0], expression: match[1] ?? match[2] }))
+    .sort((a, b) => a.start - b.start || b.end - a.end);
+  for (const event of events) {
+    if (event.start > cursor) for (const char of text.slice(cursor, event.start)) pieces.push({ plain: char, raw: char, strong, em });
+    if (event.expression !== undefined) pieces.push({ plain: event.expression, raw: event.value, strong, em });
+    else {
+      const marker = markerKind(event.value);
+      const tag = /^<\/?(b|strong|i|em)>$/i.exec(event.value);
+      const kind = marker?.kind ?? (["b", "strong"].includes(tag?.[1]?.toLowerCase() ?? "") ? "strong" : "em");
+      const open: boolean = marker ? marker.open : event.value === "**" ? !(strong && !em) : !event.value.startsWith("</");
+      if (kind === "strong") strong = open; else em = open;
+    }
+    cursor = event.end;
+  }
+  if (cursor < text.length) for (const char of text.slice(cursor)) pieces.push({ plain: char, raw: char, strong, em });
+  const normalized = pieces.map(piece => piece.plain).join("").replace(/\s+/g, " ").trim();
+  let offset = 0;
+  return lines.map(line => {
+    const start = normalized.indexOf(line, offset);
+    const from = start < 0 ? offset : start;
+    const to = from + line.length;
+    let position = 0;
+    let output = "";
+    for (const piece of pieces) {
+      const next = position + piece.plain.length;
+      if (next > from && position < to) {
+        const raw = piece.raw;
+        output += piece.strong ? `<strong>${raw}</strong>` : piece.em ? `<em>${raw}</em>` : raw;
+      }
+      position = next;
+    }
+    offset = to;
+    return output || line;
+  });
 }
 
 export function usePageTranslation(doc: Document, indices: number[], mode: TranslationMode) {
@@ -220,6 +378,7 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
       return ctx.measureText(s).width;
     });
   }, [lines, text, weight]);
+  const richLines = useMemo(() => inlineLineSlices(text, fit.lines), [text, fit.lines]);
   // A narrow seam can only join two painted lines in the same paragraph.
   // Leave the ragged ends, missing tiles, and any intervening rules intact.
   const seams = lines.map((line, i) => {
@@ -249,7 +408,7 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
       <span style={{ width: length, height: room, left: (w-length)/2, top: (h-room)/2,
         transform: "rotate(" + block.turn * 90 + "deg)", lineHeight: vertical ? room + "px" : 1.5, fontSize: Math.min(fit.size, Math.max(1, room-3)), fontWeight: weight,
         whiteSpace: vertical ? "pre" : "normal", overflowWrap: "anywhere",
-        textAlign: block.heading ? "center" : "left" }}>{fit.lines[i]}</span>
+        textAlign: block.heading ? "center" : "left" }}>{parseInlineMarkup(richLines[i]!)}</span>
     </button>)}
     <dialog className="page-dialog" ref={dialog} aria-label="完整译文">
       <form method="dialog"><button>关闭</button></form><b>完整译文</b><p>{parseInlineMarkup(text)}</p>
