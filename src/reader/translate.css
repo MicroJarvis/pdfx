@@ -101,7 +101,7 @@
 }
 .page-mask { position: absolute; pointer-events: none; }
 .page-ink { background: transparent; pointer-events: auto; }
-.page-ink span { display: block; position: relative; white-space: normal; overflow: visible; overflow-wrap: anywhere; line-height: 1.12; }
+.page-ink > span { display: block; position: relative; white-space: normal; overflow: visible; overflow-wrap: anywhere; line-height: 1.12; }
 .page-ink.page-single > span { position: absolute; white-space: nowrap; overflow-wrap: normal; }
 .page-ink.page-flow { text-align: left; }
 .page-ink.page-flow > .page-flow-text { position: relative; width: 100%; height: auto; white-space: normal; overflow: visible; }

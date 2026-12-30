@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { build } from "vite";
 import { expect, it } from "vitest";
 import { chrome, dumpDom, launchBrowser } from "./browser.mjs";
+import { renderToString } from "katex";
 
 // Use real CSS geometry and hit testing. Small synthetic documents, isolated profiles, no web server.
 async function withFixture(run) {
@@ -739,6 +740,91 @@ async function paintState() {
     overflow:[...new Set(inks.map(ink => getComputedStyle(ink).overflow))] };
 }
 
+it.runIf(chrome)("keeps inline KaTeX and rich text inside the page ink clip rect", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ evaluate }) => {
+    const formula = renderToString("E=mc^2+\\frac{\\alpha_1}{\\beta^2}", {
+      displayMode: false, throwOnError: false, strict: false, trust: false,
+    });
+    const metrics = await evaluate(`(async () => {
+      const host = document.createElement("div");
+      host.innerHTML = ${JSON.stringify(`
+        <div class="page-paragraph" data-flow="true" style="position:fixed;left:24px;top:24px;width:520px;height:80px;display:block">
+          <button class="page-ink page-flow" style="left:0;top:0;width:520px;height:80px;min-height:80px;font:16px/18px system-ui,sans-serif">
+            <span class="page-flow-text" style="box-sizing:border-box;width:520px;height:80px;min-height:80px;padding-top:4px;font:16px/18px system-ui,sans-serif">
+              <span class="page-flow-line" style="display:block;width:520px;min-height:24px;font:16px/24px system-ui,sans-serif">
+                <strong>Bold head</strong> ordinary <em>italic</em> ${formula} <span class="page-math" aria-label="\\gamma_1">γ₁</span>
+              </span>
+            </span>
+          </button>
+        </div>`)};
+      document.body.append(host);
+      const ink = host.querySelector(".page-ink");
+      const clip = () => ink.getBoundingClientRect();
+      const outside = box => {
+        const r = clip();
+        return box.left < r.left - 1 || box.top < r.top - 1 || box.right > r.right + 1 || box.bottom > r.bottom + 1;
+      };
+      const inspect = () => {
+        const r = clip();
+        const nodes = [...ink.querySelectorAll("strong, em, .katex, .page-math")];
+        const nodeOutside = nodes.filter(node => outside(node.getBoundingClientRect())).length;
+        const walker = document.createTreeWalker(ink, NodeFilter.SHOW_TEXT);
+        let textOutside = 0;
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (!node.nodeValue?.trim()) continue;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          for (const box of range.getClientRects()) {
+            if (box.width > 0 && box.height > 0) {
+              const bad = outside(box);
+              if (bad) textOutside++;
+            }
+          }
+        }
+        const line = ink.querySelector(".page-flow-line");
+        const range = document.createRange();
+        range.selectNodeContents(line);
+        const ranges = [...range.getClientRects()];
+        const katex = ink.querySelector(".katex");
+        return {
+          scrollHeight: ink.scrollHeight, clientHeight: ink.clientHeight,
+          scrollWidth: ink.scrollWidth, clientWidth: ink.clientWidth,
+          nodeOutside, textOutside, rangeOutside: ranges.filter(outside).length,
+          katexDisplay: getComputedStyle(katex).display,
+          katexLineHeight: getComputedStyle(katex).lineHeight,
+          katexBaseDisplay: getComputedStyle(katex.querySelector(".katex-base")).display,
+          vlistDisplay: getComputedStyle(katex.querySelector(".vlist-t")).display,
+          vlistVerticalAlign: getComputedStyle(katex.querySelector(".vlist")).verticalAlign,
+          childSpanDisplay: getComputedStyle(ink.querySelector(".page-flow-text")).display,
+          clip: [r.left, r.top, r.right, r.bottom],
+        };
+      };
+      const oldStyle = document.createElement("style");
+      oldStyle.textContent = [".page-ink", "span"].join(" ") + " { display:block; position:relative; white-space:normal; overflow:visible; overflow-wrap:anywhere; line-height:1.12; }";
+      document.head.append(oldStyle);
+      await document.fonts.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const before = inspect();
+      oldStyle.remove();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const after = inspect();
+      host.remove();
+      return { before, after };
+    })()`);
+    console.log("inline KaTeX geometry", JSON.stringify(metrics));
+    expect(metrics.before).toMatchObject({ scrollHeight: 198, clientHeight: 80, scrollWidth: 520, clientWidth: 520 });
+    expect(metrics.after).toMatchObject({ scrollHeight: 80, clientHeight: 80, scrollWidth: 520, clientWidth: 520 });
+    expect(metrics.before.scrollHeight).toBeGreaterThan(metrics.before.clientHeight + 1);
+    expect(metrics.after.scrollHeight).toBeLessThanOrEqual(metrics.after.clientHeight + 1);
+    expect(metrics.after.scrollWidth).toBeLessThanOrEqual(metrics.after.clientWidth + 1);
+    expect(metrics.after.nodeOutside).toBe(0);
+    expect(metrics.after.textOutside).toBe(0);
+    expect(metrics.after.rangeOutside).toBe(0);
+    expect(metrics.after.katexBaseDisplay).toBe("inline-block");
+    expect(metrics.after.vlistDisplay).toBe("inline-table");
+    expect(metrics.after.vlistVerticalAlign).toBe("bottom");
+  })), 30000);
+
 function checkPages(fixture, test, variable) {
   return withFixture(async (dir,page) => {
     const exported = process.env.PDFX_RASTER_DIR;
@@ -787,7 +873,7 @@ function checkPages(fixture, test, variable) {
             const { state:normal, png:painted } = await frame("", "");
             const { png:original } = await frame("-original", ".page-paragraph { visibility:hidden }");
             const { state:free, png:unclipped } = await frame("-unclipped", ".page-ink { overflow:visible !important }");
-            const { png:masked } = await frame("-mask", ".page-ink span,.page-ink::after { visibility:hidden }");
+            const { png:masked } = await frame("-mask", ".page-ink > span,.page-ink::after { visibility:hidden }");
             const { state:back, png:restored } = await frame("-restored", "");
             await evaluate('document.getElementById("capture-style").remove();document.getElementById("capture-witness").remove()');
             const frames = [original, masked, painted, unclipped, restored];

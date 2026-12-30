@@ -137,7 +137,7 @@ export function mixedPage({ page, blocks, raster, regions }, rgba, route, packet
         }
       }
       const rendered = [...section.querySelectorAll(".page-paragraph")].filter(p =>
-        [...p.querySelectorAll(".page-ink span")].some(span => span.textContent.trim())).length;
+      [...p.querySelectorAll(".page-ink > span")].some(span => span.textContent.trim())).length;
       return { rendered, textInk, review, candidates:blocks.length, angle:page.pdfRotate, zoom:Number(section.closest(".viewport").dataset.zoom), chartInk:masks.filter(inside).length,
         chartMasks:[...section.querySelectorAll(".page-mask")].filter(inside).length,unstable,
         ruleInk,ruleDamage,unrelated,clipped,rect:[r.left,r.top,r.width,r.height], area,changed,exterior,erased,newInk,source,residual,translatedInk,
