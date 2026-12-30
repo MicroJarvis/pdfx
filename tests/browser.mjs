@@ -51,13 +51,13 @@ export function launchBrowser(dir, timeout) {
   const child = spawn(chrome, [...flags, "--user-data-dir=" + dir, "--remote-debugging-pipe", "about:blank"],
     { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
   const pending = new Map();
-  let id = 0, buffer = "", failure, closing = false;
+  let id = 0, buffer = "", failure, closing = false, terminating = false;
   function fail(error) {
     failure ??= error;
     for (const finish of pending.values()) finish(failure);
   }
   const closed = new Promise(resolve => child.once("close", (code, signal) => {
-    if (!closing || code !== 0 || signal || pending.size) {
+    if ((!closing || !terminating) && (code !== 0 || signal || pending.size)) {
       fail(new Error(`Chrome closed with code ${code}, signal ${signal}, pending ${pending.size}`));
     }
     resolve();
@@ -112,17 +112,34 @@ export function launchBrowser(dir, timeout) {
   }
   async function close() {
     closing = true;
-    const timer = setTimeout(() => {
-      fail(new Error("Chrome did not exit after Browser.close"));
-      child.kill("SIGKILL");
-    }, 15_000);
+    let closeError;
     try {
       await request("Browser.close");
-    } finally {
-      await closed;
-      clearTimeout(timer);
-      if (failure) throw failure;
+    } catch (error) {
+      closeError = error;
     }
+    if (child.exitCode === null) {
+      // Browser.close may acknowledge the request while the headless shell
+      // keeps its pipe process alive. Reap that process explicitly after the
+      // protocol shutdown, with a short hard-stop fallback for a real hang.
+      terminating = true;
+      child.kill("SIGTERM");
+    }
+    if (child.exitCode === null) {
+      await Promise.race([
+        closed,
+        new Promise(resolve => setTimeout(() => {
+          if (child.exitCode === null) {
+            terminating = true;
+            child.kill("SIGKILL");
+          }
+          resolve();
+        }, 2_000)),
+      ]);
+    }
+    await closed;
+    if (closeError) throw closeError;
+    if (failure) throw failure;
   }
   return { send, close };
 }

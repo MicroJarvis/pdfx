@@ -91,11 +91,14 @@ def launch(home, app, doc):
 
 def inspect_data(home, pdf, doc):
     cache = home / "Library/Caches" / ID
-    with closing(sqlite3.connect((cache / "papers.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
-        row, = db.execute("SELECT doc_id, path, title, page_count, author, instr(body_text,'disparity') FROM papers")
+    local = home / "Library/Application Support" / ID
+    catalog = local / "papers.sqlite"
+    archive = local / "library" / (doc[7:] + ".pdf")
+    with closing(sqlite3.connect((catalog).as_uri() + "?mode=ro", uri=True)) as db:
+        row, = db.execute("SELECT doc_id, path, title, page_count, author, instr(body_text,'disparity'), managed FROM papers")
         print("catalog", row)
-        require(row[:5] == (doc, str(pdf), "Depth from stereo baselines", 4, "Mira Chen")
-                and row[5] > 0, "catalog mismatch")
+        require(row[:5] == (doc, str(archive), "Depth from stereo baselines", 4, "Mira Chen")
+                and row[5] > 0 and row[6] == 1 and digest(archive) == doc[7:], "catalog mismatch")
     with closing(sqlite3.connect((cache / "text/cache.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
         pages = db.execute("SELECT page_index, logical_text FROM text_page ORDER BY page_index").fetchall()
         require([p for p, _ in pages] == list(range(4)) and "disparity" in pages[0][1], "text cache")
