@@ -164,7 +164,7 @@ fn scoped_cache_guards_racing_streams_and_replaces_only_successful_results() {
     assert!(!hit(&lib, &b));
     b.target = "zh";
     b.model_key = "primary/model".into();
-    assert!(!hit(&lib, &b));
+    assert!(hit(&lib, &b));
     b.model_key = "translation/model".into();
     assert!(lib.lookup(&b, true).unwrap().cached.is_none());
     assert!(hit(&lib, &b));
@@ -183,6 +183,19 @@ fn scoped_cache_guards_racing_streams_and_replaces_only_successful_results() {
         .unwrap();
     lib.store_translation(&b, &valid, "译文").unwrap();
     assert!(hit(&lib, &b));
+}
+
+#[test]
+fn cache_falls_back_across_model_and_protocol_route_changes() {
+    let f = Fixture::new("route-fallback");
+    let lib = f.library();
+    let mut b = block("stable-hash", "A paragraph with a formula E=mc^2.");
+    save(&lib, &b);
+    b.model_key = r#"["translation-v3",{"slot":"translation","modelId":"new","protocol":"open-ai-responses"}]"#.into();
+    assert!(hit(&lib, &b));
+    b.model_key = String::new();
+    assert!(hit(&lib, &b));
+    assert!(lib.lookup(&b, true).unwrap().cached.is_none());
 }
 
 #[test]

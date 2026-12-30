@@ -209,6 +209,36 @@ pub fn extract(doc: &Open<'_>, index: u32, payload: &mut Vec<u8>) -> Reply {
             features.diagnostic.hidden += 1;
             continue;
         };
+        let name = c.font_name().to_ascii_lowercase();
+        let bold = name.contains("bold")
+            || name.contains("cmbx")
+            || matches!(
+                c.font_weight(),
+                Some(
+                    PdfFontWeight::Weight600
+                        | PdfFontWeight::Weight700Bold
+                        | PdfFontWeight::Weight800
+                        | PdfFontWeight::Weight900
+                )
+            );
+        let italic = name.contains("italic")
+            || name.contains("oblique")
+            || name.contains("cmmi")
+            || name.contains("mathit");
+        let math = [
+            "math",
+            "cmmi",
+            "cmsy",
+            "cmex",
+            "mtmi",
+            "stix",
+            "symbol",
+            "cambria",
+            "latinmodern",
+        ]
+        .iter()
+        .any(|font| name.contains(font))
+            || matches!(ch, 'α'..='ω' | 'Α'..='Ω' | '∑' | '∫' | '∞' | '≤' | '≥' | '±' | '×' | '÷');
         let g = Glyph {
             raw: c.index() as u32,
             ch,
@@ -216,32 +246,21 @@ pub fn extract(doc: &Open<'_>, index: u32, payload: &mut Vec<u8>) -> Reply {
             turn: ((orientation as u16 + info.pdf_rotate / 90) % 4) as u8,
             baseline,
             em,
+            bold,
+            italic,
+            math,
         };
         if !g.valid() {
             return Err(GeometryUnsafe);
         }
-        if ch.is_uppercase() || ch.is_ascii_digit() {
-            let name = c.font_name().to_ascii_lowercase();
-            if name.contains("bold")
-                || name.contains("cmbx")
-                || matches!(
-                    c.font_weight(),
-                    Some(
-                        PdfFontWeight::Weight600
-                            | PdfFontWeight::Weight700Bold
-                            | PdfFontWeight::Weight800
-                            | PdfFontWeight::Weight900
-                    )
-                )
-            {
-                features.bold.push(g.raw);
-            }
-            if ["math", "cmmi", "cmsy", "cmex", "mtmi", "stix", "symbol"]
-                .iter()
-                .any(|f| name.contains(f))
-            {
-                features.math.push(g.raw);
-            }
+        if bold {
+            features.bold.push(g.raw);
+        }
+        if italic {
+            features.italic.push(g.raw);
+        }
+        if math {
+            features.math.push(g.raw);
         }
         glyphs.push(g);
     }

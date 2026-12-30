@@ -15,6 +15,7 @@ pub struct Features {
     pub links: Vec<Link>,
     pub bookmarks: Vec<Bookmark>,
     pub bold: Vec<u32>,
+    pub italic: Vec<u32>,
     pub math: Vec<u32>,
 }
 #[derive(Debug, Serialize, Deserialize, Copy, Clone)]
@@ -46,6 +47,7 @@ impl Features {
             && self.links.len() <= 512
             && self.bookmarks.len() <= 512
             && self.bold.len() <= super::MAX_CHARS
+            && self.italic.len() <= super::MAX_CHARS
             && self.math.len() <= super::MAX_CHARS
             && self
                 .links

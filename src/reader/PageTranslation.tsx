@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import type { Document } from "../ipc/pdf";
 import type { ReadingState } from "./DocumentTabs";
 import { PageQueue, type Block } from "./pageQueue";
@@ -6,6 +6,34 @@ import { DocumentGlossary } from "./TranslatePanel";
 
 export type TranslationMode = NonNullable<ReadingState["translationMode"]>;
 export const views = { original: "原文", inplace: "全文原址译文", dual: "原文·译文双栏对照" };
+
+const INLINE_MARKER = /\[\[PDFX_(BOLD|ITALIC)_(OPEN|CLOSE)\]\]/g;
+
+export function plainInlineText(text: string) {
+  return text.replace(INLINE_MARKER, "");
+}
+
+/** Parse only native translation markers. Malformed nesting degrades to text. */
+export function parseInlineMarkup(text: string): ReactNode {
+  const root: { children: ReactNode[] } = { children: [] };
+  const stack: { kind: "strong" | "em"; children: ReactNode[] }[] = [];
+  let cursor = 0;
+  const append = (value: ReactNode) => (stack.at(-1) ?? root).children.push(value);
+  for (const match of text.matchAll(INLINE_MARKER)) {
+    if (match.index! > cursor) append(text.slice(cursor, match.index));
+    const kind = match[1] === "BOLD" ? "strong" : "em";
+    if (match[2] === "OPEN") {
+      stack.push({ kind, children: [] });
+    } else {
+      const node = stack.pop();
+      if (!node || node.kind !== kind) return plainInlineText(text);
+      append(kind === "strong" ? <strong>{node.children}</strong> : <em>{node.children}</em>);
+    }
+    cursor = match.index! + match[0].length;
+  }
+  if (cursor < text.length) append(text.slice(cursor));
+  return stack.length ? plainInlineText(text) : root.children;
+}
 
 export function usePageTranslation(doc: Document, indices: number[], mode: TranslationMode) {
   const [, redraw] = useReducer(n => n + 1, 0);
@@ -44,7 +72,7 @@ export function TranslationStatus({ queue, doc, cancel }: { queue: PageQueue; do
 // Fit actual Chinese advances into the original ink runs. No paragraph-sized
 // white rectangles over a ragged edge, interline rule or column gutter.
 export function typeset(lengths: number[], height: number, text: string, measure: (s: string, size: number) => number) {
-  const chars = Array.from(text.replace(/\s+/g, " ").trim());
+  const chars = Array.from(plainInlineText(text).replace(/\s+/g, " ").trim());
   const wrap = (size: number) => {
     let offset = 0;
     const lines = lengths.map(length => {
@@ -219,11 +247,12 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
       onClick={() => dialog.current?.showModal()} tabIndex={i === firstVisible ? 0 : -1} aria-label={i === firstVisible ? text : "查看完整译文"}
       style={{ color: paper[i].color, left: x, top: y, width: w, height: h, fontSize: fit.overflow ? Math.min(w,h,10) : undefined }}>
       <span style={{ width: length, height: room, left: (w-length)/2, top: (h-room)/2,
-        transform: "rotate(" + block.turn * 90 + "deg)", lineHeight: room + "px", fontSize: Math.min(fit.size, Math.max(1, room-3)), fontWeight: weight,
+        transform: "rotate(" + block.turn * 90 + "deg)", lineHeight: vertical ? room + "px" : 1.5, fontSize: Math.min(fit.size, Math.max(1, room-3)), fontWeight: weight,
+        whiteSpace: vertical ? "pre" : "normal", overflowWrap: "anywhere",
         textAlign: block.heading ? "center" : "left" }}>{fit.lines[i]}</span>
     </button>)}
     <dialog className="page-dialog" ref={dialog} aria-label="完整译文">
-      <form method="dialog"><button>关闭</button></form><b>完整译文</b><p>{text}</p>
+      <form method="dialog"><button>关闭</button></form><b>完整译文</b><p>{parseInlineMarkup(text)}</p>
     </dialog>
   </div>;
 });

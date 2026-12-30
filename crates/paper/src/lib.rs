@@ -13,7 +13,7 @@ pub use layout::Layout;
 
 /// Keep the worker writer and library search reader in sync. Earlier indexes
 /// can bind a reference title word as the first author.
-pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-8/mask-7";
+pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-9/mask-8";
 
 pub const MAX_CHARS: usize = 64_000;
 pub const MAX_BYTES: usize = 16 << 20;
@@ -48,6 +48,14 @@ pub struct Glyph {
     pub turn: u8,
     pub baseline: f64,
     pub em: f64,
+    /// Character-level style recovered from the PDFium text object.
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    /// Math fonts and symbols are protected from translation.
+    #[serde(default)]
+    pub math: bool,
 }
 
 impl Glyph {
@@ -302,6 +310,9 @@ mod tests {
                     turn: 0,
                     baseline: b,
                     em: 10.,
+                    bold: false,
+                    italic: false,
+                    math: false,
                 });
             }
         }
@@ -364,6 +375,21 @@ mod tests {
                 .translation_blocks([600., 800.])
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn translation_blocks_preserve_character_styles_for_inline_markup() {
+        let mut page =
+            layout(&[("Bold italic scientific prose", 60, 100)]).finish(&Context::default());
+        page.glyphs[0].bold = true;
+        page.glyphs[1].bold = true;
+        page.glyphs[2].italic = true;
+        page.glyphs[3].math = true;
+        let blocks = page.translation_blocks([600., 800.]);
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].styles.iter().any(|s| s.bold));
+        assert!(blocks[0].styles.iter().any(|s| s.italic));
+        assert!(blocks[0].styles.iter().any(|s| s.math));
     }
 
     #[test]
@@ -522,6 +548,9 @@ mod tests {
                 turn: 0,
                 baseline: 100.,
                 em: 10.,
+                bold: false,
+                italic: false,
+                math: false,
             });
         }
         glyphs.push(Glyph {
@@ -531,6 +560,9 @@ mod tests {
             turn: 0,
             baseline: 96.,
             em: 5.,
+            bold: false,
+            italic: false,
+            math: false,
         });
         let page = Layout::new(0, glyphs, [600., 800.]).finish(&Context::default());
         assert_eq!(page.text, "Author†");
@@ -571,6 +603,9 @@ mod tests {
                     turn: 0,
                     baseline: 100. + dy,
                     em: 7.,
+                    bold: false,
+                    italic: false,
+                    math: false,
                 });
             }
             let page = Layout::new(0, glyphs, [600., 800.]).finish(&Context::default());

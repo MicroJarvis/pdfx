@@ -33,20 +33,22 @@ export function portalSource({ pageIndex, bbox, title, subtitle }: PortalTarget)
   return { pageIndex, bbox, title, ...(subtitle ? { subtitle } : {}) };
 }
 
-type Position = Pick<ReadingState, "point" | "manual" | "portal">;
+type Position = Pick<ReadingState, "point" | "manual" | "portal" | "translationMode">;
 
-export function snapshotOf({ point, manual, portal }: Position) {
+export function snapshotOf({ point, manual, portal, translationMode }: Position) {
   return { version: 1, point, manual, zoomMode: manual === null ? "fit" : "custom",
+    ...(translationMode ? { translationMode } : {}),
     ...(portal ? { portal: portalSource(portal) } : {}) };
 }
 
 export function parseSnapshot(value: unknown, count: number): Position | undefined {
   if (!value || typeof value !== "object") return;
-  const { version, point, manual, zoomMode, portal } = value as ReturnType<typeof snapshotOf>;
+  const { version, point, manual, zoomMode, portal, translationMode } = value as ReturnType<typeof snapshotOf>;
   if (version !== 1 || !point || !Number.isInteger(point.index) || point.index < 0 || point.index >= count ||
       !Number.isFinite(point.x) || !Number.isFinite(point.y) || point.y < 0 || point.y > 1) return;
   const position: Position = { point, manual: zoomMode === "custom" && typeof manual === "number" &&
-    manual >= .01 && manual <= 8 ? manual : null };
+    manual >= .01 && manual <= 8 ? manual : null,
+    ...(translationMode === "original" || translationMode === "inplace" || translationMode === "dual" ? { translationMode } : {}) };
   if (portal && typeof portal.title === "string") {
     try {
       const { pageIndex, bbox } = parseRegion({ geometryVersion, pageIndex: portal.pageIndex, bbox: portal.bbox }, count);
@@ -68,6 +70,7 @@ export function persistPosition(id: Document["docId"], position: Position, onErr
 
 export function useReopen(doc: Document, initial: ReadingState | undefined,
   setManual: (value: number | null) => void, setPortal: (value: PortalTarget | undefined) => void,
+  setTranslationMode: (value: NonNullable<ReadingState["translationMode"]>) => void,
   revision: React.MutableRefObject<number>) {
   const [loaded, setLoaded] = useState<{ point?: Position["point"] } | null>(initial ? {} : null);
   useEffect(() => {
@@ -85,6 +88,7 @@ export function useReopen(doc: Document, initial: ReadingState | undefined,
         const state = parseSnapshot(raw, doc.pageCount);
         if (state && !touched) {
           setManual(state.manual);
+          if (state.translationMode) setTranslationMode(state.translationMode);
           setLoaded({ point: state.point });
           source = state.portal;
         } else setLoaded({});

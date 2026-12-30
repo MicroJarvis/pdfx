@@ -10,6 +10,7 @@ import {
 import { TranslatePanel } from "../src/reader/TranslatePanel";
 import { bubblePosition } from "../src/reader/TranslateBubble";
 import { layout } from "../src/reader/layout";
+import { parseInlineMarkup, plainInlineText } from "../src/reader/PageTranslation";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({
@@ -37,6 +38,13 @@ const started = updateTranslation(initialTranslation, { type: "start", key });
 const partial = updateTranslation(updateTranslation(started, { type: "event", event: accepted }), { type: "event", event: delta });
 
 describe("controlled translation", () => {
+  it("parses balanced bold, italic and combined markers and strips malformed controls", () => {
+    const markup = renderToStaticMarkup(createElement("p", null,
+      parseInlineMarkup("[[PDFX_BOLD_OPEN]]粗[[PDFX_ITALIC_OPEN]]斜[[PDFX_ITALIC_CLOSE]][[PDFX_BOLD_CLOSE]]")));
+    expect(markup).toContain("<strong>粗<em>斜</em></strong>");
+    expect(plainInlineText("[[PDFX_BOLD_OPEN]]文本[[PDFX_BOLD_CLOSE]]")).toBe("文本");
+    expect(parseInlineMarkup("[[PDFX_BOLD_OPEN]]漏闭")).toBe("漏闭");
+  });
   it("previews only registered selection IDs and never sends on selection", async () => {
     const selection = selectionFor(doc, [pill, { ...pill, id: "text_2" }]);
     expect(invoke).not.toHaveBeenCalled();

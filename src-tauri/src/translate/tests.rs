@@ -578,6 +578,7 @@ fn paragraph(text: &str, top: f64) -> pdfx_pdf_worker::Paragraph {
         limits: vec![bbox],
         turn: 0,
         heading: false,
+        styles: vec![],
     }
 }
 
@@ -618,7 +619,7 @@ fn indexed_page_reopens_and_retranslates_only_edited_matches() {
     });
     let sources = ["We measure turbulence.", "We report the result."];
     let page = || vec![paragraph(sources[0], 0.1), paragraph(sources[1], 0.3)];
-    let plan = || page::plan(&library(), "paper", 0, &route(), page()).unwrap();
+    let plan = || page::plan(&library(), "paper", 0, Some(&route()), page()).unwrap();
     assert!(matches!(
         address(&route(), 0, sources[0], 6).prepare(page(), route()),
         Err(ErrorCode::StaleHandle)
@@ -697,14 +698,37 @@ fn indexed_page_reopens_and_retranslates_only_edited_matches() {
 }
 
 #[test]
-fn two_live_loopback_blocks_stop_after_departure_and_epoch_change() {
+fn offline_page_plan_returns_saved_blocks_without_a_gateway_route() {
+    let path = std::env::temp_dir().join(format!(
+        "pdfx-offline-page-{}-{}.sqlite",
+        std::process::id(),
+        "fixture"
+    ));
+    let library = PaperLibrary::new(path.clone());
+    let endpoint = MagpieEndpoint::parse("127.0.0.1:3425").unwrap();
+    let route = Route::resolve(&endpoint, settings(Protocol::OpenAiResponses)).unwrap();
+    let source = "Saved paragraph survives offline.";
+    let shield = Shield::new(source, "PX");
+    let block = cache_block("paper", Target::Chinese, Some(&route), source, &shield);
+    let lookup = library.lookup(&block, false).unwrap();
+    library
+        .store_translation(&block, &lookup, "离线译文")
+        .unwrap();
+    let value = page::plan(&library, "paper", 0, None, vec![paragraph(source, 0.1)]).unwrap();
+    assert!(value["route"].is_null());
+    assert_eq!(value["blocks"][0]["cached"], "离线译文");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn six_live_loopback_blocks_stop_after_departure_and_epoch_change() {
     use std::sync::mpsc;
     use std::time::Duration;
     let mut streams = Streams::default();
     let mut running = vec![];
     let (arrived, deltas) = mpsc::channel();
     let protocol = Protocol::OpenAiResponses;
-    for id in ["first", "second"] {
+    for id in ["first", "second", "third", "fourth", "fifth", "sixth"] {
         let (endpoint, server) = mock(protocol, Some(frames(protocol, "迟到", true)));
         let route = Route::resolve(&endpoint, settings(protocol)).unwrap();
         let source = "The results improve.";
@@ -739,7 +763,7 @@ fn two_live_loopback_blocks_stop_after_departure_and_epoch_change() {
         });
         running.push((key, resume, handle));
     }
-    for _ in 0..2 {
+    for _ in 0..6 {
         deltas.recv_timeout(Duration::from_secs(10)).unwrap();
     }
     let mut third = StreamKey {

@@ -346,6 +346,9 @@ fn page_fragments(fragments: &[(&str, f64, f64, f64, f64)]) -> PageText {
                 turn: 0,
                 baseline,
                 em,
+                bold: false,
+                italic: false,
+                math: false,
             });
             page.source.push(Some(raw));
             page.text.push(ch);

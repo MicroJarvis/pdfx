@@ -366,7 +366,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const [agentReturn, setAgentReturn] = useState<typeof citationReturn>();
   const [citationRestore, setCitationRestore] = useState<{ point: ReturnType<typeof readingPoint>; manual: number | null; top: number; left: number }>();
   const portalRevision = useRef(0);
-  const reopened = useReopen(doc, initial, setManual, setPortal, portalRevision);
+  const reopened = useReopen(doc, initial, setManual, setPortal, setTranslationMode, portalRevision);
   const applied = useRef(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [preferredWidth, setPreferredWidth] = useState(() => loadAgentPaneWidth());
@@ -655,12 +655,12 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     if (opening || !restored || !reopened) return;
     const save = () => {
       const point = saved.current?.point;
-      if (point) persistPosition(doc.docId, { point, manual, ...(portal ? { portal } : {}) }, onLibraryError);
+      if (point) persistPosition(doc.docId, { point, manual, translationMode, ...(portal ? { portal } : {}) }, onLibraryError);
     };
     const timer = window.setTimeout(save, 180);
     window.addEventListener("pagehide", save);
     return () => { window.clearTimeout(timer); window.removeEventListener("pagehide", save); };
-  }, [doc.docId, current, manual, portal, opening, restored, reopened, onLibraryError]);
+  }, [doc.docId, current, manual, translationMode, portal, opening, restored, reopened, onLibraryError]);
   const onCitation = async (citation: GroundedCitation) => {
     setAgentOpen(true);
     setSidebarMode("agent");

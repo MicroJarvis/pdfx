@@ -10,9 +10,14 @@ export type Block = {
   bbox: Rect; lines: Rect[]; limits?: Rect[]; turn: number; heading: boolean;
   hash: string; terms: string; cached: string | null;
 };
-type Plan = { geometryVersion: string; pageIndex: number; route: Route; blocks: Block[] };
-type Task = { pageIndex: number; ordinal: number; route: Route; block: Block; state: Translation };
+type Plan = { geometryVersion: string; pageIndex: number; route?: Route; blocks: Block[] };
+type Task = { pageIndex: number; ordinal: number; route?: Route; block: Block; state: Translation };
 type Binding = Pick<Document, "docId" | "docHandle" | "epoch">;
+
+// Translation requests are independent after the page plan has been built.
+// Keep enough slots occupied to hide the latency of the local Magpie gateway,
+// while allowing tests and constrained devices to inject a smaller limit.
+export const DEFAULT_TRANSLATION_CONCURRENCY = 6;
 
 export function viewportPages(rows: ReturnType<typeof visible>, box: Bounds) {
   return rows.filter(r => r.top < box.top + box.height && r.top + r.height > box.top &&
@@ -26,7 +31,7 @@ const native = {
   cancel: cancelTranslation,
 };
 
-const identity = (block: Block, route: Route) => JSON.stringify([route, block.hash, block.terms]);
+const identity = (block: Block, route?: Route) => JSON.stringify([route, block.hash, block.terms]);
 
 // Own exactly one live grant. No pre-render row, background tab, indexed neighbour
 // or superseded plan is allowed to enqueue work. SQLite is the only durable state.
@@ -39,7 +44,8 @@ export class PageQueue {
   private revision = 0;
   private running = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
-  constructor({ docId, docHandle, epoch }: Binding, private notify: () => void, private api = native) {
+  constructor({ docId, docHandle, epoch }: Binding, private notify: () => void, private api = native,
+    private readonly concurrency = DEFAULT_TRANSLATION_CONCURRENCY) {
     this.binding = { docId, docHandle, epoch };
   }
 
@@ -87,8 +93,10 @@ export class PageQueue {
         if (old && !(block.cached && old.state.phase !== "streaming") && (old.pageIndex === pageIndex || old.state.phase === "completed")) {
           next.set(id, old);
         } else {
-          const state: Translation = block.cached ? { ...initialTranslation, phase: "completed", text: block.cached, cacheHit: true } : initialTranslation;
-          next.set(id, { pageIndex, ordinal, route, block, state });
+          const state: Translation = block.cached
+            ? { ...initialTranslation, phase: "completed", text: block.cached, cacheHit: true }
+            : !route ? { ...initialTranslation, phase: "failed", error: "OFFLINE" } : initialTranslation;
+          next.set(id, { pageIndex, ordinal, ...(route ? { route } : {}), block, state });
         }
       });
     }
@@ -103,8 +111,8 @@ export class PageQueue {
 
   private pump() {
     for (const [id, task] of this.tasks) {
-      if (this.running >= 2) break;
-      if (task.state.phase !== "ready") continue;
+      if (this.running >= this.concurrency) break;
+      if (task.state.phase !== "ready" || !task.route) continue;
       const key = { requestId: crypto.randomUUID(), epoch: this.binding.epoch, streamId: crypto.randomUUID() };
       task.state = updateTranslation(initialTranslation, { type: "start", key });
       this.running++;

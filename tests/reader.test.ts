@@ -290,6 +290,14 @@ it("round-trips fit and custom positions while excluding grant-bound Portal pixe
   }
 });
 
+it("persists the selected translation reading mode with the position", () => {
+  const point = { index: 0, x: .2, y: .3 };
+  const snapshot = snapshotOf({ point, manual: null, translationMode: "dual" });
+  expect(snapshot.translationMode).toBe("dual");
+  expect(parseSnapshot(snapshot, 1)).toEqual({ point, manual: null, translationMode: "dual" });
+  expect(parseSnapshot({ ...snapshot, translationMode: "unsafe" }, 1)).toEqual({ point, manual: null });
+});
+
 it("isolates missing state and unsafe Portal coordinates from an otherwise usable page", () => {
   const reading = { point: { index: 1, x: 0, y: .5 }, manual: 2 };
   const state = snapshotOf(reading);

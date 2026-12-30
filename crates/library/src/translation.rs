@@ -23,7 +23,9 @@ CREATE TABLE IF NOT EXISTS translations(
   block_hash TEXT NOT NULL, glossary_version INTEGER NOT NULL,
   normalized_source TEXT NOT NULL, matched_terms TEXT NOT NULL, translation TEXT NOT NULL,
   PRIMARY KEY(doc_sha256,target_lang,model_key,block_hash,glossary_version)
-);";
+);
+CREATE INDEX IF NOT EXISTS translations_fallback
+  ON translations(doc_sha256,target_lang,block_hash,glossary_version DESC);";
 
 const BUILTINS: &[(&str, &str)] = &[
     ("ablation study", "消融实验"),
@@ -359,24 +361,46 @@ impl PaperLibrary {
             let cached = if force {
                 None
             } else {
-                tx.query_row(
-                    "SELECT translation FROM translations
-                WHERE doc_sha256=?1 AND target_lang=?2 AND model_key=?3 AND block_hash=?4
-                AND glossary_version<=?5 AND normalized_source=?6 AND matched_terms=?7
-                ORDER BY glossary_version DESC LIMIT 1",
-                    params![
-                        block.doc,
-                        block.target,
-                        block.model_key,
-                        block.hash,
-                        book.glossary_version,
-                        block.source,
-                        summary(&terms)
-                    ],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(io)?
+                let exact = tx
+                    .query_row(
+                        "SELECT translation FROM translations
+                    WHERE doc_sha256=?1 AND target_lang=?2 AND model_key=?3 AND block_hash=?4
+                    AND glossary_version<=?5 AND normalized_source=?6 AND matched_terms=?7
+                    ORDER BY glossary_version DESC, rowid DESC LIMIT 1",
+                        params![
+                            block.doc,
+                            block.target,
+                            block.model_key,
+                            block.hash,
+                            book.glossary_version,
+                            block.source,
+                            summary(&terms)
+                        ],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(io)?;
+                if exact.is_some() {
+                    exact
+                } else {
+                    tx.query_row(
+                        "SELECT translation FROM translations
+                    WHERE doc_sha256=?1 AND target_lang=?2 AND block_hash=?3
+                    AND glossary_version<=?4 AND normalized_source=?5 AND matched_terms=?6
+                    ORDER BY glossary_version DESC, rowid DESC LIMIT 1",
+                        params![
+                            block.doc,
+                            block.target,
+                            block.hash,
+                            book.glossary_version,
+                            block.source,
+                            summary(&terms)
+                        ],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(io)?
+                }
             };
             results.push(Lookup {
                 version: book.glossary_version,

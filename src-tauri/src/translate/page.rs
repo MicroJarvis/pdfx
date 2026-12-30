@@ -3,6 +3,47 @@
 use super::*;
 use pdfx_pdf_worker::Paragraph;
 
+const BOLD_OPEN: &str = "[[PDFX_BOLD_OPEN]]";
+const BOLD_CLOSE: &str = "[[PDFX_BOLD_CLOSE]]";
+const ITALIC_OPEN: &str = "[[PDFX_ITALIC_OPEN]]";
+const ITALIC_CLOSE: &str = "[[PDFX_ITALIC_CLOSE]]";
+
+fn marked_source(paragraph: &Paragraph) -> String {
+    let mut out = String::with_capacity(paragraph.source.len() + paragraph.styles.len() * 24);
+    let mut cursor = 0;
+    for style in &paragraph.styles {
+        if style.start < cursor || style.end > paragraph.source.len() || style.start >= style.end {
+            continue;
+        }
+        out.push_str(&paragraph.source[cursor..style.start]);
+        let text = &paragraph.source[style.start..style.end];
+        if style.math {
+            // Math is shielded as a whole expression. Style markers are
+            // deliberately omitted because formulas must survive byte-for-byte.
+            out.push_str(r"\(");
+            out.push_str(text);
+            out.push_str(r"\)");
+        } else {
+            if style.bold {
+                out.push_str(BOLD_OPEN);
+            }
+            if style.italic {
+                out.push_str(ITALIC_OPEN);
+            }
+            out.push_str(text);
+            if style.italic {
+                out.push_str(ITALIC_CLOSE);
+            }
+            if style.bold {
+                out.push_str(BOLD_CLOSE);
+            }
+        }
+        cursor = style.end;
+    }
+    out.push_str(&paragraph.source[cursor..]);
+    out
+}
+
 fn read(host: &Supervisor, binding: &Binding, index: u32) -> Result<Vec<Paragraph>, ErrorCode> {
     host.translation_blocks(binding.epoch, &binding.doc_handle, &binding.doc_id, index)
 }
@@ -17,7 +58,7 @@ pub(super) fn plan(
     library: &PaperLibrary,
     doc: &str,
     index: u32,
-    route: &Route,
+    route: Option<&Route>,
     paragraphs: Vec<Paragraph>,
 ) -> Result<Value, ErrorCode> {
     let blocks: Vec<_> = paragraphs
@@ -27,8 +68,8 @@ pub(super) fn plan(
                 doc,
                 Target::Chinese,
                 route,
-                &p.source,
-                &Shield::new(&p.source, "PX"),
+                &marked_source(p),
+                &Shield::new(&marked_source(p), "PX"),
             )
         })
         .collect();
@@ -69,11 +110,12 @@ pub(crate) async fn translation_page(
     let library = library.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let paragraphs = read(&host, &binding, page_index)?;
+        let route = configured().ok().map(|(_, route)| route);
         let result = plan(
             &library,
             &binding.doc_id,
             page_index,
-            &configured()?.1,
+            route.as_ref(),
             paragraphs,
         )?;
         if host.epoch() != binding.epoch {
@@ -109,7 +151,8 @@ impl Address {
             .into_iter()
             .nth(self.ordinal)
             .ok_or(ErrorCode::BadInput)?;
-        if route != self.route || Shield::new(&p.source, "PX").block_hash() != self.hash {
+        let source = marked_source(&p);
+        if route != self.route || Shield::new(&source, "PX").block_hash() != self.hash {
             return Err(ErrorCode::Conflict);
         }
         Ok(Input {
@@ -119,7 +162,7 @@ impl Address {
                 anchors: vec![],
             },
             preview: Preview {
-                source: p.source,
+                source,
                 context: p.context,
                 image_digest: None,
                 route,

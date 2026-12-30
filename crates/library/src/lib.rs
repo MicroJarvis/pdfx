@@ -759,6 +759,9 @@ mod tests {
                     turn: 0,
                     baseline: *top,
                     em: *em,
+                    bold: false,
+                    italic: false,
+                    math: false,
                 });
             }
             ranges.push(Line {
@@ -828,6 +831,9 @@ mod tests {
                         turn: 0,
                         baseline: y,
                         em,
+                        bold: false,
+                        italic: false,
+                        math: false,
                         bbox: [
                             left / 612.,
                             (y - em) / 792.,

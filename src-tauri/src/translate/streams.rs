@@ -2,6 +2,8 @@ use super::{ErrorCode, StreamControl, valid_agent_id};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
+pub(crate) const PAGE_BLOCK_CONCURRENCY: usize = 6;
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct StreamKey {
@@ -70,7 +72,7 @@ impl Streams {
                     |phase| matches!(phase,Phase::Active(control,true) if !control.is_cancelled()),
                 )
                 .count()
-                >= 2
+                >= PAGE_BLOCK_CONCURRENCY
         {
             return Err(ErrorCode::Busy);
         }
@@ -131,23 +133,28 @@ mod tests {
     }
 
     #[test]
-    fn two_page_slots_leave_selection_available_and_release_on_cancel() {
+    fn six_page_slots_leave_selection_available_and_release_on_cancel() {
         let mut streams = Streams::default();
         let id = |name: &str| StreamKey {
             request_id: name.into(),
             stream_id: name.into(),
             epoch: 5,
         };
-        let a = streams.admit(&id("a"), 5, true).unwrap();
-        let b = streams.admit(&id("b"), 5, true).unwrap();
+        let controls: Vec<_> = (0..PAGE_BLOCK_CONCURRENCY)
+            .map(|i| streams.admit(&id(&format!("page-{i}")), 5, true).unwrap())
+            .collect();
         assert!(matches!(
-            streams.admit(&id("c"), 5, true),
+            streams.admit(&id("page-extra"), 5, true),
             Err(ErrorCode::Busy)
         ));
         let selection = streams.register(&id("selection"), 5).unwrap();
-        streams.cancel(id("a"), 5).unwrap();
-        assert!(a.is_cancelled() && !b.is_cancelled() && !selection.is_cancelled());
-        assert!(streams.admit(&id("c"), 5, true).is_ok());
+        streams.cancel(id("page-0"), 5).unwrap();
+        assert!(
+            controls[0].is_cancelled()
+                && controls[1..].iter().all(|c| !c.is_cancelled())
+                && !selection.is_cancelled()
+        );
+        assert!(streams.admit(&id("page-extra"), 5, true).is_ok());
     }
 
     #[test]

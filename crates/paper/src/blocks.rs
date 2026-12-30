@@ -13,6 +13,16 @@ pub struct Paragraph {
     pub limits: Vec<Box4>,
     pub turn: u8,
     pub heading: bool,
+    pub styles: Vec<InlineStyle>,
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct InlineStyle {
+    pub start: usize,
+    pub end: usize,
+    pub bold: bool,
+    pub italic: bool,
+    pub math: bool,
 }
 
 pub(super) fn union(a: Box4, b: Box4) -> Box4 {
@@ -253,7 +263,7 @@ impl PageText {
             } else {
                 sentences(&self.text, range.start, range.end)
             };
-            let context = if context.len() > 4096 || context == &self.text[range] {
+            let context = if context.len() > 4096 || context == &self.text[range.clone()] {
                 String::new()
             } else {
                 context.to_owned()
@@ -261,6 +271,66 @@ impl PageText {
             if blocks.len() == 256 {
                 return vec![];
             }
+            let raw = &self.text[range.clone()];
+            let leading = raw.len() - raw.trim_start().len();
+            let output = source.len();
+            let source_char_start = self.text[..range.start].chars().count();
+            let mut styles = Vec::new();
+            let mut active: Option<(usize, bool, bool, bool)> = None;
+            for (offset, ch) in raw.char_indices() {
+                let source_char = source_char_start + raw[..offset].chars().count();
+                let Some(glyph) = self
+                    .source
+                    .get(source_char)
+                    .and_then(|i| *i)
+                    .and_then(|i| self.glyphs.get(i as usize))
+                else {
+                    continue;
+                };
+                let start = offset.saturating_sub(leading);
+                let end = start + ch.len_utf8();
+                if start >= output || end > output {
+                    continue;
+                }
+                let style = (glyph.bold, glyph.italic, glyph.math);
+                if let Some((begin, bold, italic, math)) = active
+                    && (bold, italic, math) != style
+                {
+                    styles.push(InlineStyle {
+                        start: begin,
+                        end: start,
+                        bold,
+                        italic,
+                        math,
+                    });
+                    active = None;
+                }
+                if style != (false, false, false) && active.is_none() {
+                    active = Some((start, style.0, style.1, style.2));
+                }
+            }
+            if let Some((start, bold, italic, math)) = active {
+                styles.push(InlineStyle {
+                    start,
+                    end: output,
+                    bold,
+                    italic,
+                    math,
+                });
+            }
+            // Merge adjacent runs with identical attributes. Synthetic spaces
+            // stay unstyled so word boundaries remain ordinary prose.
+            styles = styles.into_iter().fold(Vec::new(), |mut acc, style| {
+                if let Some(last) = acc.last_mut()
+                    && last.end == style.start
+                    && (last.bold, last.italic, last.math) == (style.bold, style.italic, style.math)
+                {
+                    last.end = style.end;
+                } else {
+                    acc.push(style);
+                }
+                acc
+            });
             blocks.push(Paragraph {
                 source,
                 context,
@@ -269,6 +339,7 @@ impl PageText {
                 lines,
                 turn: first.turn,
                 heading: first.heading,
+                styles,
             });
         }
         // Don't cover ambiguous intersecting regions. Bound pathological pages.

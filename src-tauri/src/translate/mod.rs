@@ -337,7 +337,7 @@ impl Input {
                 return Err(ErrorCode::Denied);
             }
             (
-                "Translate only the selection field. Context is read-only. Use glossary [source, target] pairs where applicable to the target language. Copy every ⟦PXn⟧ token literally, once, in the original order. Never include context tokens.",
+                "Translate only the selection field. Context is read-only. Use glossary [source, target] pairs where applicable to the target language. Copy every ⟦PXn⟧ token literally, once, in the original order. Preserve each [[PDFX_BOLD_OPEN]], [[PDFX_BOLD_CLOSE]], [[PDFX_ITALIC_OPEN]] and [[PDFX_ITALIC_CLOSE]] marker literally and in balanced pairs. Never include context tokens or invent markup.",
                 json!({"selection":shield.masked,"glossary":terms,"context":Shield::new(&self.preview.context,"CTX").masked}),
             )
         };
@@ -371,7 +371,7 @@ fn accepts_crop(modalities: Option<&Value>, probe: AssistantCapability) -> bool 
 fn cache_block<'a>(
     doc: &'a str,
     target: Target,
-    route: &Route,
+    route: Option<&Route>,
     source: &str,
     shield: &Shield,
 ) -> Block<'a> {
@@ -381,7 +381,9 @@ fn cache_block<'a>(
             Target::Chinese => "zh",
             Target::English => "en",
         },
-        model_key: json!(["translation-v3", route]).to_string(),
+        model_key: route
+            .map(|route| json!(["translation-v3", route]).to_string())
+            .unwrap_or_default(),
         hash: shield.block_hash(),
         source: normalize(source),
     }
@@ -423,7 +425,13 @@ fn run(
                 if input.image_png.is_some() || input.confirm_image {
                     return Err(ErrorCode::Denied);
                 }
-                let block = cache_block(doc, input.target, route, &input.preview.source, &shield);
+                let block = cache_block(
+                    doc,
+                    input.target,
+                    Some(route),
+                    &input.preview.source,
+                    &shield,
+                );
                 let lookup = library.lookup(&block, input.force)?;
                 if control.is_cancelled() || !current() {
                     return Err(ErrorCode::Cancelled);
