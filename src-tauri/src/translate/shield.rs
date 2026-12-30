@@ -15,6 +15,7 @@ impl Shield {
             let previous = preceding.chars().next_back();
             let boundary = previous.is_none_or(|ch| !ch.is_ascii_alphanumeric());
             let protected = formula(rest)
+                .or_else(|| latex_command(rest))
                 .or_else(|| reference(rest, boundary))
                 .or_else(|| expression(rest, boundary, preceding))
                 .or_else(|| "⟦⟧".contains(c).then_some(c.len_utf8()));
@@ -102,6 +103,71 @@ fn formula(s: &str) -> Option<usize> {
         }
     }
     None
+}
+
+fn latex_command(s: &str) -> Option<usize> {
+    if !s.starts_with('\\') || s.starts_with(r"\(") || s.starts_with(r"\[") {
+        return None;
+    }
+    let name = s[1..]
+        .split(|ch: char| !ch.is_ascii_alphabetic())
+        .next()
+        .filter(|name| !name.is_empty())?;
+    let is_layout = |name: &str| {
+        [
+            "vspace",
+            "label",
+            "prod",
+            "sum",
+            "frac",
+            "mid",
+            "vb",
+            "mathbb",
+            "mathit",
+            "mathrm",
+            "left",
+            "right",
+            "operatorname",
+            "text",
+            "substack",
+        ]
+        .contains(&name)
+    };
+    if !is_layout(name) {
+        return None;
+    }
+    let consume = |input: &str, name: &str| {
+        let mut length = 1 + name.len();
+        for _ in 0..3 {
+            let tail = input[length..].trim_start();
+            let skipped = input[length..].len() - tail.len();
+            let Some(n) = balanced(tail, '{', '}').or_else(|| balanced(tail, '[', ']')) else {
+                break;
+            };
+            length += skipped + n;
+        }
+        length
+    };
+    let mut length = consume(s, name);
+    for _ in 0..8 {
+        let tail = s[length..].trim_start();
+        let skipped = s[length..].len() - tail.len();
+        if !tail.starts_with('\\') {
+            break;
+        }
+        let Some(next_name) = tail[1..]
+            .split(|ch: char| !ch.is_ascii_alphabetic())
+            .next()
+            .filter(|name| !name.is_empty())
+        else {
+            break;
+        };
+        if !is_layout(next_name) {
+            break;
+        }
+        length += skipped + consume(tail, next_name);
+    }
+    Some(length)
 }
 
 fn balanced(s: &str, open: char, close: char) -> Option<usize> {
@@ -390,6 +456,7 @@ mod tests {
             "α_i ≤ x^2 + β",
             "E = mc²",
             r"\alpha_{ij} + \beta",
+            r"\frac{a}{b} \label{eq:x} \vspace{1mm}",
             "log(n)",
             "f(x)",
             "∑",

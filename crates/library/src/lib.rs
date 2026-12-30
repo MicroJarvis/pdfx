@@ -774,6 +774,9 @@ mod tests {
                 });
             }
             ranges.push(Line {
+                column_id: 0,
+                column_interval: [0., 1.],
+                heading: false,
                 overlaps_graphic: false,
                 role: Role::Body,
                 glyphs: start..glyphs.len() as u32,

@@ -354,6 +354,9 @@ fn page_fragments(fragments: &[(&str, f64, f64, f64, f64)]) -> PageText {
             page.text.push(ch);
         }
         page.lines.push(Line {
+            column_id: 0,
+            column_interval: [0., 1.],
+            heading: false,
             overlaps_graphic: false,
             role: Role::Body,
             glyphs: start..page.glyphs.len() as u32,

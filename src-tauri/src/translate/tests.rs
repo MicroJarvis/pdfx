@@ -578,6 +578,8 @@ fn paragraph(text: &str, top: f64) -> pdfx_pdf_worker::Paragraph {
         lines: vec![bbox],
         limits: vec![bbox],
         turn: 0,
+        column_id: 0,
+        column_interval: [0., 1.],
         heading: false,
         styles: vec![],
     }

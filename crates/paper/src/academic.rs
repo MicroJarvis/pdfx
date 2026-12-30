@@ -59,7 +59,7 @@ impl Features {
                 .all(|b| valid(b.target) && b.title.len() <= 512 && (1..=12).contains(&b.level))
     }
 }
-pub const PARSER_VERSION: &str = "academic-structure-v1";
+pub const PARSER_VERSION: &str = "academic-structure-v2";
 pub const GEOMETRY_VERSION: &str = "visual-normalized-v1";
 const MAX_SECTIONS: usize = 512;
 const MAX_ENTITIES: usize = 512;

@@ -13,7 +13,7 @@ pub use layout::Layout;
 
 /// Keep the worker writer and library search reader in sync. Earlier indexes
 /// can bind a reference title word as the first author.
-pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-12/mask-8";
+pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-13/mask-9";
 
 pub const MAX_CHARS: usize = 64_000;
 pub const MAX_BYTES: usize = 16 << 20;
@@ -86,6 +86,12 @@ pub enum Role {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Line {
+    /// Stable page-local column assignment. 255 marks a spanning/ambiguous line.
+    pub column_id: u8,
+    /// Normalized visual interval occupied by this line within its column.
+    pub column_interval: [f64; 2],
+    /// Numbered section heads are isolated from following body text.
+    pub heading: bool,
     /// Selectable and searchable, but unsafe to cover with a translation.
     pub overlaps_graphic: bool,
     pub role: Role,
@@ -121,7 +127,15 @@ impl PageText {
         }
         let mut body = vec![false; self.glyphs.len()];
         for l in &self.lines {
-            if l.glyphs.start != end || l.glyphs.is_empty() || l.glyphs.end as usize > body.len() {
+            if l.glyphs.start != end
+                || l.glyphs.is_empty()
+                || l.glyphs.end as usize > body.len()
+                || l.column_interval[0].is_nan()
+                || l.column_interval[1].is_nan()
+                || !(0. ..=1.).contains(&l.column_interval[0])
+                || !(0. ..=1.).contains(&l.column_interval[1])
+                || l.column_interval[0] >= l.column_interval[1]
+            {
                 return Err(ErrorCode::ProtocolError);
             }
             end = l.glyphs.end;
@@ -383,6 +397,47 @@ mod tests {
         assert!(blocks[0].styles.iter().any(|s| s.bold));
         assert!(blocks[0].styles.iter().any(|s| s.italic));
         assert!(blocks[0].styles.iter().any(|s| s.math));
+    }
+
+    #[test]
+    fn decimal_numbered_heading_stays_separate_from_same_column_body() {
+        let page = layout(&[
+            ("3.1. Autoregressive diffusion", 40, 100),
+            ("Atlas is an autoregressive diffusion model.", 40, 114),
+        ])
+        .finish(&Context::default());
+        let blocks = page.translation_blocks([600., 800.]);
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks[0].heading);
+        assert!(blocks[0].source.starts_with("3.1."));
+        assert!(!blocks[1].heading);
+    }
+
+    #[test]
+    fn display_formula_is_quarantined_before_translation_blocks() {
+        let mut glyphs = Vec::new();
+        for (index, ch) in r"\frac{a}{b} \prod_{i=1}^{n}".chars().enumerate() {
+            let x = 180. + index as f64 * 2.;
+            glyphs.push(Glyph {
+                raw: index as u32,
+                ch,
+                bbox: [x / 600., 0.4, (x + 1.) / 600., 0.42],
+                turn: 0,
+                baseline: 336.,
+                em: 10.,
+                bold: false,
+                italic: true,
+                math: true,
+            });
+        }
+        let page = Layout::new(0, glyphs, [600., 800.]).diagnose(Diagnostic::default(), false);
+        assert_eq!(page.diagnostic.kind, PageKind::Corrupted);
+        assert_eq!(page.diagnostic.corrupted.len(), 1);
+        assert!(
+            page.finish(&Context::default())
+                .translation_blocks([600., 800.])
+                .is_empty()
+        );
     }
 
     #[test]

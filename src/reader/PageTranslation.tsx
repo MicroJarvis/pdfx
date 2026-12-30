@@ -401,13 +401,49 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
     return () => observer.disconnect();
   }, [lines, vertical]);
   const weight = block.heading ? 600 : 400;
+  const horizontalFlow = !vertical && lines.length > 1 && !block.heading && block.columnId !== 255;
+  const inferredLeft = Math.min(...block.lines.map(line => line[0]), 1);
+  const inferredRight = Math.max(...block.lines.map(line => line[2]), 0);
+  const columnLeft = block.columnInterval?.[0] ?? inferredLeft;
+  const columnRight = block.columnInterval?.[1] ?? inferredRight;
+  const safeLeft = Math.max(0, Math.min(width, columnLeft * width));
+  const safeRight = Math.max(safeLeft + 1, Math.min(width, columnRight * width));
+  const safeTop = Math.min(...lines.map(line => line.y));
+  const safeBottom = Math.max(...lines.map(line => line.y + line.h));
   const fit = useMemo(() => {
+    if (horizontalFlow) {
+      const heights = lines.map(l => l.size).sort((a, b) => a - b);
+      return { size: heights[Math.floor(heights.length / 2)] ?? 1, lines: lines.map(() => text), overflow: false };
+    }
     const ctx = document.createElement("canvas").getContext("2d")!;
     const heights = lines.map(l => l.size).sort((a, b) => a - b);
     const median = heights[Math.floor(heights.length / 2)] ?? 1;
     return typeset(lines.map(l => l.length), median, text, (s, size) => measureInlineText(ctx, s, size, weight));
-  }, [lines, text, weight]);
-  const richLines = useMemo(() => inlineLineSlices(text, fit.lines), [text, fit.lines]);
+  }, [horizontalFlow, lines, text, weight]);
+  const richLines = useMemo(() => horizontalFlow ? [] : inlineLineSlices(text, fit.lines), [horizontalFlow, text, fit.lines]);
+  const flowFit = useMemo(() => {
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    const availableWidth = Math.max(1, safeRight - safeLeft);
+    const availableHeight = Math.max(1, safeBottom - safeTop);
+    const lineHeight = Math.max(fit.size * 1.12, 1);
+    const capacity = Math.max(1, Math.floor(availableHeight / lineHeight));
+    const words = plainInlineText(text).replace(/\s+/g, " ").trim().split(" ").filter(Boolean)
+      .flatMap(word => /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(word) ? Array.from(word) : [word]);
+    const measure = (size: number) => {
+      const total = measureInlineText(ctx, text, size, weight);
+      const longest = Math.max(0, ...words.map(word => measureInlineText(ctx, word, size, weight)));
+      return total <= availableWidth * capacity && longest <= availableWidth;
+    };
+    let low = 1;
+    let high = Math.max(1, Math.min(availableHeight * .97, fit.size * 1.35));
+    if (!measure(low)) return { size: low, lineHeight: Math.max(low * 1.12, 1), overflow: true };
+    for (let i = 0; i < 12; i++) {
+      const middle = (low + high) / 2;
+      if (measure(middle)) low = middle;
+      else high = middle;
+    }
+    return { size: low, lineHeight: Math.max(low * 1.12, 1), overflow: false };
+  }, [fit.size, safeBottom, safeLeft, safeRight, safeTop, text, weight]);
   // A narrow seam can only join two painted lines in the same paragraph.
   // Leave the ragged ends, missing tiles, and any intervening rules intact.
   const seams = lines.map((line, i) => {
@@ -427,18 +463,14 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
       style={{ background: color, left, top, width: w, height: h }} />;
   });
   const firstVisible = paper.findIndex((ink, i) => ink && (!streaming || fit.lines[i]));
-  const originX = Math.min(...lines.map(line => line.x));
-  const originY = Math.min(...lines.map(line => line.y));
+  const originX = Math.min(...lines.map(line => line.x), safeLeft);
+  const originY = Math.min(...lines.map(line => line.y), safeTop);
   const inkRight = Math.max(...lines.map(line => line.x + line.w));
   const inkBottom = Math.max(...lines.map(line => line.y + line.h));
-  const flowWidth = Math.max(...lines.map(line => line.length), inkRight - originX);
+  const flowWidth = Math.max(1, safeRight - originX, inkRight - originX);
   const flowLineHeight = Math.max(fit.size * 1.12, 1);
   const requiredFlowHeight = Math.max(...lines.map(line => line.y - originY + Math.max(line.h, flowLineHeight)));
-  const flowHeight = Math.max(inkBottom - originY, requiredFlowHeight, flowLineHeight * Math.max(1, fit.lines.length));
-  const horizontalFlow = !vertical && lines.length > 1 && !block.heading;
-  const visibleLines = lines
-    .map((line, i) => ({ line, i }))
-    .filter(({ i }) => paper[i] && (!streaming || fit.lines[i]));
+  const flowHeight = Math.max(1, safeBottom - originY, inkBottom - originY, requiredFlowHeight);
   const masks = lines.map(({ x, y, w, h }, i) => paper[i] && (!streaming || fit.lines[i]) &&
     <div key={i} className="page-mask" style={{ background: paper[i].background,
       left: horizontalFlow ? x - originX : x, top: horizontalFlow ? y - originY : y, width: w, height: h }} />);
@@ -447,15 +479,7 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
     style: { ...seam.props.style, left: Number(seam.props.style?.left ?? 0) - originX,
       top: Number(seam.props.style?.top ?? 0) - originY },
   })) : seams;
-  const richFlow = horizontalFlow
-    ? visibleLines.map(({ line, i }, n) => {
-      const previous = visibleLines[n - 1]?.line;
-      const marginTop = previous ? Math.max(0, line.y - (previous.y + previous.h)) : Math.max(0, line.y - originY);
-      return <span key={i} className="page-flow-line" style={{ display: "block", width: line.length,
-        minHeight: Math.max(line.h, flowLineHeight), marginTop, lineHeight: `${flowLineHeight}px`,
-        fontSize: fit.size, fontWeight: weight }}>{parseInlineMarkup(richLines[i]!)}</span>;
-    })
-    : null;
+  const contiguous = lines.every((line, i) => i === 0 || line.y - (lines[i - 1]!.y + lines[i - 1]!.h) <= flowLineHeight * 1.8);
   return <div ref={root} className="page-paragraph" data-overflow={fit.overflow} data-streaming={streaming}
     data-flow={horizontalFlow} style={{ left: horizontalFlow ? originX : undefined, top: horizontalFlow ? originY : undefined,
       width: horizontalFlow ? flowWidth : undefined, height: horizontalFlow ? flowHeight : undefined }}>
@@ -464,8 +488,9 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
       <button className="page-ink page-flow" title={text} onClick={() => dialog.current?.showModal()}
         aria-label={text} style={{ left: 0, top: 0, width: flowWidth, minHeight: flowHeight, height: flowHeight,
           color: paper[firstVisible]?.color ?? "#171b1b", fontSize: fit.size }}>
-        <span className="page-flow-text" style={{ width: flowWidth, minHeight: flowHeight, fontSize: fit.size,
-          lineHeight: `${flowLineHeight}px`, fontWeight: weight }}>{richFlow}</span>
+        <span className="page-flow-text" style={{ width: flowWidth, minHeight: flowHeight, maxHeight: flowHeight,
+          fontSize: flowFit.size, lineHeight: `${flowFit.lineHeight}px`, fontWeight: weight,
+          whiteSpace: contiguous ? "normal" : "nowrap", overflow: "hidden" }}>{parseInlineMarkup(text)}</span>
       </button>
     </> : <>
       {seams}{masks}{lines.map(({ x, y, w, h, length, room }, i) => !paper[i] || (streaming && !fit.lines[i]) ? null :

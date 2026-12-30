@@ -382,7 +382,7 @@ fn cache_block<'a>(
             Target::English => "en",
         },
         model_key: route
-            .map(|route| json!(["translation-v4-markup", route]).to_string())
+            .map(|route| json!(["translation-v5-flow", route]).to_string())
             .unwrap_or_default(),
         hash: shield.block_hash(),
         source: normalize(source),

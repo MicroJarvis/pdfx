@@ -88,12 +88,15 @@ pub(super) fn plan(
                 budget -= text.len();
                 true
             });
-            json!({"bbox":p.bbox,"lines":p.lines,"limits":p.limits,"turn":p.turn,"heading":p.heading,"hash":b.hash,
+            json!({"bbox":p.bbox,"lines":p.lines,"limits":p.limits,"turn":p.turn,"columnId":p.column_id,
+            "columnInterval":p.column_interval,"heading":p.heading,"hash":b.hash,
             "terms":sha256(json!(info.terms).to_string().as_bytes()),"cached":cached})
         })
         .collect();
     Ok(
-        json!({"geometryVersion":pdfx_contracts::GeometryVersion::VisualNormalizedV1,"pageIndex":index,"route":route,"blocks":entries}),
+        json!({"geometryVersion":pdfx_contracts::GeometryVersion::VisualNormalizedV1,"parserVersion":"academic-structure-v2",
+            "geometryDigest":sha256(serde_json::to_string(&entries).unwrap_or_default().as_bytes()),
+            "pageIndex":index,"route":route,"blocks":entries}),
     )
 }
 

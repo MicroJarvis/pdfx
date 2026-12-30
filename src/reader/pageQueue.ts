@@ -7,10 +7,10 @@ import { cancelTranslation, initialTranslation, streamPackets, updateTranslation
 import type { Bounds, visible } from "./layout";
 
 export type Block = {
-  bbox: Rect; lines: Rect[]; limits?: Rect[]; turn: number; heading: boolean;
+  bbox: Rect; lines: Rect[]; limits?: Rect[]; turn: number; columnId?: number; columnInterval?: [number, number]; heading: boolean;
   hash: string; terms: string; cached: string | null;
 };
-type Plan = { geometryVersion: string; pageIndex: number; route?: Route; blocks: Block[] };
+type Plan = { geometryVersion: string; parserVersion?: string; geometryDigest?: string; pageIndex: number; route?: Route; blocks: Block[] };
 type Task = { pageIndex: number; ordinal: number; route?: Route; block: Block; state: Translation };
 type Binding = Pick<Document, "docId" | "docHandle" | "epoch">;
 
@@ -31,7 +31,8 @@ const native = {
   cancel: cancelTranslation,
 };
 
-const identity = (block: Block, route?: Route) => JSON.stringify([route, block.hash, block.terms]);
+const identity = (block: Block, route?: Route, generation?: Pick<Plan, "parserVersion" | "geometryDigest">) =>
+  JSON.stringify([route, block.hash, block.terms, generation?.parserVersion ?? "", generation?.geometryDigest ?? ""]);
 
 // Own exactly one live grant. No pre-render row, background tab, indexed neighbour
 // or superseded plan is allowed to enqueue work. SQLite is the only durable state.
@@ -87,7 +88,7 @@ export class PageQueue {
       if (!plan) continue;
       const { blocks, route } = plan;
       blocks.forEach((block, ordinal) => {
-        const id = identity(block, route);
+        const id = identity(block, route, plan);
         if (next.has(id)) return;
         const old = this.tasks.get(id);
         if (old && !(block.cached && old.state.phase !== "streaming") && (old.pageIndex === pageIndex || old.state.phase === "completed")) {
@@ -131,7 +132,7 @@ export class PageQueue {
   entries(pageIndex: number) {
     const plan = this.pages.get(pageIndex);
     return plan?.blocks.map(block => {
-      const task = this.tasks.get(identity(block, plan.route))!;
+      const task = this.tasks.get(identity(block, plan.route, plan))!;
       return { block, state: task.state, retry: () => { task.state = initialTranslation; this.pump(); } };
     }) ?? [];
   }

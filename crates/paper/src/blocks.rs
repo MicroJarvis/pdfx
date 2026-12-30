@@ -13,6 +13,8 @@ pub struct Paragraph {
     pub lines: Vec<Box4>,
     pub limits: Vec<Box4>,
     pub turn: u8,
+    pub column_id: u8,
+    pub column_interval: [f64; 2],
     pub heading: bool,
     pub styles: Vec<InlineStyle>,
 }
@@ -52,6 +54,30 @@ struct Run {
     left: f64,
     width: f64,
     heading: bool,
+    column_id: u8,
+    column_interval: [f64; 2],
+}
+
+fn has_layout_command(s: &str) -> bool {
+    [
+        "\\vspace", "\\label", "\\prod", "\\sum", "\\frac", "\\mid", "\\vb", "\\mathbb",
+        "\\mathit", "\\mathrm", "\\left", "\\right",
+    ]
+    .iter()
+    .any(|command| s.contains(command))
+}
+
+fn numbered_heading(s: &str) -> bool {
+    let mut parts = s.trim_start().splitn(2, char::is_whitespace);
+    let prefix = parts.next().unwrap_or("");
+    let rest = parts.next().unwrap_or("").trim();
+    let dots = prefix.trim_end_matches('.').split('.').collect::<Vec<_>>();
+    dots.len() >= 2
+        && dots
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+        && !rest.is_empty()
+        && s.chars().count() <= 160
 }
 
 fn prose(s: &str, heading: bool) -> bool {
@@ -61,7 +87,7 @@ fn prose(s: &str, heading: bool) -> bool {
         .count();
     // Delimited inline notation is restored by the streaming shield. Exclude
     // standalone displays, including equation numbers and function names.
-    if (s.starts_with('$') && s.ends_with('$')) || s.starts_with(r"\[") {
+    if (s.starts_with('$') && s.ends_with('$')) || s.starts_with(r"\[") || has_layout_command(s) {
         return false;
     }
     let math = s
@@ -163,9 +189,9 @@ impl PageText {
                 // run whose median glyph is smaller than the body. Keep the
                 // page body as the lower bound so one styled line cannot
                 // become a false heading or fail the paragraph join checks.
-                let em = glyphs.iter().map(|glyph| glyph.em).fold(body, f64::max);
-                let heading = em > 1.15 * body;
                 let s = &self.text[bytes.clone()];
+                let em = glyphs.iter().map(|glyph| glyph.em).fold(body, f64::max);
+                let heading = em > 1.15 * body || line.heading || numbered_heading(s);
                 // A broken URL in a justified footnote can strand a conjunction.
                 let continuation = matches!(s, "and" | "or")
                     && self.text[..bytes.start]
@@ -208,6 +234,8 @@ impl PageText {
                     left: l * scale,
                     width: (r - l) * scale,
                     heading,
+                    column_id: line.column_id,
+                    column_interval: line.column_interval,
                 })
             })
             .collect();
@@ -230,6 +258,9 @@ impl PageText {
                 let indent = (next.left - prev.left) / first.em;
                 let ended = self.text[prev.bytes.clone()].ends_with(['.', '!', '?', ':', '。']);
                 if next.turn != first.turn
+                    || next.column_id != first.column_id
+                    || next.column_interval[0] < first.column_interval[0] - 0.02
+                    || next.column_interval[1] > first.column_interval[1] + 0.02
                     || next.heading != first.heading
                     || !(0.72..=1.35).contains(&(next.em / first.em))
                     || !(0.72..=1.65).contains(&dy)
@@ -252,6 +283,8 @@ impl PageText {
             // An index-dehyphenated word may cross a column break. Give the
             // complete word to the preceding paragraph without merging boxes.
             if let Some(Some(next)) = runs.get(i)
+                && next.column_id == first.column_id
+                && next.turn == first.turn
                 && next.bytes.start == end
                 && let Some(space) = self.text[next.bytes.clone()].find(char::is_whitespace)
                 && end + space - start <= 4096
@@ -341,6 +374,8 @@ impl PageText {
                 limits: vec![],
                 lines,
                 turn: first.turn,
+                column_id: first.column_id,
+                column_interval: first.column_interval,
                 heading: first.heading,
                 styles,
             });

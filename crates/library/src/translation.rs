@@ -118,6 +118,52 @@ fn has_inline_marker(text: &str) -> bool {
         || folded.contains("PDF_ITALIC")
 }
 
+fn strict_flow_key(model_key: &str) -> bool {
+    model_key.contains("translation-v5-flow")
+}
+
+fn has_raw_layout_command(text: &str) -> bool {
+    [
+        "\\vspace", "\\label", "\\prod", "\\sum", "\\frac", "\\mid", "\\vb", "\\mathbb",
+        "\\mathit", "\\mathrm", "\\left", "\\right",
+    ]
+    .iter()
+    .any(|command| text.contains(command))
+}
+
+fn invalid_flow_translation(text: &str) -> bool {
+    if text.trim().is_empty()
+        || text.contains("[[[")
+        || text.contains("]]]")
+        || text.contains('⟦')
+        || has_inline_marker(text)
+        || has_raw_layout_command(text)
+    {
+        return true;
+    }
+    let mut strong = 0_i32;
+    let mut italic = 0_i32;
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        let Some(end) = rest[start..].find('>') else {
+            return true;
+        };
+        let tag = &rest[start..start + end + 1];
+        match tag {
+            "<strong>" => strong += 1,
+            "</strong>" => strong -= 1,
+            "<em>" => italic += 1,
+            "</em>" => italic -= 1,
+            _ => return true,
+        }
+        if strong < 0 || italic < 0 {
+            return true;
+        }
+        rest = &rest[start + end + 1..];
+    }
+    strong != 0 || italic != 0
+}
+
 impl Rule {
     fn validated(mut self) -> Result<Self, ErrorCode> {
         for text in [&mut self.source_term, &mut self.target_term] {
@@ -416,7 +462,10 @@ impl PaperLibrary {
                     )
                     .optional()
                     .map_err(io)?;
-                if exact.as_deref().is_some_and(has_inline_marker) {
+                if exact.as_deref().is_some_and(|text| {
+                    strict_flow_key(block.model_key.as_str()) && invalid_flow_translation(text)
+                        || !strict_flow_key(block.model_key.as_str()) && has_inline_marker(text)
+                }) {
                     tx.execute(
                         "DELETE FROM translations WHERE doc_sha256=?1 AND target_lang=?2 AND model_key=?3 AND block_hash=?4",
                         params![block.doc, block.target, block.model_key, block.hash],
@@ -424,6 +473,8 @@ impl PaperLibrary {
                     None
                 } else if exact.is_some() {
                     exact
+                } else if strict_flow_key(block.model_key.as_str()) {
+                    None
                 } else {
                     let fallback = tx
                         .query_row(
@@ -443,7 +494,10 @@ impl PaperLibrary {
                         )
                         .optional()
                         .map_err(io)?;
-                    if fallback.as_deref().is_some_and(has_inline_marker) {
+                    if fallback.as_deref().is_some_and(|text| {
+                        strict_flow_key(block.model_key.as_str()) && invalid_flow_translation(text)
+                            || !strict_flow_key(block.model_key.as_str()) && has_inline_marker(text)
+                    }) {
                         tx.execute(
                             "DELETE FROM translations WHERE doc_sha256=?1 AND target_lang=?2 AND block_hash=?3",
                             params![block.doc, block.target, block.hash],
@@ -490,6 +544,9 @@ impl PaperLibrary {
         }
         tx.execute("DELETE FROM translations WHERE doc_sha256=?1 AND target_lang=?2 AND model_key=?3 AND block_hash=?4",
             params![block.doc,block.target,block.model_key,block.hash]).map_err(io)?;
+        if strict_flow_key(block.model_key.as_str()) && invalid_flow_translation(text) {
+            return Err(ErrorCode::ProtocolError);
+        }
         let text = sanitize_translation_markup(text);
         tx.execute(
             "INSERT INTO translations VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",

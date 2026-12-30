@@ -10,7 +10,7 @@ const doc = {
   pages: Array.from({ length: 3 }, (_, pageIndex) => ({ pageIndex, geometryVersion, cropBox: [0, 0, 450, 1000], mediaBox: [0, 0, 450, 1000], userUnit: 1, pdfRotate: 0, width: 450, height: 1000 })),
 };
 const outline = {
-  docId: doc.docId, pageCount: 3, parserVersion: "academic-structure-v1", geometryVersion: "visual-normalized-v1",
+  docId: doc.docId, pageCount: 3, parserVersion: "academic-structure-v2", geometryVersion: "visual-normalized-v1",
   pages: [0, 1, 2].map(pageIndex => ({ pageIndex, displayPage: pageIndex + 1 })),
   sections: [{ id: "section-1", title: "Introduction", level: 1, startPage: 1, endPage: 2, estimatedTokens: 700, bbox: [.1, .1, .9, .2], source: "pdf-outlines" }],
   references: [], mentions: [],

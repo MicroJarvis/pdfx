@@ -223,6 +223,29 @@ fn contaminated_legacy_markup_cache_is_invalidated_and_new_markup_is_canonical()
 }
 
 #[test]
+fn flow_v5_rejects_pollution_and_never_falls_back_to_v4() {
+    let f = Fixture::new("flow-v5-validation");
+    let lib = f.library();
+    let mut current = block("flow-hash", "A stable paragraph.");
+    current.model_key = r#"["translation-v5-flow",{"modelId":"new"}]"#.into();
+    let lookup = lib.lookup(&current, false).unwrap();
+    assert_eq!(
+        lib.store_translation(&current, &lookup, "[[[105]]]"),
+        Err(ErrorCode::ProtocolError)
+    );
+    assert_eq!(
+        lib.store_translation(&current, &lookup, "译文 ⟦PX0⟧"),
+        Err(ErrorCode::ProtocolError)
+    );
+    let mut old = block("flow-hash", "A stable paragraph.");
+    old.model_key = r#"["translation-v4-markup",{"modelId":"old"}]"#.into();
+    let old_lookup = lib.lookup(&old, false).unwrap();
+    lib.store_translation(&old, &old_lookup, "旧译文").unwrap();
+    let fresh = lib.lookup(&current, false).unwrap();
+    assert!(fresh.cached.is_none());
+}
+
+#[test]
 fn matching_respects_case_boundaries_and_prompt_budget() {
     let mut book = Glossary {
         glossary_version: 0,

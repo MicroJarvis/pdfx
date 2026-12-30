@@ -22,6 +22,9 @@ pub(super) struct Segment {
     row: usize,
     artifact: bool,
     overlaps_graphic: bool,
+    column_id: u8,
+    column_interval: [f64; 2],
+    heading: bool,
 }
 
 impl Segment {
@@ -125,6 +128,7 @@ fn segment(glyphs: &[Glyph], size: [f64; 2], em: f64, row: usize) -> Segment {
     } else {
         0
     };
+    let heading = numbered_heading(&text);
     Segment {
         glyphs: glyphs.to_vec(),
         text,
@@ -138,7 +142,23 @@ fn segment(glyphs: &[Glyph], size: [f64; 2], em: f64, row: usize) -> Segment {
         row,
         artifact: false,
         overlaps_graphic: false,
+        column_id: 0,
+        column_interval: [0., 1.],
+        heading,
     }
+}
+
+fn numbered_heading(text: &str) -> bool {
+    let mut parts = text.trim_start().splitn(2, char::is_whitespace);
+    let prefix = parts.next().unwrap_or("");
+    let rest = parts.next().unwrap_or("").trim();
+    let levels = prefix.trim_end_matches('.').split('.').collect::<Vec<_>>();
+    levels.len() >= 2
+        && levels
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|ch| ch.is_ascii_digit()))
+        && !rest.is_empty()
+        && text.chars().count() <= 160
 }
 
 // A leading footnote sign must not determine the baseline or line height.
@@ -165,7 +185,9 @@ fn merge_inline_bold_heads(lines: &mut Vec<Segment>, em: f64) {
                 .is_some_and(|(a, b)| a.turn == b.turn);
         let bold_head = left.glyphs.iter().any(|g| g.bold)
             && right.glyphs.iter().all(|g| !g.bold)
-            && left.text.chars().count() <= 96;
+            && left.text.chars().count() <= 96
+            && !left.heading
+            && !right.heading;
         if !same_row
             || left.artifact
             || right.artifact
@@ -251,6 +273,9 @@ mod tests {
             row: 0,
             artifact: false,
             overlaps_graphic: false,
+            column_id: 0,
+            column_interval: [0., 1.],
+            heading: false,
             glyphs,
         }
     }
@@ -395,6 +420,80 @@ fn gutter_bins(
         }
     }
     counts
+}
+
+fn assign_columns(
+    lines: &mut [Segment],
+    size: [f64; 2],
+    em: f64,
+    gutters: &std::collections::HashMap<(u8, i32), usize>,
+) {
+    let mut split = [None, None, None, None];
+    for (&(turn, bin), &count) in gutters {
+        let width = size[turn as usize % 2];
+        let x = f64::from(bin) * em;
+        if count >= 3 && x > width * 0.18 && x < width * 0.82 {
+            let slot = &mut split[turn as usize];
+            if slot.is_none_or(|(_, old)| count > old) {
+                *slot = Some((x, count));
+            }
+        }
+    }
+    for line in lines {
+        let turn = line.glyphs[0].turn;
+        let width = frame(&line.glyphs[0], size)[2];
+        let Some((gutter, _)) = split[turn as usize] else {
+            line.column_id = 0;
+            line.column_interval = [0., 1.];
+            continue;
+        };
+        let left = line.left / width;
+        let right = line.right / width;
+        let midpoint = gutter / width;
+        if right <= gutter {
+            line.column_id = 0;
+            line.column_interval = [0., midpoint];
+        } else if line.left >= gutter {
+            line.column_id = 1;
+            line.column_interval = [midpoint, 1.];
+        } else {
+            // A true spanning line is isolated. It can never join either
+            // column's body paragraph or cross the gutter in a mask.
+            line.column_id = 255;
+            line.column_interval = [left, right];
+        }
+    }
+}
+
+fn display_formula(line: &Segment, em: f64) -> bool {
+    let text = line.text.trim();
+    let delimited = (text.starts_with('$') && text.ends_with('$'))
+        || (text.starts_with(r"\[") && text.ends_with(r"\]"));
+    let non_space = line.glyphs.iter().filter(|g| !g.ch.is_whitespace()).count();
+    if non_space == 0 {
+        return false;
+    }
+    let math_like = line
+        .glyphs
+        .iter()
+        .filter(|g| !g.ch.is_whitespace())
+        .filter(|g| g.math || g.italic || "=∑∫√≤≥±×≈∂∏∞∇^_→\\".contains(g.ch))
+        .count();
+    let commands = [
+        r"\vspace", r"\label", r"\prod", r"\sum", r"\frac", r"\mid", r"\vb", r"\mathbb",
+        r"\mathit", r"\mathrm", r"\left", r"\right",
+    ]
+    .iter()
+    .filter(|command| text.contains(**command))
+    .count();
+    let span = line.right - line.left;
+    let collapsed = non_space >= 8 && span < em * (1.5 + 0.18 * non_space as f64);
+    delimited
+        || collapsed
+        || math_like * 100 >= non_space * 60
+        || commands >= 2
+        || commands == 1
+            && (math_like * 100 >= non_space * 40 || !text.contains(char::is_alphabetic))
 }
 
 // A review number may be closer to the body than a column gutter.
@@ -730,6 +829,7 @@ impl Layout {
         }
         mark_numbers(&mut lines, size, em, false);
         mark_numbers(&mut lines, size, em, true);
+        assign_columns(&mut lines, size, em, &gutters);
         // LaTeX commonly emits a bold paragraph head and the first body run
         // as separate same-baseline text objects. Rejoin only that local pair
         // before reading order and paragraph construction, preserving glyph
@@ -748,7 +848,8 @@ impl Layout {
     pub fn diagnose(mut self, mut diagnostic: super::Diagnostic, has_graphics: bool) -> Self {
         use super::PageKind;
         self.lines.retain(|line| {
-            if line.glyphs.iter().any(|g| super::suspicious(g.ch)) {
+            if line.glyphs.iter().any(|g| super::suspicious(g.ch)) || display_formula(line, self.em)
+            {
                 diagnostic.corrupted.push(line.bounds());
                 false
             } else {
@@ -1101,6 +1202,9 @@ impl Layout {
                 Role::MarginArtifact
             };
             page.lines.push(Line {
+                column_id: line.column_id,
+                column_interval: line.column_interval,
+                heading: line.heading,
                 overlaps_graphic: line.overlaps_graphic,
                 role,
                 glyphs: start..page.glyphs.len() as u32,

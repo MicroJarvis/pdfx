@@ -123,7 +123,7 @@ export async function getDocumentOutline(doc: Pick<Document, "epoch" | "docHandl
   });
   protocol(raw && typeof raw === "object" && !Array.isArray(raw));
   const value = raw as Record<string, unknown>;
-  protocol(value.docId === doc.docId && value.pageCount === doc.pageCount && value.parserVersion === "academic-structure-v1" &&
+  protocol(value.docId === doc.docId && value.pageCount === doc.pageCount && value.parserVersion === "academic-structure-v2" &&
     value.geometryVersion === "visual-normalized-v1" && Array.isArray(value.pages) && Array.isArray(value.sections) && Array.isArray(value.entities));
   const pages = value.pages.map(item => {
     protocol(item && typeof item === "object" && Number.isInteger((item as Record<string, unknown>).pageIndex) && Number.isInteger((item as Record<string, unknown>).displayPage));
