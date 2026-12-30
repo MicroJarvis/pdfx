@@ -480,7 +480,7 @@ fn local_paths_after_symbols_are_private_even_alongside_web_addresses() {
 
 #[test]
 fn web_links_end_before_adjacent_local_paths() {
-    for link in [
+    let links = [
         "http://example.org/a/-/b",
         "https://gitlab.example.org/g/p/-/blob/main/paper.pdf",
         "https://example.org/papers/foo_/bar.pdf",
@@ -500,8 +500,26 @@ fn web_links_end_before_adjacent_local_paths() {
         "https://example.org/?k=A;b@c:d+e,f=g!$&z=[q]/home/a",
         "HTTPS://example.org/#x@y;z:t+e,f=g!$&A(B)[C]/library/doc",
         "http://localhost:8080/abc?q=x+y&next=https://example.org/a/-/b",
-    ] {
+        "https://example.org/x,y/library/report",
+        "https://example.org/a!b$c/home/doc",
+        "https://example.org/v[2]/library/a",
+        "https://example.org/ab@/home/Doc",
+        "https://example.org/a;/library/doc",
+        "https://example.org/a%2Fb/%3A/-._~?x=1&k=Y#tag/home/doc",
+        "https://example.org/O%27Neil/library/paper.pdf",
+        "https://example.org/a%2Ab/home/doc",
+        "https://example.org/a*b/data/doc",
+        "https://example.org/a?name=O'Neil/library/doc",
+        "http://example.org/a#b*c/home/doc",
+        "https://example.org/a'*b/home/doc",
+        "https://example.org/10.1000/a+b:c/data?next=/library/doc",
+        "https://example.org/a;b/home/doc?x=1#library/doc",
+        "https://example.org/a.b/library/doc",
+    ];
+    let mut preserved = 0;
+    for link in links {
         assert!(safe(link), "{link}");
+        preserved += 1;
         assert!(safe(&format!("见{link}，另见**https://example.org/~/x**")));
         for boundary in [
             " ", "\t", "\n", "→", "中文", "\"", "'", "‘", "”", "`", "**", "(", "[", "*",
@@ -518,6 +536,8 @@ fn web_links_end_before_adjacent_local_paths() {
             }
         }
     }
+    assert_eq!(preserved, 34);
+    println!("managed library web URLs {preserved}/34");
     for bad in [
         "https:///data/demo/secret.pdf",
         "nothttp://example.org/a/-/b",

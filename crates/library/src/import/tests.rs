@@ -583,6 +583,56 @@ fn legacy_paths_and_body_snippets_are_redacted() {
     assert_eq!(hit.tags, ["a,b"]);
     assert!(!hit.match_summary.unwrap().contains("hidden"));
     assert!(store.set_title("one", "/private/path").is_err());
+    let privacy_paths = [
+        "Note `/usr/local/share/demo/secret.pdf`",
+        "路径为/data/demo/secret.pdf",
+        "路径→/data/demo/secret.pdf",
+        "**/usr/local/share/demo/secret.pdf**",
+        "https://example.org/docs→C:/demo/secret.pdf",
+        r"→D:\demo\secret.pdf",
+        "https://example.org/a/-/b→/data/demo/secret.pdf",
+        "https://example.org/a/-/b **/usr/local/share/demo/secret.pdf**",
+        "https://example.org/a/-/b**/data/demo/secret.pdf**",
+        "https://example.org/a/-/b中文/data/demo/secret.pdf",
+        "https://example.org/a/-/b\"/data/demo/secret.pdf\"",
+        "https://example.org/a/-/b'/data/demo/secret.pdf'",
+        "https://example.org/a/-/b`/data/demo/secret.pdf`",
+        "https://example.org/a/-/b→C:/demo/secret.pdf",
+        r"https://example.org/a/-/b**D:\demo\secret.pdf**",
+        "https://example.org/@alice/library/paper.pdf→/data/demo/secret.pdf",
+        "https://example.org/a;b/home/doc**/usr/demo/secret.pdf**",
+        "https://example.org/Foo_(bar)/home中文/data/demo/secret.pdf",
+        "https://example.org/a+b:c/data\"/data/demo/secret.pdf\"",
+        "https://example.org/a!$b/library/a'/data/demo/secret.pdf'",
+        "https://example.org/v[2]/library/a`/data/demo/secret.pdf`",
+        "https://example.org/x,y/home/doc*C:/demo/secret.pdf",
+        r"https://example.org/a;b/home/doc→D:\demo\secret.pdf",
+        "https://example.org/@alice/library/paper.pdf /data/demo/secret.pdf",
+        "https://example.org/docs→/data/demo/secret.pdf",
+        "https://example.org/a/b→C:/demo/secret.pdf",
+        "https://example.org/a/-/b**/usr/local/share/demo/secret.pdf**",
+        "http://example.org/a/-/b→/data/demo/secret.pdf",
+        "https://gitlab.example.org/g/p/-/blob/main/paper.pdf**/usr/local/share/demo/secret.pdf**",
+        "https://example.org/_/demo路径为/data/demo/secret.pdf",
+        "https://example.org/~/papers`/usr/local/share/demo/secret.pdf`",
+        "https://example.org/_/demo **/usr/local/share/demo/secret.pdf**",
+        "https://example.org/a;b/home/doc*/data/demo/secret.pdf*",
+        "https://example.org/Foo_(bar)/home\"/data/demo/secret.pdf\"",
+        "https://example.org/Foo_(bar)/home'/data/demo/secret.pdf'",
+        "https://example.org/a+b:c/data`/data/demo/secret.pdf`",
+        "https://example.org/a;b/home/doc中文/data/demo/secret.pdf",
+        "https://example.org/a**/data/secret.pdf**",
+    ];
+    let mut intercepted = 0;
+    for bad in privacy_paths {
+        assert!(
+            !crate::metadata::safe(bad),
+            "private path was not intercepted: {bad}"
+        );
+        intercepted += 1;
+    }
+    assert_eq!(intercepted, 38);
+    println!("managed library private paths {intercepted}/38");
     for bad in [
         "Note `/usr/local/share/demo/secret.pdf`",
         "路径为/data/demo/secret.pdf",
