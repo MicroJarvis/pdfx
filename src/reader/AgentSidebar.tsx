@@ -21,14 +21,17 @@ import {
 } from "../ipc/agent";
 import {
   defaultAgentModel,
+  endpointSourceLabel,
   fetchMagpieModels,
   loadMagpieSettings,
   modelLabel,
   probeMagpie,
   probeSyntheticVision,
   saveMagpieSettings,
+  validateMagpieEndpoint,
   visualCapability,
   type Capability,
+  type EndpointSource,
   type MagpieModel,
   type MagpieSettings,
   type Protocol,
@@ -146,6 +149,7 @@ export function toolCapabilityNotice(capability: Capability | undefined, autoToo
 const emptySettings: MagpieSettings = {
   primary: { modelId: null, protocol: null },
   translation: { modelId: null, protocol: null },
+  endpoint: null,
 };
 
 function ImageMessage({ bytes }: { bytes: number[] }) {
@@ -431,6 +435,11 @@ export function AgentSidebar({
   const [modelId, setModelId] = useState("");
   const [protocol, setProtocol] = useState<Protocol>("anthropic-messages");
   const [status, setStatus] = useState("未检测");
+  const [endpointDraft, setEndpointDraft] = useState("");
+  const [endpointError, setEndpointError] = useState("");
+  const [endpointSaveStatus, setEndpointSaveStatus] = useState("未保存");
+  const [effectiveEndpoint, setEffectiveEndpoint] = useState("");
+  const [endpointSource, setEndpointSource] = useState<EndpointSource>();
   const [visionCapability, setVisionCapability] = useState<Capability>("unknown");
   const [toolCapability, setToolCapability] = useState<Capability>();
   const [magpieAvailable, setMagpieAvailable] = useState<boolean>();
@@ -515,6 +524,10 @@ export function AgentSidebar({
       setMagpieAvailable(true);
       setModels(catalogue.data);
       setSettings(settings);
+      setEndpointDraft(settings.endpoint ?? "");
+      setEndpointError("");
+      setEffectiveEndpoint(hello.origin);
+      setEndpointSource(hello.source);
       setSettingsReady(true);
       setDiscoveryError("");
       const fallback = settings[slot].modelId ? undefined : defaultAgentModel(catalogue.data, settings[slot].protocol ?? undefined);
@@ -538,6 +551,7 @@ export function AgentSidebar({
     void loadMagpieSettings().then(local => {
       if (!active) return;
       setSettings(local);
+      setEndpointDraft(local.endpoint ?? "");
       setSettingsReady(true);
       if (local.primary.modelId) setModelId(local.primary.modelId);
       if (local.primary.protocol) setProtocol(local.primary.protocol);
@@ -568,6 +582,40 @@ export function AgentSidebar({
     };
     setSettings(next);
     void saveMagpieSettings(next).then(() => window.dispatchEvent(new Event("pdfx-translation-change"))).catch(onError);
+  }
+
+  async function persistEndpoint() {
+    let endpoint: string | null;
+    try {
+      endpoint = validateMagpieEndpoint(endpointDraft);
+    } catch (error) {
+      setEndpointError(error instanceof Error ? error.message : String(error));
+      setEndpointSaveStatus("未保存");
+      return;
+    }
+    setEndpointError("");
+    setEndpointSaveStatus("保存中…");
+    const next = { ...settings, endpoint };
+    try {
+      await saveMagpieSettings(next);
+      setSettings(next);
+      setEndpointDraft(endpoint ?? "");
+      setEffectiveEndpoint(endpoint ? (() => {
+        try {
+          const parsed = validateMagpieEndpoint(endpoint)!;
+          const address = parsed.startsWith("http://") ? parsed.slice("http://".length) : parsed;
+          return address.startsWith("[") ? `http://${address}` : `http://${address}`;
+        } catch {
+          return endpoint;
+        }
+      })() : "");
+      setEndpointSource(endpoint ? "Custom" : undefined);
+      setEndpointSaveStatus("已保存");
+      window.dispatchEvent(new Event("pdfx-translation-change"));
+    } catch (error) {
+      setEndpointSaveStatus("保存失败");
+      onError(error);
+    }
   }
 
   function setVisionForModel(nextModelId: string) {
@@ -880,7 +928,32 @@ export function AgentSidebar({
       </section>
       <section className="agent-config-section">
         <div className="agent-setting-row"><span>Magpie 连接</span><strong>{status}</strong></div>
-        <button type="button" onClick={() => void refresh()} disabled={busy}>检测 Magpie 连接与模型</button>
+        <label>本机地址 / 端口
+          <input
+            value={endpointDraft}
+            placeholder="127.0.0.1:3425"
+            onChange={event => {
+              const value = event.target.value;
+              setEndpointDraft(value);
+              try {
+                validateMagpieEndpoint(value);
+                setEndpointError("");
+              } catch (error) {
+                setEndpointError(error instanceof Error ? error.message : String(error));
+              }
+            }}
+            disabled={busy || !settingsReady}
+            aria-invalid={Boolean(endpointError)}
+          />
+        </label>
+        {endpointError && <small className="agent-permission-note unavailable" role="alert">{endpointError}</small>}
+        <div className="agent-setting-row"><span>实际生效地址</span><code>{effectiveEndpoint || "未检测"}</code></div>
+        <div className="agent-setting-row"><span>EndpointSource</span><strong>{endpointSourceLabel(endpointSource)}</strong></div>
+        <div className="agent-setting-row"><span>保存状态</span><strong>{endpointSaveStatus}</strong></div>
+        <div className="agent-setting-actions">
+          <button type="button" onClick={() => void persistEndpoint()} disabled={busy || !settingsReady || Boolean(endpointError)}>保存地址</button>
+          <button type="button" onClick={() => void refresh()} disabled={busy}>检测 Magpie 连接与模型</button>
+        </div>
       </section>
       <section className="agent-config-section">
         <div className="agent-setting-row"><span>视觉能力</span><strong>{capabilityText(visionCapability)}</strong></div>

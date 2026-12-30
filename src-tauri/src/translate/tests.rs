@@ -46,6 +46,7 @@ fn settings(protocol: Protocol) -> GatewaySettings {
             model_id: Some("primary".into()),
             protocol: Some(Protocol::OpenAiResponses),
         },
+        endpoint: None,
     }
 }
 

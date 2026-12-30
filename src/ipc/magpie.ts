@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export type EndpointSource = "Manual" | "Environment" | "MagpieSettings" | "Default";
+export type EndpointSource = "Manual" | "Custom" | "Environment" | "MagpieSettings" | "Default";
 export type Capability = "supported" | "unsupported" | "unknown";
 export type Protocol = "anthropic-messages" | "open-ai-responses" | "open-ai-chat-completions";
 
@@ -39,6 +39,54 @@ export interface MagpieSlot {
 export interface MagpieSettings {
   primary: MagpieSlot;
   translation: MagpieSlot;
+  endpoint?: string | null;
+}
+
+export function validateMagpieEndpoint(value: string): string | null {
+  const input = value.trim();
+  if (!input) return null;
+  if (input.includes(" ") || input.includes("\t") || input.includes("\n") || input.includes("\r")) {
+    throw new TypeError("地址不能包含空白字符");
+  }
+  if (input.startsWith("https://") || input.includes("?") || input.includes("#") || input.includes("@")) {
+    throw new TypeError("只允许本机 HTTP 地址，不允许路径、查询参数、片段或用户信息");
+  }
+  const address = input.startsWith("http://") ? input.slice("http://".length) : input;
+  if (address.includes("/")) {
+    throw new TypeError("只允许本机 HTTP 地址，不允许路径、查询参数、片段或用户信息");
+  }
+  let host: string;
+  let portText: string;
+  if (address.startsWith("[")) {
+    const match = /^\[([^\]]+)\]:(\d+)$/.exec(address);
+    if (!match) throw new TypeError("地址格式无效");
+    host = match[1]!;
+    portText = match[2]!;
+  } else {
+    const match = /^([^:]+):(\d+)$/.exec(address);
+    if (!match) throw new TypeError("地址格式无效");
+    host = match[1]!;
+    portText = match[2]!;
+  }
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
+    throw new TypeError("只允许 127.0.0.1、localhost 或 ::1");
+  }
+  const port = Number(portText);
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || /^0/.test(portText)) {
+    throw new TypeError("端口必须是 1 到 65535 之间的整数");
+  }
+  return input;
+}
+
+export function endpointSourceLabel(source: EndpointSource | undefined): string {
+  switch (source) {
+    case "Manual": return "单次请求";
+    case "Custom": return "自定义配置";
+    case "Environment": return "MAGPIE_ADDR";
+    case "MagpieSettings": return "Magpie 配置文件";
+    case "Default": return "默认";
+    default: return "未检测";
+  }
 }
 
 export interface VisionProbeResult {
