@@ -4,6 +4,10 @@ export function pageFixture(packet, geometryVersion, route) {
   const ink = [[.09,.07,.91,.096], [.09,.14,.46,.156], [.54,.14,.91,.156], [.09,.38,.91,.398]];
   const english = ["Learning from scientific papers", "We train the model.", "The results improve.", "Figure 1. Accuracy across training epochs."];
   const chinese = ["<b>从科学论文中学习</b> <i>样本</i> \\(S\\) x < y", "我们使用合成语料训练模型，保留句子、公式和参考文献。".repeat(7), "实验结果有所改善。", "图 1. 不同训练轮次下的准确率。"];
+  const atlasPages = {
+    2: "<b>A3</b> 0 < t < 1 \\(S\\) <i>copy</i>",
+    3: "通过反射 \\(S\\)=diag(1\\(, \\)1\\(, \\)1\\(, \\)\\(−\\)1)",
+  };
   const storage = new Map();
   const requests = [], plans = [], pending = [], cancelled = [];
   let fail = true, peak = 0, probes = 0, hold = false;
@@ -59,7 +63,7 @@ export function pageFixture(packet, geometryVersion, route) {
     emit("accepted",input.route);
     if (fail && ordinal === 2) { fail=false; emit("terminal",{ state:"failed", code:"OFFLINE" }); return; }
     if (!hold) {
-      const text = chinese[ordinal];
+      const text = atlasPages[input.pageIndex] ?? chinese[ordinal];
       storage.set(hash,text);
       emit("delta",{text});
       emit("terminal",{state:"completed", text});

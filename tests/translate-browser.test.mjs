@@ -695,6 +695,66 @@ it.runIf(chrome)("v1 UX7 stage three keeps live markup, math and masks stable th
     expect(dual.filter(p => p.label === 'PDF 原址译文').every(p => p.ink > 0 && p.masks > 0 && p.opaque)).toBe(true);
   }, "?pages")), 60000);
 
+it.runIf(chrome)("renders Atlas pages 3 and 4 with live markup, math fragments and no raw delimiters", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ evaluate, pointer, resize }) => {
+    await resize(1360, 900);
+    const waitForInk = pageIndex => evaluate(`new Promise(resolve => {
+      const deadline = performance.now() + 3000;
+      const check = () => {
+        const page = document.querySelector('section[data-page="${pageIndex}"]');
+        if (page?.querySelector('.page-ink') || performance.now() >= deadline) resolve();
+        else requestAnimationFrame(check);
+      };
+      check();
+    })`);
+    await pointer(".translation-modes button:nth-child(2)");
+    const next = async pageIndex => {
+      await pointer('nav button[aria-label="下一页"]');
+      await evaluate(`new Promise(resolve => {
+        const target = ${pageIndex + 1};
+        const deadline = performance.now() + 3000;
+        const check = () => {
+          const label = document.querySelector('nav span')?.textContent ?? '';
+          if (Number(label.split('/')[0].trim()) === target || performance.now() >= deadline) resolve();
+          else requestAnimationFrame(check);
+        };
+        check();
+      })`);
+    };
+    await waitForInk(0);
+    await next(1);
+    await next(2);
+    await waitForInk(2);
+    const inspect = pageIndex => evaluate(`(() => {
+      const page = document.querySelector('section[data-page="${pageIndex}"]');
+      const text = page?.textContent ?? "";
+      const inks = [...(page?.querySelectorAll('.page-ink') ?? [])];
+      const raw = /\\\\[()]/.test(text);
+      const xss = [...(page?.querySelectorAll('.page-ink script,.page-ink img,.page-ink iframe,.page-ink svg') ?? [])].length;
+      const ranges = inks.map(node => { const range=document.createRange(); range.selectNodeContents(node); return [...range.getClientRects()]; }).flat();
+      const box = page?.getBoundingClientRect();
+      return { text, raw, xss, strong:page?.querySelectorAll('strong').length ?? 0,
+        em:page?.querySelectorAll('em').length ?? 0, math:page?.querySelectorAll('.katex,.page-math').length ?? 0,
+        visible:ranges.every(r => !box || (r.left >= box.left - 1 && r.right <= box.right + 1 && r.top >= box.top - 1 && r.bottom <= box.bottom + 1)) };
+    })()`);
+    const atlas3 = await inspect(2);
+    expect(atlas3.raw).toBe(false);
+    expect(atlas3.xss).toBe(0);
+    expect(atlas3.strong).toBeGreaterThan(0);
+    expect(atlas3.em).toBeGreaterThan(0);
+    expect(atlas3.math).toBeGreaterThan(0);
+    expect(atlas3.text).toContain("0 < t < 1");
+    expect(atlas3.visible).toBe(true);
+    await next(3);
+    await waitForInk(3);
+    const atlas4 = await inspect(3);
+    expect(atlas4.raw).toBe(false);
+    expect(atlas4.xss).toBe(0);
+    expect(atlas4.math).toBeGreaterThan(0);
+    expect(atlas4.text).toContain("通过反射");
+    expect(atlas4.visible).toBe(true);
+  }, "?pages")), 30000);
+
 // Rebuild native evidence each run. No checked-in PDF, bitmap or expected block list.
 const nativeBrowser = it.runIf(chrome && process.platform === "darwin" && process.arch === "arm64");
 nativeBrowser("preserves real PDFium chart pixels in both translation modes at all four rotations",

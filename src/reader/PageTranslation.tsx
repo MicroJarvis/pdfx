@@ -376,6 +376,15 @@ export function paperColors(page: HTMLElement, lines: Ink[], vertical: boolean) 
   });
 }
 
+type PaperColor = { background: string; color: string } | undefined;
+
+function samePaperColors(previous: PaperColor[], next: PaperColor[]) {
+  return previous.length === next.length && previous.every((sample, index) => {
+    const replacement = next[index];
+    return sample?.background === replacement?.background && sample?.color === replacement?.color;
+  });
+}
+
 const Paragraph = memo(function Paragraph({ block, width, height, text, streaming }: {
   block: Block; width: number; height: number; text: string; streaming: boolean;
 }) {
@@ -409,10 +418,13 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
   }), [block, width, height, vertical]);
   useLayoutEffect(() => {
     const page = root.current!.parentElement!;
-    const sample = () => setPaper(paperColors(page, lines.map(line => line.ink), vertical));
+    const sample = () => {
+      const next = paperColors(page, lines.map(line => line.ink), vertical);
+      setPaper(previous => samePaperColors(previous, next) ? previous : next);
+    };
     sample();
     const observer = new MutationObserver(sample);
-    observer.observe(page, { attributes: true, attributeFilter: ["data-view", "width", "height"], childList: true, subtree: true });
+    observer.observe(page, { attributes: true, attributeFilter: ["data-view", "width", "height"], subtree: true });
     const resize = new ResizeObserver(sample);
     resize.observe(page);
     return () => { observer.disconnect(); resize.disconnect(); };
@@ -508,7 +520,7 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
       node.style.lineHeight = `${Math.max(size * 1.36, 1)}px`;
     }
     setFlowSize(previous => previous === undefined || Math.abs(previous - size) > 0.05 ? size : previous);
-  }, [flowFit.size, horizontalFlow, text, flowWidth, flowHeight]);
+  }, [flowFit.size, horizontalFlow, text, flowWidth]);
   const renderedFlowSize = flowSize ?? flowFit.size;
   const renderedFlowLineHeight = Math.max(renderedFlowSize * 1.36, 1);
   const masks = lines.map(({ x, y, w, h }, i) => paper[i] && (!streaming || fit.lines[i]) &&

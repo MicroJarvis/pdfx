@@ -122,6 +122,39 @@ it.runIf(chrome)("C1 keeps one equation across three page turns and returns to t
     expect(await position()).toEqual(start);
   })),15000);
 
+it.runIf(chrome)("keeps entity hotspots invisible and inside the page at 132 percent", () =>
+  withFixture((dir,page) => withPointerPage(dir,page,async ({click,clickText,waitFor,evaluate,resize,settle}) => {
+    await waitFor('[title="Alpha"]');
+    await click('[title="Alpha"]');
+    await waitFor('.entity-hotspot');
+    await resize(1230, 850);
+    await clickText("适应页宽");
+    await waitFor('.entity-hotspot');
+    const state = await evaluate(`(() => {
+      const page = document.querySelector('section[data-page="0"]');
+      const hotspots = [...document.querySelectorAll('.entity-hotspot')];
+      const pageBox = page.getBoundingClientRect();
+      const boxes = hotspots.map(node => {
+        node.focus();
+        const box = node.getBoundingClientRect();
+        const style = getComputedStyle(node);
+        return { left:box.left, top:box.top, right:box.right, bottom:box.bottom,
+          outside:box.left < pageBox.left - .5 || box.top < pageBox.top - .5 ||
+            box.right > pageBox.right + .5 || box.bottom > pageBox.bottom + .5,
+          border:style.borderStyle, borderColor:style.borderColor,
+          background:style.backgroundColor, outline:style.outlineStyle };
+      });
+      return { zoom:Number(document.querySelector('main.viewport').dataset.zoom), boxes };
+    })()`);
+    expect(state.zoom).toBeGreaterThan(1.25);
+    expect(state.zoom).toBeLessThan(1.4);
+    expect(state.boxes.length).toBeGreaterThan(0);
+    expect(state.boxes.every(box => !box.outside)).toBe(true);
+    expect(state.boxes.every(box => box.border === 'none' && box.outline === 'none' &&
+      (box.background === 'rgba(0, 0, 0, 0)' || box.background === 'transparent'))).toBe(true);
+    await settle();
+  })), 30000);
+
 it.runIf(chrome)("exercises citation popovers and one fixed Portal with real Chrome pointer and keyboard input", () =>
   withFixture((dir, page) => withPointerPage(dir, page, async tools => {
     const { evaluate, settle, resize, waitFor, move, click, clickText, key, dragWithin, dragRegion } = tools;
