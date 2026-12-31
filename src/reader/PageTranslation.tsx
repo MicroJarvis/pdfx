@@ -553,7 +553,12 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
   const flowRight = Math.min(safeRight, Math.max(inkRight, flowLeft + 1));
   const flowTop = inkTop;
   const flowWidth = Math.max(1, flowRight - flowLeft);
-  const flowHeight = Math.max(1, inkBottom - flowTop);
+  const flowHeight = Math.max(1, inkBottom - flowTop + (figureCaption ? 2 : 0));
+  // Keep multi-line flow text inside the original ink height at small zooms.
+  // The default line-height is useful for ordinary prose, but figure captions
+  // with several source rows otherwise spend their height on line spacing and
+  // force fitFlow to collapse the translated text.
+  const flowLineHeight = figureCaption && lines.length ? 1.25 : undefined;
   const maskWidth = Math.max(1, maskRight - maskLeft);
   const maskHeight = Math.max(1, maskBottom - maskTop);
   const masksReady = lines.length > 0 && lines.every((_, i) => Boolean(paper[i]));
@@ -602,6 +607,7 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
           fontWeight: weight,
           textAlign: block.heading ? "center" : justifyFlow ? "justify" : "left",
           textAlignLast: "left",
+          lineHeight: flowLineHeight,
         }}>{parseInlineMarkup(text)}</span>
       </button>}
     </> : <>
