@@ -5,7 +5,7 @@ This report records a read-only diagnostic of Atlas `2612.12474v1` using the cur
 ## Index and reference span
 
 - PDF pages: **73**
-- Academic index blocks: **1421**
+- Academic index blocks: **1423**
 - Parsed citation references: **285**
 - Citation mentions: **140**
 - Direct PDF citation links: **139**
@@ -14,7 +14,7 @@ This report records a read-only diagnostic of Atlas `2612.12474v1` using the cur
 - Reference translation blocks: **0**
 - Reference LLM or translation batches: **0**
 - Reference overlay or mask candidates: **0**
-- Body blocks after References: **688**. The first resumed page is page 21, the Contents page, with 11 translation blocks. The first appendix prose page is page 22, `A. Atlas`, with 14 translation blocks.
+- Body blocks after References: **690**. The current worker run produced 853 translation blocks overall. The first resumed page is page 21, the Contents page, with 11 translation blocks. The first appendix prose page is page 22, `A. Atlas`, with 14 translation blocks.
 
 The per-page reference rows below use zero-based block ordinals within each page and column IDs emitted by the worker.
 
