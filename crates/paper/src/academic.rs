@@ -59,7 +59,7 @@ impl Features {
                 .all(|b| valid(b.target) && b.title.len() <= 512 && (1..=12).contains(&b.level))
     }
 }
-pub const PARSER_VERSION: &str = "academic-structure-v2";
+pub const PARSER_VERSION: &str = "academic-structure-v3";
 pub const GEOMETRY_VERSION: &str = "visual-normalized-v1";
 const MAX_SECTIONS: usize = 512;
 const MAX_ENTITIES: usize = 512;
@@ -150,6 +150,14 @@ pub struct Block {
     pub ordinal: u32,
     pub text: String,
     pub bbox: [f64; 4],
+    pub role: BlockRole,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockRole {
+    Body,
+    Reference,
 }
 
 struct LineInfo {
@@ -288,7 +296,7 @@ impl AcademicIndex {
     pub fn parse(pages: &[Arc<PageText>], features: &BTreeMap<u32, Features>) -> Option<Self> {
         let mut lines = vec![];
         let mut entities = vec![];
-        let mut blocks = vec![];
+        let mut page_blocks = vec![];
         for p in pages {
             let f = features.get(&p.page_index)?;
             if p.lines.len() > 2048 {
@@ -299,15 +307,7 @@ impl AcademicIndex {
                 return None;
             }
             entities::detect(&rows, f, &mut entities);
-            blocks.extend(p.translation_blocks(f.size).into_iter().enumerate().map(
-                |(ordinal, b)| Block {
-                    id: format!("p{}_para{}", p.page_index, ordinal),
-                    page_index: p.page_index,
-                    ordinal: ordinal as u32,
-                    text: b.source,
-                    bbox: b.bbox,
-                },
-            ));
+            page_blocks.push((p.page_index, p.translation_blocks(f.size)));
             lines.extend(rows);
         }
         let median_em = median(lines.iter().map(|l| l.em).collect());
@@ -317,8 +317,30 @@ impl AcademicIndex {
             pages.len() as u32,
             median_em,
         );
+        let reference_span = citations::reference_span(&lines, median_em);
         let (references, mentions, body) = citations::bind(&lines, features, median_em);
         entities::bind(&mut entities, body);
+        let mut blocks = Vec::new();
+        for (page_index, paragraphs) in page_blocks {
+            for (ordinal, paragraph) in paragraphs.into_iter().enumerate() {
+                let role = reference_span
+                    .as_ref()
+                    .filter(|span| {
+                        lines[span.start..span.end].iter().any(|line| {
+                            line.page_index == page_index && overlap(line.bbox, paragraph.bbox)
+                        })
+                    })
+                    .map_or(BlockRole::Body, |_| BlockRole::Reference);
+                blocks.push(Block {
+                    id: format!("p{}_para{}", page_index, ordinal),
+                    page_index,
+                    ordinal: ordinal as u32,
+                    text: paragraph.source,
+                    bbox: paragraph.bbox,
+                    role,
+                });
+            }
+        }
         Some(Self {
             parser_version: PARSER_VERSION.into(),
             geometry_version: GEOMETRY_VERSION.into(),
@@ -328,6 +350,24 @@ impl AcademicIndex {
             mentions,
             blocks,
         })
+    }
+
+    /// Return false only for a block that the current structural index has
+    /// classified as a reference. Unknown blocks remain translatable so a
+    /// partial or graphics-filtered page never loses ordinary prose.
+    pub fn translation_allowed(&self, page_index: u32, bbox: Bounds, text: &str) -> bool {
+        self.blocks
+            .iter()
+            .find(|block| {
+                block.page_index == page_index
+                    && block.text == text
+                    && block
+                        .bbox
+                        .iter()
+                        .zip(bbox)
+                        .all(|(left, right)| (*left - right).abs() <= 1e-9)
+            })
+            .is_none_or(|block| block.role == BlockRole::Body)
     }
     pub fn compact_structure(&self, limit: usize) -> Vec<String> {
         let mut values = self
@@ -571,7 +611,12 @@ fn heading(l: &LineInfo, em: f64) -> Option<(u8, String)> {
         "acknowledgements",
         "references",
         "bibliography",
+        "works cited",
+        "literature cited",
         "appendix",
+        "supplementary",
+        "supplementary material",
+        "supporting information",
         "ethics statement",
         "broader impact",
     ];
@@ -607,4 +652,50 @@ fn normalize(value: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_blocks_are_index_only_while_unknown_body_blocks_translate() {
+        let index = AcademicIndex {
+            parser_version: PARSER_VERSION.into(),
+            geometry_version: GEOMETRY_VERSION.into(),
+            sections: vec![],
+            entities: vec![],
+            references: vec![],
+            mentions: vec![],
+            blocks: vec![
+                Block {
+                    id: "p2_para0".into(),
+                    page_index: 2,
+                    ordinal: 0,
+                    text: "[1] Ada Lovelace. Analytical engines. 1843.".into(),
+                    bbox: [0.1, 0.2, 0.9, 0.24],
+                    role: BlockRole::Reference,
+                },
+                Block {
+                    id: "p3_para0".into(),
+                    page_index: 3,
+                    ordinal: 0,
+                    text: "Appendix prose remains translatable.".into(),
+                    bbox: [0.1, 0.2, 0.9, 0.24],
+                    role: BlockRole::Body,
+                },
+            ],
+        };
+        assert!(!index.translation_allowed(
+            2,
+            [0.1, 0.2, 0.9, 0.24],
+            "[1] Ada Lovelace. Analytical engines. 1843."
+        ));
+        assert!(index.translation_allowed(
+            3,
+            [0.1, 0.2, 0.9, 0.24],
+            "Appendix prose remains translatable."
+        ));
+        assert!(index.translation_allowed(9, [0.1, 0.2, 0.9, 0.24], "Unknown body"));
+    }
 }

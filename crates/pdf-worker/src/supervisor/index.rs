@@ -153,7 +153,7 @@ impl Supervisor {
         doc_id: &str,
         index: u32,
     ) -> Result<Vec<pdfx_paper::Paragraph>, ErrorCode> {
-        let (page, graphics, size) = {
+        let (page, graphics, size, academic) = {
             let session = self.session.lock().unwrap();
             PageIndex::new(index, session.authorize(epoch, handle)?)?;
             let doc = &session
@@ -172,13 +172,25 @@ impl Supervisor {
             if !(window.first..=window.last).contains(&index) {
                 return Err(ErrorCode::Busy);
             }
+            // Foreground translation remains available while Tier 1 finishes.
+            // Once the complete academic index is published, reference blocks
+            // are removed before the page plan reaches the cache or gateway.
+            let academic = job.academic.clone();
             (
                 job.visible.get(&index).cloned().ok_or(ErrorCode::Busy)?,
                 job.graphics.get(&index).cloned().ok_or(ErrorCode::Busy)?,
                 doc.pages[index as usize].visual_points(),
+                academic,
             )
         };
-        Ok(page.translation_blocks_with_graphics(size, &graphics))
+        let blocks = page.translation_blocks_with_graphics(size, &graphics);
+        Ok(match academic {
+            Some(academic) => blocks
+                .into_iter()
+                .filter(|block| academic.translation_allowed(index, block.bbox, &block.source))
+                .collect(),
+            None => blocks,
+        })
     }
 
     pub fn text_page(

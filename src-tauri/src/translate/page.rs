@@ -102,7 +102,7 @@ pub(super) fn plan(
         })
         .collect();
     Ok(
-        json!({"geometryVersion":pdfx_contracts::GeometryVersion::VisualNormalizedV1,"parserVersion":"academic-structure-v2",
+        json!({"geometryVersion":pdfx_contracts::GeometryVersion::VisualNormalizedV1,"parserVersion":"academic-structure-v3",
             "geometryDigest":sha256(serde_json::to_string(&entries).unwrap_or_default().as_bytes()),
             "pageIndex":index,"route":route,"blocks":entries}),
     )
