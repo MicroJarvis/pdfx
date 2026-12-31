@@ -538,15 +538,24 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
       style={{ background: color, left, top, width: w, height: h }} />;
   });
   const firstVisible = paper.findIndex((ink, i) => ink && (!streaming || fit.lines[i]));
-  const inkLeft = Math.min(...lines.map(line => line.x));
-  const inkTop = Math.min(...lines.map(line => line.y));
-  const inkRight = Math.max(...lines.map(line => line.x + line.w));
-  const inkBottom = Math.max(...lines.map(line => line.y + line.h));
-  const originX = Math.max(inkLeft, safeLeft);
-  const originY = inkTop;
-  const flowRight = justifyFlow ? safeRight : Math.min(inkRight, safeRight);
-  const flowWidth = Math.max(1, flowRight - originX);
-  const flowHeight = Math.max(1, inkBottom - originY);
+  // Keep the white eraser geometry independent from the translation layout.
+  // `x/y/w/h` include the original bleed and hard limits so the source ink is
+  // fully covered. Text uses only the union of the unpadded PDF ink boxes.
+  const maskLeft = Math.min(...lines.map(line => line.x));
+  const maskTop = Math.min(...lines.map(line => line.y));
+  const maskRight = Math.max(...lines.map(line => line.x + line.w));
+  const maskBottom = Math.max(...lines.map(line => line.y + line.h));
+  const inkLeft = Math.min(...lines.map(line => line.ink.x));
+  const inkTop = Math.min(...lines.map(line => line.ink.y));
+  const inkRight = Math.max(...lines.map(line => line.ink.x + line.ink.w));
+  const inkBottom = Math.max(...lines.map(line => line.ink.y + line.ink.h));
+  const flowLeft = Math.max(safeLeft, Math.min(inkLeft, safeRight - 1));
+  const flowRight = Math.min(safeRight, Math.max(inkRight, flowLeft + 1));
+  const flowTop = inkTop;
+  const flowWidth = Math.max(1, flowRight - flowLeft);
+  const flowHeight = Math.max(1, inkBottom - flowTop);
+  const maskWidth = Math.max(1, maskRight - maskLeft);
+  const maskHeight = Math.max(1, maskBottom - maskTop);
   const masksReady = lines.length > 0 && lines.every((_, i) => Boolean(paper[i]));
   const flowBackground = masksReady && paper.every(sample => sample?.background === paper[0]?.background)
     ? paper[0]?.background : undefined;
@@ -574,20 +583,20 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
   }, [fit.size, flowWidth, flowHeight, masksReady, horizontalFlow, text, weight]);
   const masks = lines.map(({ x, y, w, h }, i) => paper[i] && (!streaming || fit.lines[i]) &&
     <div key={i} className="page-mask" style={{ background: paper[i].background,
-      left: horizontalFlow ? x - originX : x, top: horizontalFlow ? y - originY : y, width: w, height: h }} />);
+      left: horizontalFlow ? x - maskLeft : x, top: horizontalFlow ? y - maskTop : y, width: w, height: h }} />);
   const seamsRelative = horizontalFlow ? seams.map((seam, i) => seam && React.cloneElement(seam, {
     key: `seam-${i}`,
-    style: { ...seam.props.style, left: Number(seam.props.style?.left ?? 0) - originX,
-      top: Number(seam.props.style?.top ?? 0) - originY },
+    style: { ...seam.props.style, left: Number(seam.props.style?.left ?? 0) - maskLeft,
+      top: Number(seam.props.style?.top ?? 0) - maskTop },
   })) : seams;
   return <div ref={root} className="page-paragraph" data-overflow={fit.overflow} data-streaming={streaming}
-    data-flow={horizontalFlow} style={{ left: horizontalFlow ? originX : undefined, top: horizontalFlow ? originY : undefined,
-      width: horizontalFlow ? flowWidth : undefined, height: horizontalFlow ? flowHeight : undefined }}>
+    data-flow={horizontalFlow} style={{ left: horizontalFlow ? maskLeft : undefined, top: horizontalFlow ? maskTop : undefined,
+      width: horizontalFlow ? maskWidth : undefined, height: horizontalFlow ? maskHeight : undefined }}>
     {horizontalFlow ? <>
-      {flowBackground && <div className="page-mask page-flow-mask" style={{ background: flowBackground, left: 0, top: 0, width: flowWidth, height: flowHeight }} />}
+      {flowBackground && <div className="page-mask page-flow-mask" style={{ background: flowBackground, left: 0, top: 0, width: maskWidth, height: maskHeight }} />}
       {seamsRelative}{masks}
       {masksReady && <button className="page-ink page-flow" title={text} onClick={() => dialog.current?.showModal()}
-        aria-label={text} style={{ left: 0, top: 0, width: flowWidth, height: flowHeight,
+        aria-label={text} style={{ left: flowLeft - maskLeft, top: flowTop - maskTop, width: flowWidth, height: flowHeight,
           color: paper[firstVisible]?.color ?? "#171b1b", fontSize: fit.size }}>
         <span className={`page-flow-text${justifyFlow ? " page-flow-justify" : " page-flow-plain"}`} style={{
           fontWeight: weight,

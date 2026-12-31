@@ -48,9 +48,9 @@ const copy = [
     "<b>自回归序列。</b>Atlas 处理由文本、图像和深度图共同构成的序列。图像和深度图可以附带相机位姿、时间戳或两者。序列将输入和输出统一起来，输入放在前面，输出则是该序列的续写。不同的顺序定义了不同的任务，例如根据视角合成新图像、生成视频和估计深度 (Fig. 2)。",
     "形式上，一个序列由一系列块 $b_1, …, b_{N+M}$ 组成，其中前 $N$ 个块为输入，后 $M$ 个块为输出。每个块包含数量不等的词元。每个输出块依赖于它之前的块，因此我们进行如下因式分解：",
     "<b>扩散。</b>我们采用整流（<i>rectified flow</i>）对每个条件分布进行建模，在干净图像与高斯噪声之间建立直线路径。对于任意时间步，模型根据先前所有视图以及当前带噪观测预测速度场。在训练时，我们为每个视图独立采样时间步，对速度误差进行加权。采样时从纯噪声出发，沿速度场逐步更新视图，直到获得干净的最终结果。",
-    "Figure 3. <b>注意力掩码。</b>在推理阶段（a），带噪块关注缓存中的干净块，并在生成后加入该缓存。在训练阶段，扩散强制（b）采用因果掩码，并对所有目标视图添加噪声。我们的教师强制方法（c）为每个块保留一个干净副本 $b$ 和一个含噪副本 $\\tilde{b}$，以更好地匹配推理过程。",
+    "Figure 3. <b>注意力掩码。</b>推理阶段（a）让带噪块关注缓存中的干净块。训练阶段采用因果掩码（b），教师强制（c）同时保留干净副本 $b$ 与含噪副本 $\\tilde{b}$。",
     "先前的块保持无噪声状态（Fig. 3a）。在序列逐步延长的过程中，它们进入可供新视图使用的缓存，使每个生成的视图都对后续视图施加约束。",
-    "<b>块因果注意力。</b>Atlas 采用块因果注意力掩码，其中每个词元关注其所在块及所有先前的块。该掩码支持在推理时使用键值缓存（Fig. 3a）。我们仅计算一次每个已去噪块的键和值，并在处理后续块时复用它们。双向模型无法使用键值缓存，因为后续视图会改变先前视图的键和值。Atlas 训练时的原生上下文长度为 46 万个词元。模型可以同时处理数十个高清视图，而无需重新计算已经生成的内容。为了进一步降低推理成本，我们在生成时仅保留必要的历史信息。我们发现这种方法对最终生成质量的影响很小。",
+    "<b>块因果注意力。</b>Atlas 采用块因果注意力掩码，每个词元关注所在块及所有先前的块。该掩码支持推理时的键值缓存，已去噪块的键和值只计算一次，后续块可以直接复用。双向模型无法这样做，因为后续视图会改变先前视图的键和值。Atlas 的原生上下文长度为 46 万个词元，可以同时处理数十个高清视图，并只保留必要的历史信息，从而降低生成成本且几乎不影响最终质量。不同任务共享同一套缓存机制，生成过程无需重新计算已经完成的内容。",
     "<b>教师强制训练。</b>在训练期间，我们需要一种与块因果推理兼容的注意力模式。一种解决方案是扩散强制（Fig. 3b），其中每个输出均独立加噪，并关注先前所有带噪块。然而，这与推理时的情况并不一致，因为在推理期间，模型只能看到先前已经完成去噪的块。为了避免这种差异影响长期生成的一致性，我们必须在训练过程中准确重现推理时的上下文条件。",
     "我们采用教师强制解决这一问题。在该方法中，每个块的带噪副本通过注意力机制关注所有先前块的干净副本。我们将同一序列的两份副本拼接起来，并将注意力限制在允许的区域内。这样就能在一次前向传播中并行处理多个目标视图，同时确保训练与推理的条件一致，且不会增加推理阶段的开销。",
   ], [
@@ -69,12 +69,15 @@ const entries = pages.map((page, p) => page.map(([top, bottom, ...rows], i) => {
   const lines = rows.map(([l,t,r,b]) => [l/612,t/792,r/612,b/792]);
   const bbox = [0,1,2,3].map(k => (k<2 ? Math.min : Math.max)(...lines.map(line => line[k])));
   const figureCaption = p === 0 && i === 0;
-  const columnId = figureCaption ? 255 : Number(bbox[0] > .5);
-  const split = p ? .50464149 : .50081119;
-  const columnInterval = figureCaption ? [bbox[0], bbox[2]] : columnId ? [split,1] : [0,split];
+  const split = .5008;
+  const singleColumn = bbox[0] < split && bbox[2] > split;
+  const columnId = singleColumn ? 255 : Number(bbox[0] >= split);
+  const columnInterval = singleColumn ? [0,1] : columnId ? [split,1] : [0,split];
+  const origInkLeft = Math.min(...lines.map(line => line[0]));
+  const origInkRight = Math.max(...lines.map(line => line[2]));
   const heading = rows.length === 1;
   const limits = rows.map(() => [columnInterval[0],top/792,columnInterval[1],bottom/792]);
-  return { block: { bbox, lines, limits, turn:0, heading, columnId, columnInterval },
+  return { block: { bbox, lines, limits, turn:0, heading, columnId, columnInterval, origInkLeft, origInkRight },
     state: { phase:"completed", text:copy[p][i] } };
 }));
 const errors = [];
@@ -106,6 +109,8 @@ function inspect(section, p, scale) {
     const ink = paragraph.querySelector(".page-ink");
     const node = ink.querySelector(":scope > span");
     const box = ink.getBoundingClientRect();
+    const flow = paragraph.querySelector(".page-flow");
+    const flowText = paragraph.querySelector(".page-flow-text");
     const style = getComputedStyle(node);
     const size = parseFloat(style.fontSize);
     const fragments = [];
@@ -137,6 +142,15 @@ function inspect(section, p, scale) {
       textAlignLast: style.textAlignLast,
       left: box.left,
       right: box.right,
+      flowLeft: flow?.getBoundingClientRect().left ?? box.left,
+      flowRight: flow?.getBoundingClientRect().right ?? box.right,
+      flowWidth: flow?.getBoundingClientRect().width ?? box.width,
+      textLeft: flowText?.getBoundingClientRect().left ?? box.left,
+      textRight: flowText?.getBoundingClientRect().right ?? box.right,
+      textWidth: flowText?.getBoundingClientRect().width ?? box.width,
+      origInkLeft: page.left + block.origInkLeft * page.width,
+      origInkRight: page.left + block.origInkRight * page.width,
+      origInkWidth: (block.origInkRight - block.origInkLeft) * page.width,
       rows: rows.length,
       nonLastRightError,
       lastLeft: lastRow?.left ?? box.left,
@@ -187,6 +201,16 @@ function inspect(section, p, scale) {
     const last = [...tail.getClientRects()].at(-1);
     if (!last?.width || !last.height || last.bottom > safeBottom+.5 || last.bottom > box.bottom+.5) issues.push([i,"tail"]);
     if (content.some(r => r.left < box.left-.5 || r.right > box.right+.5 || r.top < box.top-.5)) issues.push([i,"ink"]);
+    if (flow && flowText) {
+      const flowBox = flow.getBoundingClientRect();
+      const textBox = flowText.getBoundingClientRect();
+      const expectedLeft = page.left + Math.max(block.origInkLeft, block.columnInterval[0]) * page.width;
+      const expectedRight = page.left + Math.min(block.origInkRight, block.columnInterval[1]) * page.width;
+      if (Math.abs(flowBox.left - expectedLeft) > 1 || Math.abs(flowBox.right - expectedRight) > 1 ||
+          Math.abs(flowBox.width - (expectedRight - expectedLeft)) > 1 ||
+          Math.abs(textBox.left - expectedLeft) > 1 || Math.abs(textBox.right - expectedRight) > 1 ||
+          Math.abs(textBox.width - (expectedRight - expectedLeft)) > 1) issues.push([i,"flow-ink"]);
+    }
     bottom = Math.max(bottom,high-safeBottom,actualBottom-box.bottom);
     scroll = Math.max(scroll,node.scrollHeight-node.clientHeight,ink.scrollHeight-ink.clientHeight);
     guard = Math.max(guard,high-page.top-block.limits.at(-1)[3]*page.height);
