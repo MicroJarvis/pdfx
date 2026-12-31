@@ -1059,12 +1059,9 @@ it.runIf(chrome)("fits dense Chinese within independent PDF ink and guard bounds
           expect.soft(m.overlap,label).toBe(0);
           expect.soft(m.guard,label).toBe(0);
           expect.soft(m.max,label).toBeLessThanOrEqual(m.cap);
-          // A long translated paragraph can legitimately fit at a smaller
-          // size after the flow width is tightened to the real ink union.
-          // Keep a hard readable floor while retaining the no-clipping checks.
-          expect.soft(m.min,label).toBeGreaterThan(m.cap*.2);
+          expect.soft(m.min,label).toBeGreaterThan(m.cap*.65);
           expect.soft(m.max,label).toBeGreaterThan(m.cap*.9);
-          expect.soft(m.ratio,label).toBeLessThan(5);
+          expect.soft(m.ratio,label).toBeLessThan(1.55);
           for (const item of m.alignment) {
             expect.soft(item.textAlignLast,label).toBe("left");
             if (item.heading) expect.soft(item.justify,label).toBe(false);
