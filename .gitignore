@@ -8,3 +8,4 @@
 *.app/
 *.dmg
 __pycache__/
+*.icns

@@ -1148,6 +1148,7 @@ export function Reader() {
   const currentTab = tabs.find(tab => tab.docId === doc?.docId);
   return <div className="reader">
     <header className="tab-bar">
+      <img className="brand-mark" src="/pdfx-brand-mark.png" alt="" aria-hidden="true" />
       <strong>PDFX</strong>
       <DocumentTabs tabs={tabs} papers={papers} active={doc?.docId} disabled={busy} activate={activate} close={close} />
       {doc && <button className="open" disabled={busy} onClick={() => void activate(undefined, "picker")}>
