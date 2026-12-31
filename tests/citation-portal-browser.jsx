@@ -20,7 +20,7 @@ const records = [
 const reference = { id: "ref-a", label: "[1]", text: "Ada Lovelace, Analytical Engines and Reliable Evidence, 1843.", pageIndex: 4, bbox: [.08, .12, .92, .18], authors: ["Ada Lovelace"], year: 1843, mentions: ["m-confirm"], confidence: .94 };
 const secondReference = { id: "ref-b", label: "[2]", text: "A second possible target.", pageIndex: 4, bbox: [.08, .2, .92, .26], authors: ["Grace Hopper"], year: 1952, mentions: ["m-ambiguous"], confidence: .96 };
 const outline = docId => ({
-  docId, pageCount: docId === docA ? 5 : 3, parserVersion: "academic-structure-v2", geometryVersion: "visual-normalized-v1",
+  docId, pageCount: docId === docA ? 5 : 3, parserVersion: "academic-structure-v3", geometryVersion: "visual-normalized-v1",
   pages: pages(docId === docA ? 5 : 3).map(page => ({ pageIndex: page.pageIndex, displayPage: page.pageIndex + 1 })),
   sections: [{ id: "section-1", title: "Introduction", level: 1, startPage: 0, endPage: docId === docA ? 4 : 2, estimatedTokens: 500, bbox: [.08, .08, .92, .16], source: "pdf-outlines" }],
   references: docId === docA ? [reference, secondReference] : [],

@@ -70,6 +70,10 @@ pub(super) struct Job {
     pub(super) status: IndexStatus,
 }
 
+fn require_academic_index<T>(academic: Option<&T>) -> Result<(), ErrorCode> {
+    academic.map(|_| ()).ok_or(ErrorCode::Busy)
+}
+
 impl Supervisor {
     pub fn scan_count(&self, epoch: u32, handle: &str) -> Result<usize, ErrorCode> {
         let session = self.session.lock().unwrap();
@@ -153,7 +157,7 @@ impl Supervisor {
         doc_id: &str,
         index: u32,
     ) -> Result<Vec<pdfx_paper::Paragraph>, ErrorCode> {
-        let (page, graphics, size) = {
+        let (page, graphics, size, academic) = {
             let session = self.session.lock().unwrap();
             PageIndex::new(index, session.authorize(epoch, handle)?)?;
             let doc = &session
@@ -172,13 +176,26 @@ impl Supervisor {
             if !(window.first..=window.last).contains(&index) {
                 return Err(ErrorCode::Busy);
             }
+            // Do not expose foreground translation until the complete academic
+            // index has classified references. This keeps cache lookup,
+            // replay, writes and gateway batches out of the pending window.
+            require_academic_index(job.academic.as_ref())?;
+            let academic = job.academic.clone();
             (
                 job.visible.get(&index).cloned().ok_or(ErrorCode::Busy)?,
                 job.graphics.get(&index).cloned().ok_or(ErrorCode::Busy)?,
                 doc.pages[index as usize].visual_points(),
+                academic,
             )
         };
-        Ok(page.translation_blocks_with_graphics(size, &graphics))
+        let blocks = page.translation_blocks_with_graphics(size, &graphics);
+        Ok(match academic {
+            Some(academic) => blocks
+                .into_iter()
+                .filter(|block| academic.translation_allowed(index, block.bbox, &block.source))
+                .collect(),
+            None => blocks,
+        })
     }
 
     pub fn text_page(
@@ -378,11 +395,15 @@ impl Run {
                 scanned = count;
                 if has_academic {
                     academic = db.read_academic().map_err(io)?.map(Arc::new);
-                    // Rebuild a missing or damaged promised structure, but keep
-                    // text-only cache hits for documents over the parsing budget.
-                    return Ok(academic.is_some());
                 }
-                Ok(true)
+                // A bounded document must have a structure index before its
+                // text cache is reusable. Cached PageText does not retain the
+                // extraction features required by AcademicIndex::parse, so
+                // accepting a missing index would leave eligibility unknown
+                // and could replay old reference text. Very large documents
+                // intentionally never build Tier 1, so they may retain their
+                // text cache while translation remains pending.
+                Ok(academic.is_some() || (!has_academic && n > 100))
             })?;
         if !cached {
             scanned = 0;
@@ -566,7 +587,9 @@ impl Run {
             self.publish(|_| Ok(()))?;
             // Only parse a complete, bounded batch. No synchronous scan from IPC.
             let parsed = if done == 0 && end == n && n <= 100 && count <= GLYPH_BUDGET {
-                AcademicIndex::parse(&pages, &self.features).map(Arc::new)
+                AcademicIndex::parse(&pages, &self.features)
+                    .or_else(|| Some(AcademicIndex::empty()))
+                    .map(Arc::new)
             } else {
                 None
             };
@@ -609,4 +632,17 @@ impl Run {
 
 fn batch(n: u32) -> u32 {
     if n <= 100 { n } else { 32 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::require_academic_index;
+    use pdfx_contracts::ErrorCode;
+
+    #[test]
+    fn translation_waits_for_academic_index_before_any_plan() {
+        assert_eq!(require_academic_index::<()>(None), Err(ErrorCode::Busy));
+        let ready = ();
+        assert_eq!(require_academic_index(Some(&ready)), Ok(()));
+    }
 }

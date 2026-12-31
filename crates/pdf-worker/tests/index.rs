@@ -237,12 +237,10 @@ async fn viewport_priority_switch_reset_and_access_revocation() {
     let status = wait(&h, &first, 2, 9, false).await;
     assert_eq!(status.pages, 0, "foreground must publish before commit");
     for i in 7..=11 {
-        // All five pages are indexed but only page 9 is in the viewport.
+        // Text pages may be visible, but translation waits for Tier 1 to
+        // publish its complete eligibility index before planning anything.
         let blocks = h.translation_blocks(1, &first.doc_handle, first.doc_id.as_str(), i);
-        assert_eq!(blocks.is_ok(), i == 9);
-        if i != 9 {
-            assert_eq!(blocks.unwrap_err(), ErrorCode::Busy);
-        }
+        assert_eq!(blocks.unwrap_err(), ErrorCode::Busy);
         assert_eq!(
             h.text_page(1, &first.doc_handle, i).unwrap().text,
             expected()
@@ -332,6 +330,47 @@ async fn failed_cache_never_reports_ready_or_returns_unchecked_text() {
     assert_eq!(
         h.text_page(3, &recovered.doc_handle, 0).unwrap().text,
         expected()
+    );
+    h.reset();
+}
+
+#[tokio::test]
+async fn missing_academic_cache_rebuilds_before_translation() {
+    let (h, dir) = host();
+    let d = open(&h, 1, paper()).await.unwrap();
+    let cold = wait(&h, &d, 0, 0, true).await;
+    assert!(!cold.cached);
+    assert!(h.academic_index(1, &d.doc_handle).is_ok());
+    h.reset();
+
+    // Simulate a legacy complete text cache that has no structural index.
+    let db = rusqlite::Connection::open(dir.join("cache.sqlite")).unwrap();
+    db.execute(
+        "DELETE FROM academic_index WHERE cache_key LIKE ?1",
+        [format!("sha256:{}/%/%", HASH)],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE index_summary SET academic=0 WHERE cache_key LIKE ?1",
+        [format!("sha256:{}/%/%", HASH)],
+    )
+    .unwrap();
+    drop(db);
+
+    let h = Supervisor::new(env!("CARGO_BIN_EXE_pdfx-pdf-worker").into()).with_cache(dir);
+    let epoch = h.epoch() + 1;
+    let d = open(&h, epoch, paper()).await.unwrap();
+    let rebuilt = wait(&h, &d, 0, 0, true).await;
+    assert!(
+        !rebuilt.cached,
+        "legacy text cache must rebuild eligibility"
+    );
+    assert!(rebuilt.tier1_us.is_some_and(|us| us > 0));
+    assert!(h.academic_index(epoch, &d.doc_handle).is_ok());
+    assert!(
+        !h.translation_blocks(epoch, &d.doc_handle, d.doc_id.as_str(), 0)
+            .unwrap()
+            .is_empty()
     );
     h.reset();
 }

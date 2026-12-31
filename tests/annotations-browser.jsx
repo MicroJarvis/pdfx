@@ -49,7 +49,7 @@ window.__TAURI_INTERNALS__ = {
       case "index_viewport": return { ready: true, pages: 4, error: null };
       case "get_document_outline": return { docId: current, pageCount: 4,
         pages: pages.map((_, pageIndex) => ({ pageIndex, displayPage: pageIndex + 1 })),
-        parserVersion: "academic-structure-v2", geometryVersion, sections: [], entities: [], references: [], mentions: [] };
+        parserVersion: "academic-structure-v3", geometryVersion, sections: [], entities: [], references: [], mentions: [] };
       case "list_backlinks": return [];
       case "magpie_load_settings": return { primary: {}, translation: {} };
       case "select_text": return packet(key, { groupId: "g", evidence: [{ ordinal: 0, anchorId: "text_1",

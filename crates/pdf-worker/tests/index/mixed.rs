@@ -224,7 +224,7 @@ async fn mixed_page_graphics() {
         (12, "/paper-13/mask-9/"),
     ] {
         for table in ["text_page", "academic_index", "index_summary"] {
-            let current = "/paper-14/mask-9/";
+            let current = "/paper-15/mask-10/";
             let moved = db
                 .execute(
                     &format!("UPDATE {table} SET cache_key=replace(cache_key,?1,?2) WHERE instr(cache_key,?1)>0"),

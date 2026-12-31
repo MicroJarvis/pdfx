@@ -20,7 +20,7 @@ beforeEach(() => invoke.mockReset());
 
 it("accepts bounded outline sections and entities for the requested document", async () => {
   invoke.mockResolvedValueOnce({
-    docId: doc.docId, pageCount: 2, parserVersion: "academic-structure-v2", geometryVersion: "visual-normalized-v1",
+    docId: doc.docId, pageCount: 2, parserVersion: "academic-structure-v3", geometryVersion: "visual-normalized-v1",
     pages: [{ pageIndex: 0, displayPage: 1 }, { pageIndex: 1, displayPage: 2 }],
     sections: [{ id: "section-1", title: "Introduction", level: 1, startPage: 0, endPage: 1, estimatedTokens: 700, bbox: [.1, .1, .9, .2], source: "pdf-outlines" }],
     entities: [entity], references: [], mentions: [],

@@ -225,6 +225,91 @@ fn entries(lines: &[LineInfo]) -> Vec<ReferenceEntry> {
     }
     refs
 }
+
+fn heading_title(text: &str) -> String {
+    let mut words = text.split_whitespace();
+    let Some(first) = words.next() else {
+        return String::new();
+    };
+    let marker = first.trim_end_matches(['.', ')']);
+    let numbered = !marker.is_empty()
+        && (marker.chars().all(|c| c.is_ascii_digit())
+            || marker
+                .chars()
+                .all(|c| "ivx".contains(c.to_ascii_lowercase()))
+            || marker == "a");
+    if numbered {
+        words.collect::<Vec<_>>().join(" ")
+    } else {
+        text.to_owned()
+    }
+}
+
+fn reference_heading(line: &LineInfo, em: f64) -> bool {
+    let Some((_, title)) = super::heading(line, em) else {
+        return false;
+    };
+    matches!(
+        normalize(&heading_title(&title)).as_str(),
+        "references" | "bibliography" | "works cited" | "literature cited" | "参考文献"
+    )
+}
+
+fn appendix_heading(line: &LineInfo, em: f64) -> bool {
+    let Some((_, title)) = super::heading(line, em) else {
+        return false;
+    };
+    let normalized = normalize(&heading_title(&title));
+    normalized == "appendix"
+        || normalized.starts_with("appendix ")
+        || normalized == "supplementary"
+        || normalized.starts_with("supplementary ")
+        || normalized == "supporting information"
+        || normalized.starts_with("supporting information ")
+        || (title
+            .trim_start()
+            .strip_prefix('A')
+            .is_some_and(|rest| rest.starts_with(['.', ' ']))
+            && title.split_whitespace().count() >= 2)
+}
+
+fn large_top_level_heading(line: &LineInfo, em: f64) -> bool {
+    let Some((level, _)) = super::heading(line, em) else {
+        return false;
+    };
+    level == 1 && (line.bold || line.em >= em * 1.18)
+}
+
+fn reference_item_signal(line: &LineInfo) -> bool {
+    numeric_label(&line.text).is_some()
+        || (year(&line.text).is_some() && (line.text.contains(',') || line.text.contains('.')))
+}
+
+/// Locate the complete reference span in reading order. The returned range
+/// includes the section heading and all entries, while the first appendix or
+/// independent top-level section after it is left translatable.
+pub(super) fn reference_span(lines: &[LineInfo], em: f64) -> Option<std::ops::Range<usize>> {
+    let start = lines.iter().position(|line| reference_heading(line, em))?;
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find_map(|(index, line)| {
+            if appendix_heading(line, em) {
+                return Some(index);
+            }
+            if large_top_level_heading(line, em)
+                && lines
+                    .get(index + 1)
+                    .is_some_and(|next| !reference_item_signal(next))
+            {
+                return Some(index);
+            }
+            None
+        })
+        .unwrap_or(lines.len());
+    (end > start + 1).then_some(start..end)
+}
 fn labels(s: &str) -> Option<Vec<String>> {
     let mut result = vec![];
     for part in s.split(',') {
@@ -358,20 +443,18 @@ pub(super) fn bind<'a>(
     features: &BTreeMap<u32, Features>,
     em: f64,
 ) -> (Vec<ReferenceEntry>, Vec<CitationMention>, &'a [LineInfo]) {
-    let start = lines
-        .iter()
-        .position(|l| {
-            matches!(
-                normalize(&l.text).as_str(),
-                "references" | "bibliography" | "works cited" | "参考文献"
-            )
-        })
-        .unwrap_or(lines.len());
+    let span = reference_span(lines, em);
+    let start = span.as_ref().map_or(lines.len(), |span| span.start);
     let body = &lines[..start];
-    let mut refs = entries(lines.get(start + 1..).unwrap_or_default());
+    let mut refs = span
+        .as_ref()
+        .map_or_else(Vec::new, |span| entries(&lines[span.start + 1..span.end]));
     let mut lookup = HashMap::<String, Vec<usize>>::new();
     let mut turns = HashMap::new();
-    for l in &lines[start..] {
+    for l in span
+        .as_ref()
+        .map_or(&[] as &[LineInfo], |span| &lines[span.start..span.end])
+    {
         turns.entry(l.page_index).or_insert(l.turn);
     }
     for (i, r) in refs.iter().enumerate() {
@@ -515,6 +598,55 @@ mod tests {
         assert!(!confirmed(0.74999, &ids));
         assert!(confirmed(0.75, &ids));
         assert!(!confirmed(0.99, &[]));
+    }
+
+    #[test]
+    fn reference_span_accepts_numbered_and_literature_cited_titles() {
+        let numbered = vec![
+            line(0, 0, "The results appear in the References section.", 0.1),
+            line(2, 0, "6. References", 0.1),
+            line(2, 1, "[1] Ada Lovelace. Analytical engines. 1843.", 0.2),
+            line(3, 0, "[2] Grace Hopper. Compilers. 1952.", 0.2),
+            line(4, 0, "A. Implementation Details", 0.1),
+            line(4, 1, "The appendix restores translation.", 0.2),
+        ];
+        assert_eq!(reference_span(&numbered, 0.01), Some(1..4));
+
+        let literature = vec![
+            line(0, 0, "Literature Cited", 0.1),
+            line(0, 1, "Smith, A. A study. 2020.", 0.2),
+            line(1, 0, "Supplementary Material", 0.1),
+            line(1, 1, "Additional translated prose.", 0.2),
+        ];
+        assert_eq!(reference_span(&literature, 0.01), Some(0..2));
+    }
+
+    #[test]
+    fn reference_span_keeps_cross_page_entries_and_stops_at_top_level_resume() {
+        let lines = vec![
+            line(1, 0, "REFERENCES", 0.1),
+            line(1, 1, "[1] Ada Lovelace. Analytical engines. 1843.", 0.2),
+            line(2, 0, "continuation of the first reference.", 0.2),
+            line(2, 1, "[2] Grace Hopper. Compilers. 1952.", 0.3),
+            line(3, 0, "SUPPORTING INFORMATION", 0.1),
+            line(3, 1, "The translated supplement begins here.", 0.2),
+        ];
+        assert_eq!(reference_span(&lines, 0.01), Some(0..4));
+    }
+
+    #[test]
+    fn ordinary_references_sentence_does_not_start_a_span() {
+        let lines = vec![
+            line(
+                0,
+                0,
+                "We compare the method in the references section.",
+                0.1,
+            ),
+            line(0, 1, "Conclusion", 0.2),
+            line(0, 2, "The conclusion remains translatable.", 0.3),
+        ];
+        assert_eq!(reference_span(&lines, 0.01), None);
     }
     #[test]
     fn grammar() {
