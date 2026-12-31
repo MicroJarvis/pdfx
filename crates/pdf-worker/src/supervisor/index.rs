@@ -70,6 +70,10 @@ pub(super) struct Job {
     pub(super) status: IndexStatus,
 }
 
+fn require_academic_index<T>(academic: Option<&T>) -> Result<(), ErrorCode> {
+    academic.map(|_| ()).ok_or(ErrorCode::Busy)
+}
+
 impl Supervisor {
     pub fn scan_count(&self, epoch: u32, handle: &str) -> Result<usize, ErrorCode> {
         let session = self.session.lock().unwrap();
@@ -172,9 +176,10 @@ impl Supervisor {
             if !(window.first..=window.last).contains(&index) {
                 return Err(ErrorCode::Busy);
             }
-            // Foreground translation remains available while Tier 1 finishes.
-            // Once the complete academic index is published, reference blocks
-            // are removed before the page plan reaches the cache or gateway.
+            // Do not expose foreground translation until the complete academic
+            // index has classified references. This keeps cache lookup,
+            // replay, writes and gateway batches out of the pending window.
+            require_academic_index(job.academic.as_ref())?;
             let academic = job.academic.clone();
             (
                 job.visible.get(&index).cloned().ok_or(ErrorCode::Busy)?,
@@ -390,11 +395,13 @@ impl Run {
                 scanned = count;
                 if has_academic {
                     academic = db.read_academic().map_err(io)?.map(Arc::new);
-                    // Rebuild a missing or damaged promised structure, but keep
-                    // text-only cache hits for documents over the parsing budget.
-                    return Ok(academic.is_some());
                 }
-                Ok(true)
+                // A complete text cache without a valid structure index must
+                // be reopened through PDFium. Cached PageText does not retain
+                // the extraction features required by AcademicIndex::parse,
+                // so accepting it here would leave translation eligibility
+                // permanently unknown and could replay old reference text.
+                Ok(academic.is_some())
             })?;
         if !cached {
             scanned = 0;
@@ -621,4 +628,17 @@ impl Run {
 
 fn batch(n: u32) -> u32 {
     if n <= 100 { n } else { 32 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::require_academic_index;
+    use pdfx_contracts::ErrorCode;
+
+    #[test]
+    fn translation_waits_for_academic_index_before_any_plan() {
+        assert_eq!(require_academic_index::<()>(None), Err(ErrorCode::Busy));
+        let ready = ();
+        assert_eq!(require_academic_index(Some(&ready)), Ok(()));
+    }
 }
