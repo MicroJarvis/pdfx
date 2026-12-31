@@ -40,7 +40,7 @@ const pages = [
 // Fixed stress translations, independent of the model and its cache.
 const copy = [
   [
-    "Figure 2. <b>模型按序列组合任务。</b>可变数量的输入和输出视图可以来自多个不同相机。我们在同一序列中混合不同类型的图像和深度估计。",
+    "Figure 2. <b>模型按序列组合任务。</b>可变数量的输入和输出视图可以来自多个不同相机。我们在同一序列中混合不同类型的图像和深度估计，详见 Sec. 4.1。",
     "3. Atlas 逐帧自回归模型",
     "我们的目标是设计一个能够处理从重建到生成的全谱系任务的模型（Fig. 1）。我们基于这样一种理念，即仅凭视图即可表征场景。模型应能接收数量可变、类型各异的输入视图，并生成数量可变的输出视图，这些输出视图既与输入视图保持一致，彼此之间也保持一致。",
     "3.1. 自回归扩散",
@@ -68,9 +68,10 @@ const copy = [
 const entries = pages.map((page, p) => page.map(([top, bottom, ...rows], i) => {
   const lines = rows.map(([l,t,r,b]) => [l/612,t/792,r/612,b/792]);
   const bbox = [0,1,2,3].map(k => (k<2 ? Math.min : Math.max)(...lines.map(line => line[k])));
-  const columnId = Number(bbox[0] > .5);
+  const figureCaption = p === 0 && i === 0;
+  const columnId = figureCaption ? 255 : Number(bbox[0] > .5);
   const split = p ? .50464149 : .50081119;
-  const columnInterval = columnId ? [split,1] : [0,split];
+  const columnInterval = figureCaption ? [bbox[0], bbox[2]] : columnId ? [split,1] : [0,split];
   const heading = rows.length === 1;
   const limits = rows.map(() => [columnInterval[0],top/792,columnInterval[1],bottom/792]);
   return { block: { bbox, lines, limits, turn:0, heading, columnId, columnInterval },
@@ -97,8 +98,9 @@ function inspect(section, p, scale) {
   const page = section.getBoundingClientRect();
   const paragraphs = [...section.querySelectorAll(".page-paragraph")];
   const rects = [];
+  const alignment = [];
   const sizes = [], lengths = [], issues = [];
-  let scroll = 0, bottom = 0, overlap = 0, guard = 0, ranges = 0, math = 0;
+  let scroll = 0, bottom = 0, rightOverflow = 0, overlap = 0, guard = 0, ranges = 0, math = 0;
   for (const [i,{block,state}] of entries[p].entries()) {
     const paragraph = paragraphs[i];
     const ink = paragraph.querySelector(".page-ink");
@@ -106,6 +108,40 @@ function inspect(section, p, scale) {
     const box = ink.getBoundingClientRect();
     const style = getComputedStyle(node);
     const size = parseFloat(style.fontSize);
+    const fragments = [];
+    const flowWalker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    while (flowWalker.nextNode()) {
+      const textNode = flowWalker.currentNode;
+      if (textNode.parentElement?.closest(".katex, .page-math")) continue;
+      const flowRange = document.createRange();
+      flowRange.selectNodeContents(textNode);
+      fragments.push(...flowRange.getClientRects());
+    }
+    const visibleFragments = fragments.filter(rect => rect.width && rect.height);
+    const rowMap = new Map();
+    for (const rect of visibleFragments) {
+      const key = Math.round(rect.top);
+      const row = rowMap.get(key) ?? { left: rect.left, right: rect.right };
+      row.left = Math.min(row.left, rect.left);
+      row.right = Math.max(row.right, rect.right);
+      rowMap.set(key, row);
+    }
+    const rows = [...rowMap.values()];
+    const lastRow = rows.at(-1);
+    const nonLastRightError = rows.slice(0, -1).reduce((max, row) => Math.max(max, Math.abs(row.right - box.right)), 0);
+    alignment.push({
+      heading: block.heading,
+      column: block.columnId,
+      justify: style.textAlign === "justify",
+      textAlign: style.textAlign,
+      textAlignLast: style.textAlignLast,
+      left: box.left,
+      right: box.right,
+      rows: rows.length,
+      nonLastRightError,
+      lastLeft: lastRow?.left ?? box.left,
+      lastRight: lastRow?.right ?? box.left,
+    });
     if (style.visibility !== "visible" || !node.checkVisibility({opacityProperty:true}) ||
         getComputedStyle(ink,"::after").content !== "none") issues.push([i,"hidden"]);
     if (!block.heading) sizes.push(size);
@@ -139,6 +175,7 @@ function inspect(section, p, scale) {
     const extent = [box,...content,...masks.map(mask => mask.getBoundingClientRect())];
     const low = Math.min(...extent.map(rect => rect.top)), high = Math.max(...extent.map(rect => rect.bottom));
     if (extent.some(rect => rect.left < lane[0]-.5 || rect.right > lane[1]+.5) || low < page.top+t*page.height-3.5) issues.push([i,"bounds"]);
+    rightOverflow = Math.max(rightOverflow, ...extent.map(rect => Math.max(0, rect.right - lane[1])));
     if (!block.heading && !masks.some(mask => {
       const m = mask.getBoundingClientRect();
       return m.left <= page.left+l*page.width+.5 && m.right >= page.left+r*page.width-.5 &&
@@ -164,8 +201,9 @@ function inspect(section, p, scale) {
     rects.push({ column:block.columnId, low, high, size, excess:high-safeBottom });
   }
   if (!section.querySelector("strong") || !section.querySelector(".katex-html") || (!p && !section.querySelector("em"))) issues.push("format");
+  if (p === 0 && (!section.textContent.includes("Figure 2") || !section.textContent.includes("(Fig. 2)") || !section.textContent.includes("Sec. 4.1"))) issues.push("fixture-text");
   const min = Math.min(...sizes), max = Math.max(...sizes);
-  return { min,max,ratio:max/min,cap:8.97*scale,scroll,bottom,overlap,guard,ranges,math,lengths,issues,rects };
+  return { min,max,ratio:max/min,cap:8.97*scale,scroll,bottom,right:rightOverflow <= .5 ? 0 : rightOverflow,overlap,guard,ranges,math,lengths,issues,rects,alignment };
 }
 
 window.fixture = async (mode,zoom,stream) => {

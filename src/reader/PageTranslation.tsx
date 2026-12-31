@@ -495,7 +495,12 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
     return () => { observer.disconnect(); resize.disconnect(); };
   }, [lines, vertical]);
   const weight = block.heading ? 600 : 400;
-  const horizontalFlow = block.turn === 0 && (lines.length === 1 || block.columnId !== 255);
+  const figureCaption = /^\s*(?:fig(?:ure)?\.?|图|table|表)\s*\d+\s*[.:：、]?/i.test(text);
+  const horizontalFlow = block.turn === 0 && (lines.length === 1 || block.columnId !== 255 || figureCaption);
+  // Full-width titles and one-line labels keep their original alignment. Only
+  // multi-line prose gets a shared column edge so justification cannot reach a
+  // gutter or vary with the last painted source run.
+  const justifyFlow = horizontalFlow && !block.heading && lines.length > 1;
   const inferredLeft = Math.min(...block.lines.map(line => line[0]), 1);
   const inferredRight = Math.max(...block.lines.map(line => line[2]), 0);
   const columnLeft = block.columnInterval?.[0] ?? inferredLeft;
@@ -539,7 +544,8 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
   const inkBottom = Math.max(...lines.map(line => line.y + line.h));
   const originX = Math.max(inkLeft, safeLeft);
   const originY = inkTop;
-  const flowWidth = Math.max(1, Math.min(inkRight, safeRight) - originX);
+  const flowRight = justifyFlow ? safeRight : Math.min(inkRight, safeRight);
+  const flowWidth = Math.max(1, flowRight - originX);
   const flowHeight = Math.max(1, inkBottom - originY);
   const masksReady = lines.length > 0 && lines.every((_, i) => Boolean(paper[i]));
   const flowBackground = masksReady && paper.every(sample => sample?.background === paper[0]?.background)
@@ -583,7 +589,11 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
       {masksReady && <button className="page-ink page-flow" title={text} onClick={() => dialog.current?.showModal()}
         aria-label={text} style={{ left: 0, top: 0, width: flowWidth, height: flowHeight,
           color: paper[firstVisible]?.color ?? "#171b1b", fontSize: fit.size }}>
-        <span className="page-flow-text" style={{ fontWeight: weight, textAlign: block.heading ? "center" : "left" }}>{parseInlineMarkup(text)}</span>
+        <span className={`page-flow-text${justifyFlow ? " page-flow-justify" : " page-flow-plain"}`} style={{
+          fontWeight: weight,
+          textAlign: block.heading ? "center" : justifyFlow ? "justify" : "left",
+          textAlignLast: "left",
+        }}>{parseInlineMarkup(text)}</span>
       </button>}
     </> : <>
       {seams}{masks}{lines.map(({ x, y, w, h, length, room }, i) => !paper[i] || (streaming && !fit.lines[i]) ? null :

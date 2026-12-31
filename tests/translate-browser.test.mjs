@@ -1038,11 +1038,10 @@ function checkPages(fixture, test, variable) {
 it.runIf(chrome)("fits dense Chinese within independent PDF ink and guard bounds after streaming, remounts and zooms", () =>
   withFixture((dir, page) => withPointerPage(dir, page, async ({ evaluate, resize }) => {
     await resize(1360,960);
-    for (const [mode,zooms] of [["inplace",[.53,.92,1.32]], ["dual",[1.32,.92,.53]], ["inplace",[1.32,.53]]]) {
+    for (const [mode,zoom] of [["inplace",.53], ["inplace",.92], ["inplace",1.32], ["dual",.53], ["dual",.92], ["dual",1.32]]) {
       if (mode === "inplace") expect(await evaluate('fixture("original",1)')).toBe(0);
-      for (const zoom of zooms) {
         if (mode === "dual" && zoom === .92) await resize(1140,850);
-        const partial = zoom === zooms[0] && (mode === "dual" || zoom === .53);
+        const partial = zoom === .53;
         const metrics = await evaluate('fixture("'+mode+'",'+zoom+','+partial+')');
         expect(metrics).toHaveLength(2);
         for (const [p,{rects,...m}] of metrics.entries()) {
@@ -1055,14 +1054,31 @@ it.runIf(chrome)("fits dense Chinese within independent PDF ink and guard bounds
           expect.soft(m.math,label).toBeGreaterThan(0);
           expect.soft(m.ranges,label).toBeGreaterThan(25);
           expect.soft(m.scroll,label).toBeLessThanOrEqual(1);
-          expect.soft(m.bottom,label).toBeLessThanOrEqual(.5);
+          expect.soft(m.bottom,label).toBe(0);
+          expect.soft(m.right,label).toBe(0);
           expect.soft(m.overlap,label).toBe(0);
           expect.soft(m.guard,label).toBe(0);
           expect.soft(m.max,label).toBeLessThanOrEqual(m.cap);
           expect.soft(m.min,label).toBeGreaterThan(m.cap*.65);
           expect.soft(m.max,label).toBeGreaterThan(m.cap*.9);
           expect.soft(m.ratio,label).toBeLessThan(1.55);
+          for (const item of m.alignment) {
+            expect.soft(item.textAlignLast,label).toBe("left");
+            if (item.heading) expect.soft(item.justify,label).toBe(false);
+            else {
+              expect.soft(item.justify,label).toBe(true);
+              if (item.rows > 1) {
+                expect.soft(item.nonLastRightError,label).toBeLessThanOrEqual(1);
+                expect.soft(item.lastLeft,label).toBeLessThanOrEqual(item.left + 1);
+              }
+            }
+          }
+          const rightEdges = new Map();
+          for (const item of m.alignment.filter(item => item.justify)) {
+            const previous = rightEdges.get(item.column);
+            if (previous === undefined) rightEdges.set(item.column, item.right);
+            else expect.soft(Math.abs(item.right - previous),label).toBeLessThanOrEqual(1);
+          }
         }
-      }
     }
   }), "tests/fontfit-browser.jsx"), 30000);
