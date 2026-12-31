@@ -335,6 +335,47 @@ async fn failed_cache_never_reports_ready_or_returns_unchecked_text() {
 }
 
 #[tokio::test]
+async fn missing_academic_cache_rebuilds_before_translation() {
+    let (h, dir) = host();
+    let d = open(&h, 1, paper()).await.unwrap();
+    let cold = wait(&h, &d, 0, 0, true).await;
+    assert!(!cold.cached);
+    assert!(h.academic_index(1, &d.doc_handle).is_ok());
+    h.reset();
+
+    // Simulate a legacy complete text cache that has no structural index.
+    let db = rusqlite::Connection::open(dir.join("cache.sqlite")).unwrap();
+    db.execute(
+        "DELETE FROM academic_index WHERE cache_key LIKE ?1",
+        [format!("sha256:{}/%/%", HASH)],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE index_summary SET academic=0 WHERE cache_key LIKE ?1",
+        [format!("sha256:{}/%/%", HASH)],
+    )
+    .unwrap();
+    drop(db);
+
+    let h = Supervisor::new(env!("CARGO_BIN_EXE_pdfx-pdf-worker").into()).with_cache(dir);
+    let epoch = h.epoch() + 1;
+    let d = open(&h, epoch, paper()).await.unwrap();
+    let rebuilt = wait(&h, &d, 0, 0, true).await;
+    assert!(
+        !rebuilt.cached,
+        "legacy text cache must rebuild eligibility"
+    );
+    assert!(rebuilt.tier1_us.is_some_and(|us| us > 0));
+    assert!(h.academic_index(epoch, &d.doc_handle).is_ok());
+    assert!(
+        !h.translation_blocks(epoch, &d.doc_handle, d.doc_id.as_str(), 0)
+            .unwrap()
+            .is_empty()
+    );
+    h.reset();
+}
+
+#[tokio::test]
 #[ignore = "run with node tests/index-bench.mjs for fresh host processes"]
 async fn sample() {
     let (h, dir) = host();

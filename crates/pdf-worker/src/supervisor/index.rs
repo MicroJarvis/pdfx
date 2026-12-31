@@ -395,19 +395,15 @@ impl Run {
                 scanned = count;
                 if has_academic {
                     academic = db.read_academic().map_err(io)?.map(Arc::new);
-                } else {
-                    // A completed text-only cache has no structural findings
-                    // to restore. Publish an explicit empty academic index so
-                    // translation can proceed without reopening ordinary
-                    // non-academic fixtures.
-                    academic = Some(Arc::new(AcademicIndex::empty()));
                 }
-                // A promised but missing or stale structure index must be
-                // rebuilt through PDFium. Cached PageText does not retain the
+                // A bounded document must have a structure index before its
+                // text cache is reusable. Cached PageText does not retain the
                 // extraction features required by AcademicIndex::parse, so
-                // accepting that cache would leave eligibility unknown and
-                // could replay old reference text.
-                Ok(!has_academic || academic.is_some())
+                // accepting a missing index would leave eligibility unknown
+                // and could replay old reference text. Very large documents
+                // intentionally never build Tier 1, so they may retain their
+                // text cache while translation remains pending.
+                Ok(academic.is_some() || (!has_academic && n > 100))
             })?;
         if !cached {
             scanned = 0;

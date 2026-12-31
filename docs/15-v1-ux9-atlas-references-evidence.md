@@ -67,7 +67,7 @@ The sample contains a Conclusion heading on page 9 with 10 normal translation bl
 
 The production worker now returns `BUSY` from `translation_blocks` whenever Tier-1 academic indexing is still pending. This check executes before paragraph planning, PaperLibrary cache lookup, cache replay or write, and before any gateway batch can be formed. The added Rust unit test `translation_waits_for_academic_index_before_any_plan` asserts pending=`BUSY` and complete-index=`Ok(())`.
 
-A complete text cache without a valid academic index is now treated as non-reusable for translation. The worker reopens the immutable PDF and rebuilds the structure index, preventing old reference translations from being replayed while preserving normal cache reuse after a valid academic index is available. Existing cache-hit/miss and translation HTTP-count tests continue to cover normal cache behavior.
+A complete text cache without a valid academic index is now treated as non-reusable for bounded documents. The worker reopens the immutable PDF and rebuilds the structure index, preventing old reference translations from being replayed while preserving normal cache reuse after a valid academic index is available. Very large documents that intentionally skip Tier-1 indexing may retain their text cache, but translation remains `BUSY` because eligibility is still unknown. Existing cache-hit/miss and translation HTTP-count tests continue to cover normal cache behavior.
 
 ## Citation portal
 
