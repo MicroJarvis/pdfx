@@ -237,12 +237,10 @@ async fn viewport_priority_switch_reset_and_access_revocation() {
     let status = wait(&h, &first, 2, 9, false).await;
     assert_eq!(status.pages, 0, "foreground must publish before commit");
     for i in 7..=11 {
-        // All five pages are indexed but only page 9 is in the viewport.
+        // Text pages may be visible, but translation waits for Tier 1 to
+        // publish its complete eligibility index before planning anything.
         let blocks = h.translation_blocks(1, &first.doc_handle, first.doc_id.as_str(), i);
-        assert_eq!(blocks.is_ok(), i == 9);
-        if i != 9 {
-            assert_eq!(blocks.unwrap_err(), ErrorCode::Busy);
-        }
+        assert_eq!(blocks.unwrap_err(), ErrorCode::Busy);
         assert_eq!(
             h.text_page(1, &first.doc_handle, i).unwrap().text,
             expected()

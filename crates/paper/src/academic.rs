@@ -293,6 +293,18 @@ fn page_lines(page: &PageText, f: &Features) -> Vec<LineInfo> {
         .collect()
 }
 impl AcademicIndex {
+    pub fn empty() -> Self {
+        Self {
+            parser_version: PARSER_VERSION.into(),
+            geometry_version: GEOMETRY_VERSION.into(),
+            sections: vec![],
+            entities: vec![],
+            references: vec![],
+            mentions: vec![],
+            blocks: vec![],
+        }
+    }
+
     pub fn parse(pages: &[Arc<PageText>], features: &BTreeMap<u32, Features>) -> Option<Self> {
         let mut lines = vec![];
         let mut entities = vec![];
