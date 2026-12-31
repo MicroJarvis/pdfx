@@ -355,6 +355,29 @@ mod tests {
     }
 }
 
+// Some math fonts paint a spacing tilde on a separate baseline. Only
+// associate it with a letter directly underneath, never a nearby operator.
+fn over_letter(mark: &Glyph, base: &Glyph, size: [f64; 2]) -> bool {
+    let [l, r, ..] = frame(mark, size);
+    let [x, u, ..] = frame(base, size);
+    let [a, b, c, d] = mark.bbox;
+    let [left, top, right, bottom] = base.bbox;
+    let (height, gap) = match mark.turn {
+        0 => (d - b, top - d),
+        1 => (c - a, a - right),
+        2 => (d - b, b - bottom),
+        _ => (c - a, left - c),
+    };
+    let scale = size[1 - mark.turn as usize % 2];
+    base.ch.is_alphabetic()
+        && l > x
+        && r <= u
+        && (0.85..=1.15).contains(&(mark.em / base.em))
+        && (0.20..=0.5).contains(&((base.baseline - mark.baseline) / base.em))
+        && height * scale <= 0.18 * base.em
+        && (0. ..=0.22 * base.em).contains(&(gap * scale))
+}
+
 fn attach_scripts(rows: &mut [Vec<Glyph>], size: [f64; 2]) {
     // Decide against the original rows. Never chain through another script
     // or rewrite the PDFium coordinates used by selection and provenance.
@@ -372,10 +395,12 @@ fn attach_scripts(rows: &mut [Vec<Glyph>], size: [f64; 2]) {
             let run = &row[start..end];
             let from = start;
             start = end;
+            let accent = run.len() == 1 && matches!(first.ch, '˜' | '\u{303}');
             if run.len() > 6
-                || !run
-                    .iter()
-                    .all(|g| g.ch.is_alphanumeric() || "∗†*§°‡⁺⁻,;:()[]".contains(g.ch))
+                || !accent
+                    && !run
+                        .iter()
+                        .all(|g| g.ch.is_alphanumeric() || "∗†*§°‡⁺⁻,;:()[]".contains(g.ch))
             {
                 continue;
             }
@@ -395,18 +420,43 @@ fn attach_scripts(rows: &mut [Vec<Glyph>], size: [f64; 2]) {
                     continue;
                 }
                 let at = base.partition_point(|g| frame(g, size)[0] < l);
+                // Require neighbouring prose. Repeated isolated variables
+                // in diagrams can share a baseline across the entire page.
+                if accent
+                    && [
+                        &base[at.saturating_sub(6)..at.saturating_sub(1)],
+                        &base[at..(at + 5).min(base.len())],
+                    ]
+                    .iter()
+                    .any(|side| {
+                        side.iter()
+                            .filter(|g| {
+                                g.ch.is_alphabetic()
+                                    && (frame(g, size)[0] - l).abs() < 3. * first.em
+                            })
+                            .count()
+                            < 2
+                    })
+                {
+                    continue;
+                }
                 for g in &base[at.saturating_sub(2)..(at + 2).min(base.len())] {
                     let dy = (g.baseline - first.baseline).abs() / g.em;
                     let [x, u, ..] = frame(g, size);
                     let gap = (x - r).max(l - u).max(0.) / g.em;
-                    if !g.ch.is_whitespace()
+                    if accent {
+                        if over_letter(first, g, size) && dy < score {
+                            score = dy;
+                            best = Some((j, Some((g.bold, g.italic, g.math))));
+                        }
+                    } else if !g.ch.is_whitespace()
                         && gap <= 0.65
                         && (0.12..=0.56).contains(&dy)
                         && run.iter().all(|m| m.em <= 0.87 * g.em)
                         && gap + dy < score
                     {
                         score = gap + dy;
-                        best = Some(j);
+                        best = Some((j, None));
                     }
                 }
             }
@@ -415,8 +465,13 @@ fn attach_scripts(rows: &mut [Vec<Glyph>], size: [f64; 2]) {
             }
         }
     }
-    for (i, start, end, j) in moves.into_iter().rev() {
-        let moved: Vec<_> = rows[i].drain(start..end).collect();
+    for (i, start, end, (j, accent)) in moves.into_iter().rev() {
+        let mut moved: Vec<_> = rows[i].drain(start..end).collect();
+        if let Some(style) = accent {
+            let mark = &mut moved[0];
+            mark.ch = '\u{303}';
+            (mark.bold, mark.italic, mark.math) = style;
+        }
         rows[j].extend(moved);
     }
 }

@@ -27,6 +27,9 @@ function katexNode(expression: string, key: string): ReactNode {
   try {
     return <span key={key} className="katex" aria-label={source}>{parseSafeHtml(renderToString(source, {
       displayMode: false,
+      // The wrapper already carries the expression for accessibility.
+      // Keep hidden MathML and its unmeasurable ranges out of the fit.
+      output: "html",
       throwOnError: false,
       strict: false,
       trust: false,
@@ -36,7 +39,7 @@ function katexNode(expression: string, key: string): ReactNode {
   }
 }
 
-const SAFE_TAGS = new Set(["span", "math", "semantics", "mrow", "mi", "mo", "mn", "annotation", "br"]);
+const SAFE_TAGS = new Set(["span", "br"]);
 
 function parseSafeHtml(html: string): ReactNode {
   const root: { children: ReactNode[] } = { children: [] };
@@ -385,7 +388,67 @@ function samePaperColors(previous: PaperColor[], next: PaperColor[]) {
   });
 }
 
-const Paragraph = memo(function Paragraph({ block, width, height, text, streaming }: {
+function median(values: number[]) {
+  return values.sort((a, b) => a - b)[Math.floor((values.length - 1) / 2)];
+}
+
+// Normalized ink already includes the page's visual rotation. Scale by the
+// actual CSS height, never the canvas backing store or a nominal zoom.
+function bodySize(blocks: Block[], height: number) {
+  const lines = blocks.flatMap(block => block.turn || block.heading || block.columnId === 255
+    ? [] : block.lines.filter(([l,,r]) => r - l > .08).map(([,t,,b]) => (b - t) * height));
+  return median(lines) ?? Infinity;
+}
+
+// Reserve the same midpoint on both sides, including pending translations
+// and headings. PDFium's per-line limits separately guard untranslated ink.
+function band(block: Block, blocks: Block[]) {
+  const [l,t,r,b] = block.bbox;
+  let above = 0, below = 1;
+  for (const other of blocks) {
+    const [x,y,u,v] = other.bbox;
+    if (x >= r || u <= l) continue;
+    if (v <= t) above = Math.max(above, (v+t)/2);
+    if (y >= b) below = Math.min(below, (b+y)/2);
+  }
+  return { above, below };
+}
+
+// A single owner writes the live font size. Never measure the previous
+// React render or feed measured dimensions back into the available box.
+function fitFlow(node: HTMLElement, cap: number) {
+  const box = node.getBoundingClientRect();
+  if (!box.width || !box.height) return;
+  const range = document.createRange();
+  const formulas = node.querySelectorAll(".katex, .katex-html, .katex-base, .page-math");
+  const inside = (r: DOMRect) => r.bottom <= box.bottom + .25 && r.top >= box.top - .25 &&
+    r.left >= box.left - .25 && r.right <= box.right + .25;
+  const fits = (size: number) => {
+    node.style.fontSize = size + "px";
+    if (node.scrollHeight > node.clientHeight || node.scrollWidth > node.clientWidth) return false;
+    // Integer scroll metrics miss fractional descenders and raised math.
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      range.selectNodeContents(walker.currentNode);
+      if (![...range.getClientRects()].every(inside)) return false;
+    }
+    for (const el of formulas) if (!inside(el.getBoundingClientRect())) return false;
+    return true;
+  };
+  if (fits(cap)) return cap;
+  let low = 0, high = cap;
+  for (let i = 0; i < 12 && high - low > .01; i++) {
+    const trial = (low + high) / 2;
+    if (fits(trial)) low = trial;
+    else high = trial;
+  }
+  const size = low || Math.min(1, cap);
+  node.style.fontSize = size + "px";
+  return size;
+}
+
+const Paragraph = memo(function Paragraph({ block, width, height, text, streaming, cap, above, below }: {
+  cap: number; above: number; below: number;
   block: Block; width: number; height: number; text: string; streaming: boolean;
 }) {
   const root = useRef<HTMLDivElement>(null);
@@ -407,7 +470,9 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
         Math.min(Math.max(b*scale,end), Math.round(b*scale+pad))] as const;
     };
     const [x,endX] = extent(l,r,left,right,width);
-    const [y,endY] = extent(t,b,top,bottom,height);
+    const [startY,stopY] = extent(t,b,top,bottom,height);
+    const y = vertical ? startY : Math.max(startY,above*height);
+    const endY = vertical ? stopY : Math.min(stopY,below*height);
     const w = endX-x, h = endY-y;
     // A short sign or conjunction can otherwise lose a whole ideograph to
     // the wrap tolerance. Keep a full pixel of clearance at each end.
@@ -415,7 +480,7 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
     const low = vertical ? left*width : top*height;
     const high = vertical ? right*width : bottom*height;
     return { x, y, w, h, length, size, ink, room: vertical ? w : h, low, high };
-  }), [block, width, height, vertical]);
+  }), [block, width, height, vertical, above, below]);
   useLayoutEffect(() => {
     const page = root.current!.parentElement!;
     const sample = () => {
@@ -430,49 +495,25 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
     return () => { observer.disconnect(); resize.disconnect(); };
   }, [lines, vertical]);
   const weight = block.heading ? 600 : 400;
-  const horizontalFlow = !vertical && lines.length > 1 && !block.heading && block.columnId !== 255;
+  const horizontalFlow = block.turn === 0 && (lines.length === 1 || block.columnId !== 255);
   const inferredLeft = Math.min(...block.lines.map(line => line[0]), 1);
   const inferredRight = Math.max(...block.lines.map(line => line[2]), 0);
   const columnLeft = block.columnInterval?.[0] ?? inferredLeft;
   const columnRight = block.columnInterval?.[1] ?? inferredRight;
   const safeLeft = Math.max(0, Math.min(width, columnLeft * width));
   const safeRight = Math.max(safeLeft + 1, Math.min(width, columnRight * width));
-  const safeTop = Math.min(...lines.map(line => line.y));
-  const safeBottom = Math.max(...lines.map(line => line.y + line.h));
   const fit = useMemo(() => {
     if (horizontalFlow) {
-      const heights = lines.map(l => l.size).sort((a, b) => a - b);
-      return { size: heights[Math.floor(heights.length / 2)] ?? 1, lines: lines.map(() => text), overflow: false };
+      const local = median(lines.map(line => line.size)) ?? 1;
+      const size = block.heading ? local : Math.min(local,cap);
+      return { size, lines: lines.map(() => text), overflow: false };
     }
     const ctx = document.createElement("canvas").getContext("2d")!;
     const heights = lines.map(l => l.size).sort((a, b) => a - b);
-    const median = heights[Math.floor(heights.length / 2)] ?? 1;
-    return typeset(lines.map(l => l.length), median, text, (s, size) => measureInlineText(ctx, s, size, weight));
-  }, [horizontalFlow, lines, text, weight]);
+    const middle = heights[Math.floor(heights.length / 2)] ?? 1;
+    return typeset(lines.map(l => l.length), middle, text, (s, size) => measureInlineText(ctx, s, size, weight));
+  }, [horizontalFlow, lines, text, weight, cap, block.heading]);
   const richLines = useMemo(() => horizontalFlow ? [] : inlineLineSlices(text, fit.lines), [horizontalFlow, text, fit.lines]);
-  const flowFit = useMemo(() => {
-    const ctx = document.createElement("canvas").getContext("2d")!;
-    const availableWidth = Math.max(1, safeRight - safeLeft);
-    const availableHeight = Math.max(1, safeBottom - safeTop);
-    const lineHeight = Math.max(fit.size * 1.36, 1);
-    const capacity = Math.max(1, Math.floor(availableHeight / lineHeight));
-    const words = plainInlineText(text).replace(/\s+/g, " ").trim().split(" ").filter(Boolean)
-      .flatMap(word => /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(word) ? Array.from(word) : [word]);
-    const measure = (size: number) => {
-      const total = measureInlineText(ctx, text, size, weight);
-      const longest = Math.max(0, ...words.map(word => measureInlineText(ctx, word, size, weight)));
-      return total <= availableWidth * capacity && longest <= availableWidth;
-    };
-    let low = 1;
-    let high = Math.max(1, Math.min(availableHeight * .97, fit.size * 1.35));
-    if (!measure(low)) return { size: low, lineHeight: Math.max(low * 1.36, 1), overflow: true };
-    for (let i = 0; i < 12; i++) {
-      const middle = (low + high) / 2;
-      if (measure(middle)) low = middle;
-      else high = middle;
-    }
-    return { size: low, lineHeight: Math.max(low * 1.36, 1), overflow: false };
-  }, [fit.size, safeBottom, safeLeft, safeRight, safeTop, text, weight]);
   // A narrow seam can only join two painted lines in the same paragraph.
   // Leave the ragged ends, missing tiles, and any intervening rules intact.
   const seams = lines.map((line, i) => {
@@ -491,38 +532,40 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
     return w>0 && h>0 && <div className="page-mask" key={i}
       style={{ background: color, left, top, width: w, height: h }} />;
   });
-  const [flowSize, setFlowSize] = useState<number>();
   const firstVisible = paper.findIndex((ink, i) => ink && (!streaming || fit.lines[i]));
   const inkLeft = Math.min(...lines.map(line => line.x));
   const inkTop = Math.min(...lines.map(line => line.y));
   const inkRight = Math.max(...lines.map(line => line.x + line.w));
   const inkBottom = Math.max(...lines.map(line => line.y + line.h));
   const originX = Math.max(inkLeft, safeLeft);
-  const originY = Math.max(inkTop, safeTop);
+  const originY = inkTop;
   const flowWidth = Math.max(1, Math.min(inkRight, safeRight) - originX);
-  const flowLineHeight = Math.max((flowSize ?? fit.size) * 1.36, 1);
-  const requiredFlowHeight = Math.max(...lines.map(line => line.y - originY + Math.max(line.h, flowLineHeight)));
-  const flowHeight = Math.max(1, Math.min(inkBottom, safeBottom) - originY, requiredFlowHeight);
+  const flowHeight = Math.max(1, inkBottom - originY);
   const masksReady = lines.length > 0 && lines.every((_, i) => Boolean(paper[i]));
   const flowBackground = masksReady && paper.every(sample => sample?.background === paper[0]?.background)
     ? paper[0]?.background : undefined;
   useLayoutEffect(() => {
-    if (!horizontalFlow) {
-      setFlowSize(undefined);
-      return;
-    }
-    const node = root.current?.querySelector<HTMLElement>(".page-flow-text");
+    const paragraph = root.current!;
+    const node = paragraph.querySelector<HTMLElement>(".page-flow-text");
     if (!node) return;
-    let size = flowFit.size;
-    for (let i = 0; i < 24 && node.scrollHeight > node.clientHeight + 0.5 && size > 1; i++) {
-      size = Math.max(1, size * 0.96);
-      node.style.fontSize = `${size}px`;
-      node.style.lineHeight = `${Math.max(size * 1.36, 1)}px`;
-    }
-    setFlowSize(previous => previous === undefined || Math.abs(previous - size) > 0.05 ? size : previous);
-  }, [flowFit.size, horizontalFlow, text, flowWidth]);
-  const renderedFlowSize = flowSize ?? flowFit.size;
-  const renderedFlowLineHeight = Math.max(renderedFlowSize * 1.36, 1);
+    let live = true;
+    const measure = () => {
+      if (!live) return;
+      const size = fitFlow(node, fit.size);
+      // Preserve the full-size dialog affordance for very dense blocks.
+      paragraph.dataset.overflow = String(size !== undefined && size < fit.size*.72);
+    };
+    measure();
+    const resize = new ResizeObserver(measure);
+    resize.observe(paragraph);
+    void document.fonts.ready.then(measure);
+    document.fonts.addEventListener("loadingdone", measure);
+    return () => {
+      live = false;
+      resize.disconnect();
+      document.fonts.removeEventListener("loadingdone", measure);
+    };
+  }, [fit.size, flowWidth, flowHeight, masksReady, horizontalFlow, text, weight]);
   const masks = lines.map(({ x, y, w, h }, i) => paper[i] && (!streaming || fit.lines[i]) &&
     <div key={i} className="page-mask" style={{ background: paper[i].background,
       left: horizontalFlow ? x - originX : x, top: horizontalFlow ? y - originY : y, width: w, height: h }} />);
@@ -531,7 +574,6 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
     style: { ...seam.props.style, left: Number(seam.props.style?.left ?? 0) - originX,
       top: Number(seam.props.style?.top ?? 0) - originY },
   })) : seams;
-  const contiguous = lines.every((line, i) => i === 0 || line.y - (lines[i - 1]!.y + lines[i - 1]!.h) <= flowLineHeight * 1.8);
   return <div ref={root} className="page-paragraph" data-overflow={fit.overflow} data-streaming={streaming}
     data-flow={horizontalFlow} style={{ left: horizontalFlow ? originX : undefined, top: horizontalFlow ? originY : undefined,
       width: horizontalFlow ? flowWidth : undefined, height: horizontalFlow ? flowHeight : undefined }}>
@@ -539,11 +581,9 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
       {flowBackground && <div className="page-mask page-flow-mask" style={{ background: flowBackground, left: 0, top: 0, width: flowWidth, height: flowHeight }} />}
       {seamsRelative}{masks}
       {masksReady && <button className="page-ink page-flow" title={text} onClick={() => dialog.current?.showModal()}
-        aria-label={text} style={{ left: 0, top: 0, width: flowWidth, minHeight: flowHeight, height: flowHeight,
+        aria-label={text} style={{ left: 0, top: 0, width: flowWidth, height: flowHeight,
           color: paper[firstVisible]?.color ?? "#171b1b", fontSize: fit.size }}>
-        <span className="page-flow-text" style={{ width: flowWidth, minHeight: flowHeight, maxHeight: flowHeight,
-          fontSize: renderedFlowSize, lineHeight: `${renderedFlowLineHeight}px`, fontWeight: weight,
-          whiteSpace: contiguous ? "normal" : "nowrap", overflow: "visible" }}>{parseInlineMarkup(text)}</span>
+        <span className="page-flow-text" style={{ fontWeight: weight, textAlign: block.heading ? "center" : "left" }}>{parseInlineMarkup(text)}</span>
       </button>}
     </> : <>
       {seams}{masks}{lines.map(({ x, y, w, h, length, room }, i) => !paper[i] || (streaming && !fit.lines[i]) ? null :
@@ -567,12 +607,15 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
 export function PageTranslation({ queue, pageIndex, width, height }: {
   queue: PageQueue; pageIndex: number; width: number; height: number;
 }) {
-  return queue.entries(pageIndex).map(({ block, state, retry }, i) => {
+  const entries = queue.entries(pageIndex);
+  const blocks = entries.map(entry => entry.block);
+  const cap = bodySize(blocks, height);
+  return entries.map(({ block, state, retry }, i) => {
     const [l,t,r,b] = block.bbox;
     if (state.phase === "failed" || state.phase === "cancelled") return <button key={i} className="page-retry"
       title={state.error} aria-label="重试此段" onClick={retry} style={{ left: l*width, top: t*height,
         maxWidth: (r-l)*width, maxHeight: (b-t)*height, fontSize: Math.min(12, (b-t)*height*.9) }}>↻ 重试</button>;
-    return state.text && <Paragraph key={i} block={block} width={width} height={height} text={state.text}
+    return state.text && <Paragraph key={i} block={block} width={width} height={height} text={state.text} cap={cap} {...band(block, blocks)}
       streaming={state.phase === "streaming"} />;
   });
 }

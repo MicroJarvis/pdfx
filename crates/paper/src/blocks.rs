@@ -264,16 +264,7 @@ impl PageText {
                 let dy = (next.baseline - prev.baseline) / first.em;
                 let indent = (next.left - prev.left) / first.em;
                 let previous_text = &self.text[prev.bytes.clone()];
-                let next_text = &self.text[next.bytes.clone()];
-                // Figure captions sometimes put the final mathematical noun
-                // phrase on its own PDFium line, for example
-                // "and a noisy copy \\tilde{b} of each block...". Treat that
-                // line as caption prose so the sentence remains one block.
-                let caption_math_continuation = previous_text.contains("\\tilde{")
-                    || next_text.contains("\\tilde{")
-                    || next_text.trim_start().starts_with("and a noisy copy");
-                let ended = previous_text.ends_with(['.', '!', '?', ':', '。'])
-                    && !caption_math_continuation;
+                let ended = previous_text.ends_with(['.', '!', '?', ':', '。']);
                 if next.turn != first.turn
                     || next.column_id != first.column_id
                     || next.column_interval[0] < first.column_interval[0] - 0.02
@@ -287,6 +278,15 @@ impl PageText {
                     || lines.len() >= 24
                     || local(prev.ink, first.turn)[3]
                         > local(next.ink, first.turn)[1] + overlap_tolerance
+                    // A quarantined display may no longer have a Line (and
+                    // thus no None run). Never flow through its ink either.
+                    || self.diagnostic.corrupted.iter().any(|&rect| {
+                        let [l, t, r, b] = local(rect, first.turn);
+                        let span = local(union(prev.ink, next.ink), first.turn);
+                        l < span[2] && r > span[0]
+                            && t >= local(prev.ink, first.turn)[3]
+                            && b <= local(next.ink, first.turn)[1]
+                    })
                 {
                     break;
                 }

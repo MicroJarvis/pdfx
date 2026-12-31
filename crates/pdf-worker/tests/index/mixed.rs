@@ -221,9 +221,10 @@ async fn mixed_page_graphics() {
         (9, "/paper-6/mask-7/"),
         (10, "/paper-7/mask-7/"),
         (11, "/paper-12/mask-8/"),
+        (12, "/paper-13/mask-9/"),
     ] {
         for table in ["text_page", "academic_index", "index_summary"] {
-            let current = "/paper-13/mask-9/";
+            let current = "/paper-14/mask-9/";
             let moved = db
                 .execute(
                     &format!("UPDATE {table} SET cache_key=replace(cache_key,?1,?2) WHERE instr(cache_key,?1)>0"),
@@ -237,7 +238,7 @@ async fn mixed_page_graphics() {
         assert!(!status.cached && status.batches > 0);
         println!("rebuilt from {old} pages={}", status.pages);
     }
-    let rebuilt = open(&h, 12, path.clone()).await.unwrap();
+    let rebuilt = open(&h, 13, path.clone()).await.unwrap();
     let hit = wait(&h, &rebuilt, 1, 0, true).await;
     assert!(hit.cached && hit.batches == 0);
     println!(

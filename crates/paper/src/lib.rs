@@ -12,8 +12,8 @@ mod layout;
 pub use layout::Layout;
 
 /// Keep the worker writer and library search reader in sync. Earlier indexes
-/// can bind a reference title word as the first author.
-pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-13/mask-9";
+/// can isolate a floating accent between two lines of prose.
+pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-14/mask-9";
 
 pub const MAX_CHARS: usize = 64_000;
 pub const MAX_BYTES: usize = 16 << 20;
@@ -417,6 +417,43 @@ mod tests {
         let blocks = page.translation_blocks([600., 800.]);
         assert_eq!(blocks.len(), 1);
         assert!(blocks[0].source.contains("\\tilde{b}"));
+    }
+
+    #[test]
+    fn detached_accent_belongs_to_its_letter_only() {
+        let sample = |x: f64, mark: char, gap: f64| {
+            let mut glyphs = layout(&[
+                ("The experiment compares estimates", 320, 100),
+                ("with a value near zero.", 320, 112),
+            ])
+            .finish(&Context::default())
+            .glyphs;
+            let mut accent = glyphs.last().unwrap().clone();
+            accent.raw += 1;
+            accent.ch = mark;
+            accent.baseline = 109.36;
+            accent.bbox = [
+                x / 600.,
+                (103. - gap) / 800.,
+                (x + 3.) / 600.,
+                (104. - gap) / 800.,
+            ];
+            glyphs.push(accent);
+            let page = Layout::new(0, glyphs, [600., 800.])
+                .diagnose(Diagnostic::default(), false)
+                .with_graphics(&[])
+                .finish(&Context::default());
+            page.validate(0).unwrap();
+            page.translation_blocks([600., 800.])
+        };
+        let blocks = sample(363., '˜', 1.4);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].lines.len(), 2);
+        assert!(blocks[0].source.contains("v\u{303}alue"));
+        // Off-center, detached vertically, or a standalone math operator.
+        for (x, mark, gap) in [(365., '˜', 1.4), (363., '˜', 2.8), (363., '=', 1.4)] {
+            assert_eq!(sample(x, mark, gap).len(), 2, "{x} {mark} {gap}");
+        }
     }
 
     #[test]

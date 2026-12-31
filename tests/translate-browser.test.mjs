@@ -11,7 +11,7 @@ import { chrome, dumpDom, launchBrowser } from "./browser.mjs";
 import { renderToString } from "katex";
 
 // Use real CSS geometry and hit testing. Small synthetic documents, isolated profiles, no web server.
-async function withFixture(run) {
+async function withFixture(run, entry = "tests/translate-browser.jsx") {
   const dir = await mkdtemp(join(tmpdir(), "pdfx-translate-"));
   try {
     await build({
@@ -19,7 +19,7 @@ async function withFixture(run) {
       configFile: false, logLevel: "error",
       build: {
         outDir: dir, cssCodeSplit: false,
-        lib: { entry: resolve("tests/translate-browser.jsx"), formats: ["iife"], name: "Fixture", fileName: () => "app.js" },
+        lib: { entry: resolve(entry), formats: ["iife"], name: "Fixture", fileName: () => "app.js" },
         rollupOptions: { output: { assetFileNames: "style.css" } },
       },
     });
@@ -1034,3 +1034,35 @@ function checkPages(fixture, test, variable) {
     }
   });
 }
+
+it.runIf(chrome)("fits dense Chinese within independent PDF ink and guard bounds after streaming, remounts and zooms", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ evaluate, resize }) => {
+    await resize(1360,960);
+    for (const [mode,zooms] of [["inplace",[.53,.92,1.32]], ["dual",[1.32,.92,.53]], ["inplace",[1.32,.53]]]) {
+      if (mode === "inplace") expect(await evaluate('fixture("original",1)')).toBe(0);
+      for (const zoom of zooms) {
+        if (mode === "dual" && zoom === .92) await resize(1140,850);
+        const partial = zoom === zooms[0] && (mode === "dual" || zoom === .53);
+        const metrics = await evaluate('fixture("'+mode+'",'+zoom+','+partial+')');
+        expect(metrics).toHaveLength(2);
+        for (const [p,{rects,...m}] of metrics.entries()) {
+          const label = mode+" "+zoom+" p"+(p+3);
+          console.log(label,JSON.stringify(m));
+          if (m.ratio>1.3 || m.issues.length || m.scroll>1 || m.bottom>.5 || m.overlap || m.guard) console.log("details",JSON.stringify(rects));
+          expect.soft(m.issues,label).toEqual([]);
+          expect.soft(m.lengths,label).toHaveLength(p ? 8 : 13);
+          expect.soft(m.lengths.reduce((a,b) => a+b),label).toBeGreaterThan(p ? 600 : 1300);
+          expect.soft(m.math,label).toBeGreaterThan(0);
+          expect.soft(m.ranges,label).toBeGreaterThan(25);
+          expect.soft(m.scroll,label).toBeLessThanOrEqual(1);
+          expect.soft(m.bottom,label).toBeLessThanOrEqual(.5);
+          expect.soft(m.overlap,label).toBe(0);
+          expect.soft(m.guard,label).toBe(0);
+          expect.soft(m.max,label).toBeLessThanOrEqual(m.cap);
+          expect.soft(m.min,label).toBeGreaterThan(m.cap*.65);
+          expect.soft(m.max,label).toBeGreaterThan(m.cap*.9);
+          expect.soft(m.ratio,label).toBeLessThan(1.55);
+        }
+      }
+    }
+  }), "tests/fontfit-browser.jsx"), 30000);
