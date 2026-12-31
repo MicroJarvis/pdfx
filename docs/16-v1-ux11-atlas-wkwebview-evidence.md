@@ -1,105 +1,149 @@
 # v1.0-UX-11 Atlas and WKWebView evidence
 
-## Atlas pages 1–4 geometry
+## R2 measurement on 2026-12-31
 
-Source is the read-only Atlas `2612.12474v1` PDF identified by SHA-256 `453c9179c1fc677dc9ea9362816830e16a3cbb9ee3715fced5396a1ebe8d4bfe`. The worker returned 13, 16, 13, and 15 translation blocks for pages 1–4, for 57 blocks total. The pre-fix run rendered the production component from `980ee16dd2e72d35a94d57785748c0e988074ed0`, and the post-fix run rendered the same fixture from `114f8ee26468c86571bf56cdc40dd736127544df`.
+The R2 product revision is `9996f0fa6ea2ba0f7f5ce49636d012409d058c39`. Chrome rendered that component and baseline `980ee16dd2e72d35a94d57785748c0e988074ed0` against the same fresh worker output. **All 57 text boxes matched the column-clamped ink target within 1 CSS px.** The largest absolute error fell from 80.424 px to 0.164 px. Against the raw ink union, 56 of 57 passed. The exception is a short label on page 1, detailed below.
 
-The page coordinate scale was 96/72 CSS pixels per PDF point, giving 816 × 1056 CSS pixels per page. `origInkLeft` and `origInkRight` are the union of every real worker `line` ink bound. The comparison target is that union clamped to the worker-provided safe interval. `pre` is the actual old-component DOM box. `post` is the current `.page-flow-text` DOM box for flow blocks, or the union of per-line text spans for the one spanning author block that remains in the existing `page-single` path.
+- The read-only Atlas `2612.12474v1` PDF had SHA-256 `453c9179c1fc677dc9ea9362816830e16a3cbb9ee3715fced5396a1ebe8d4bfe`. A fresh diagnostic cache and the worktree’s release `pdfx-pdf-worker` (SHA-256 `2e5c7d5a3b5c2a5278c472de54c92629966425e8a8d6422bf9bf719ff3ef14cc`) produced 13, 16, 13 and 15 blocks on pages 1–4. The 295 line rectangles, limits and column intervals came from the worker. The four-page JSON dump had SHA-256 `f53bedfd45b91cb57ae61409d41db434e897354eb5f6172219a028e856e20b83`.
+- HeadlessChrome 148.0.7778.96 used DPR 1 and 816 × 1056 CSS px pages at 96/72 px per point. The probe waited for loaded fonts and three consecutive unchanged comparisons. It measured each DOM box relative to its own page. The 56 `.page-flow` boxes matched their `.page-flow-text` children exactly. Their maximum absolute left, right and width errors were 0.0155, 0.0267 and 0.0156 px.
+- The fixture supplied an opaque white canvas for `paperColors` and deterministic translated text. It reused the complete `tests/fontfit-browser.jsx` strings for all 13 page 3 blocks and eight matching page 4 blocks. Other blocks used synthetic labels or prose. These measurements cover layout and mask bounds. They do not measure raster residuals or live translation quality.
+- All 295 line boxes had a covering mask within 0.25 px. Horizontal and vertical scroll excess were zero. The largest DOM Range excursion was 0.015625 px on page 3, blocks 1 and 7, within the unchanged 0.25 px fit tolerance.
 
-Post-fix maximum absolute delta against the clamped true ink target is **0.164 CSS px** across all 57 blocks. The largest pre-fix absolute delta is **80.42 CSS px**, caused by the old flow right edge reaching the safe column or page edge. The post-fix left-column text never exceeded its safe right edge, and the minimum measured gap between any left-column post right and right-column post left was **28.12 CSS px**. The maximum right-column post right edge was **739.98 CSS px** while the page right edge was **816.00 CSS px**, leaving **76.02 CSS px** of right margin. No measured flow entered the center gutter or the right page margin.
+### Margins and column limits
 
-The table includes every paragraph. Values are CSS pixels rounded to two decimals. `ΔL/ΔR/ΔW` are post minus the clamped true-ink target.
+Before the fix, 18 boxes reached the page edge at 816 px. After the fix the rightmost edge was 739.984 px, leaving 76.016 px. The spanning title ended at 704.469 px. All left- and right-column flow boxes stayed on their assigned side of the divider. Spanning boxes tracked their worker bounds within 0.03 px. The page 1 abstract is in the left column and the introduction is in the right column.
 
-| pg | ord | class | mode | orig L | orig R | orig W | pre L | pre R | pre W | post L | post R | post W | ΔL | ΔR | ΔW |
-|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 1 | title/abstract | flow | 111.37 | 704.48 | 593.11 | 111.36 | 704.47 | 593.11 | 111.36 | 704.47 | 593.11 | -0.01 | -0.01 | -0.00 |
-| 1 | 2 | title/abstract | single | 98.60 | 718.26 | 619.66 | 98.77 | 718.20 | 619.44 | 98.77 | 718.20 | 619.44 | +0.16 | +0.15 | -0.01 |
-| 1 | 3 | title/abstract | flow | 138.82 | 678.48 | 539.66 | 138.81 | 678.47 | 539.66 | 138.81 | 678.47 | 539.66 | -0.01 | -0.01 | -0.01 |
-| 1 | 4 | title/abstract | flow | 86.07 | 731.02 | 644.95 | 86.06 | 731.00 | 644.94 | 86.06 | 731.00 | 644.94 | -0.01 | -0.02 | -0.01 |
-| 1 | 5 | title/abstract | flow | 376.74 | 438.15 | 61.41 | 375.00 | 408.16 | 33.16 | 376.73 | 408.14 | 31.41 | -0.01 | -0.02 | -0.01 |
-| 1 | 6 | title/abstract | flow | 109.12 | 706.20 | 597.08 | 109.11 | 706.19 | 597.08 | 109.11 | 706.19 | 597.08 | -0.01 | -0.01 | -0.00 |
-| 1 | 7 | title/abstract | flow | 205.99 | 265.14 | 59.15 | 204.00 | 267.00 | 63.00 | 205.98 | 265.12 | 59.14 | -0.00 | -0.02 | -0.01 |
-| 1 | 8 | title/abstract | flow | 77.01 | 394.91 | 317.90 | 75.00 | 408.16 | 333.16 | 77.00 | 394.89 | 317.89 | -0.01 | -0.01 | -0.01 |
-| 1 | 9 | title/abstract | flow | 112.68 | 386.99 | 274.31 | 111.12 | 388.98 | 277.86 | 112.67 | 386.97 | 274.30 | -0.01 | -0.02 | -0.01 |
-| 1 | 10 | title/abstract | flow | 424.04 | 525.18 | 101.14 | 422.00 | 527.00 | 105.00 | 424.03 | 525.17 | 101.14 | -0.00 | -0.01 | -0.00 |
-| 1 | 11 | title/abstract | flow | 423.07 | 739.58 | 316.51 | 421.00 | 816.00 | 395.00 | 423.06 | 739.56 | 316.50 | -0.00 | -0.02 | -0.01 |
-| 1 | 12 | title/abstract | flow | 422.92 | 739.55 | 316.62 | 421.00 | 816.00 | 395.00 | 422.92 | 739.53 | 316.61 | -0.00 | -0.02 | -0.01 |
-| 1 | 13 | title/abstract | flow | 422.72 | 739.43 | 316.71 | 421.00 | 816.00 | 395.00 | 422.70 | 739.41 | 316.70 | -0.02 | -0.02 | -0.01 |
-| 2 | 1 | left column | flow | 77.93 | 392.44 | 314.52 | 76.00 | 411.78 | 335.78 | 77.92 | 392.44 | 314.52 | -0.00 | -0.00 | -0.00 |
-| 2 | 2 | left column | flow | 77.72 | 394.42 | 316.70 | 76.00 | 411.78 | 335.78 | 77.72 | 394.41 | 316.69 | -0.00 | -0.02 | -0.02 |
-| 2 | 3 | left column | flow | 76.03 | 394.56 | 318.53 | 74.00 | 411.78 | 337.78 | 76.03 | 394.55 | 318.52 | -0.00 | -0.01 | -0.01 |
-| 2 | 4 | left column | flow | 78.21 | 394.55 | 316.34 | 76.00 | 411.78 | 335.78 | 78.20 | 394.53 | 316.33 | -0.01 | -0.02 | -0.01 |
-| 2 | 5 | left column | flow | 78.07 | 393.91 | 315.85 | 76.00 | 411.78 | 335.78 | 78.06 | 393.91 | 315.84 | -0.00 | -0.01 | -0.00 |
-| 2 | 6 | left column | flow | 78.17 | 394.58 | 316.40 | 76.00 | 411.78 | 335.78 | 78.17 | 394.56 | 316.39 | -0.00 | -0.01 | -0.01 |
-| 2 | 7 | left column | flow | 78.17 | 392.88 | 314.71 | 76.00 | 411.78 | 335.78 | 78.17 | 392.88 | 314.70 | -0.00 | -0.01 | -0.00 |
-| 2 | 8 | left column | flow | 77.70 | 394.61 | 316.91 | 76.00 | 411.78 | 335.78 | 77.69 | 394.59 | 316.91 | -0.01 | -0.02 | -0.01 |
-| 2 | 9 | left column | flow | 78.27 | 185.21 | 106.94 | 76.00 | 187.00 | 111.00 | 78.27 | 185.20 | 106.94 | -0.01 | -0.01 | -0.01 |
-| 2 | 10 | left column | flow | 77.44 | 394.58 | 317.14 | 75.00 | 411.78 | 336.78 | 77.44 | 394.56 | 317.12 | -0.00 | -0.02 | -0.01 |
-| 2 | 11 | left column | flow | 78.21 | 392.89 | 314.68 | 76.00 | 395.00 | 319.00 | 78.20 | 392.88 | 314.67 | -0.01 | -0.01 | -0.01 |
-| 2 | 12 | right column | flow | 422.80 | 738.94 | 316.14 | 421.00 | 816.00 | 395.00 | 422.80 | 738.94 | 316.14 | -0.00 | -0.01 | -0.00 |
-| 2 | 13 | right column | flow | 422.72 | 739.43 | 316.71 | 421.00 | 816.00 | 395.00 | 422.72 | 739.42 | 316.70 | -0.01 | -0.01 | -0.00 |
-| 2 | 14 | right column | flow | 422.72 | 739.58 | 316.86 | 421.00 | 816.00 | 395.00 | 422.72 | 739.56 | 316.84 | -0.01 | -0.02 | -0.01 |
-| 2 | 15 | right column | flow | 422.93 | 739.58 | 316.66 | 421.00 | 816.00 | 395.00 | 422.92 | 739.58 | 316.66 | -0.00 | -0.00 | -0.00 |
-| 2 | 16 | right column | flow | 422.80 | 739.99 | 317.20 | 421.00 | 816.00 | 395.00 | 422.80 | 739.98 | 317.19 | -0.00 | -0.01 | -0.01 |
-| 3 | 1 | Figure 2 caption | flow | 78.14 | 393.02 | 314.87 | 76.00 | 408.66 | 332.66 | 78.14 | 393.00 | 314.86 | -0.00 | -0.02 | -0.01 |
-| 3 | 2 | left column | flow | 78.26 | 365.08 | 286.83 | 76.00 | 367.00 | 291.00 | 78.25 | 365.08 | 286.83 | -0.01 | -0.01 | -0.00 |
-| 3 | 3 | left column | flow | 77.44 | 394.33 | 316.89 | 75.00 | 408.66 | 333.66 | 77.44 | 394.31 | 316.88 | -0.01 | -0.02 | -0.01 |
-| 3 | 4 | left column | flow | 78.23 | 253.97 | 175.74 | 76.00 | 256.00 | 180.00 | 78.22 | 253.95 | 175.73 | -0.02 | -0.02 | -0.00 |
-| 3 | 5 | left column | flow | 77.72 | 393.95 | 316.23 | 76.00 | 408.66 | 332.66 | 77.70 | 393.92 | 316.22 | -0.01 | -0.02 | -0.01 |
-| 3 | 6 | left column | flow | 77.64 | 394.41 | 316.77 | 76.00 | 408.66 | 332.66 | 77.64 | 394.39 | 316.75 | -0.00 | -0.02 | -0.02 |
-| 3 | 7 | left column | flow | 78.16 | 394.39 | 316.23 | 76.00 | 408.66 | 332.66 | 78.16 | 394.38 | 316.22 | -0.00 | -0.02 | -0.01 |
-| 3 | 8 | left column | flow | 77.72 | 394.58 | 316.86 | 76.00 | 408.66 | 332.66 | 77.70 | 394.56 | 316.86 | -0.02 | -0.02 | -0.00 |
-| 3 | 9 | Figure 3 caption | flow | 423.14 | 737.90 | 314.76 | 421.00 | 816.00 | 395.00 | 423.14 | 737.89 | 314.75 | -0.00 | -0.01 | -0.01 |
-| 3 | 10 | right column | flow | 423.04 | 737.89 | 314.85 | 421.00 | 816.00 | 395.00 | 423.03 | 737.88 | 314.84 | -0.01 | -0.01 | -0.00 |
-| 3 | 11 | right column | flow | 423.04 | 738.39 | 315.35 | 421.00 | 816.00 | 395.00 | 423.03 | 738.38 | 315.34 | -0.01 | -0.02 | -0.01 |
-| 3 | 12 | right column | flow | 422.80 | 738.93 | 316.13 | 421.00 | 816.00 | 395.00 | 422.78 | 738.91 | 316.12 | -0.01 | -0.02 | -0.01 |
-| 3 | 13 | right column | flow | 423.04 | 739.56 | 316.52 | 421.00 | 816.00 | 395.00 | 423.03 | 739.53 | 316.50 | -0.01 | -0.02 | -0.02 |
-| 4 | 1 | left column | flow | 77.93 | 394.41 | 316.48 | 76.00 | 411.78 | 335.78 | 77.92 | 394.39 | 316.47 | -0.01 | -0.02 | -0.01 |
-| 4 | 2 | left column | flow | 78.07 | 394.58 | 316.51 | 76.00 | 411.78 | 335.78 | 78.06 | 394.56 | 316.50 | -0.00 | -0.02 | -0.01 |
-| 4 | 3 | left column | flow | 78.23 | 251.03 | 172.80 | 76.00 | 253.00 | 177.00 | 78.22 | 251.02 | 172.80 | -0.02 | -0.02 | -0.00 |
-| 4 | 4 | left column | flow | 77.72 | 394.56 | 316.83 | 76.00 | 411.78 | 335.78 | 77.72 | 394.55 | 316.83 | -0.01 | -0.01 | -0.00 |
-| 4 | 5 | left column | flow | 78.17 | 394.39 | 316.21 | 76.00 | 411.78 | 335.78 | 78.17 | 394.38 | 316.20 | -0.00 | -0.01 | -0.01 |
-| 4 | 6 | left column | flow | 77.81 | 393.92 | 316.11 | 76.00 | 411.78 | 335.78 | 77.80 | 393.91 | 316.11 | -0.01 | -0.01 | -0.00 |
-| 4 | 7 | left column | flow | 78.12 | 392.80 | 314.68 | 76.00 | 411.78 | 335.78 | 78.11 | 392.78 | 314.67 | -0.01 | -0.02 | -0.01 |
-| 4 | 8 | left column | flow | 78.21 | 393.20 | 314.99 | 76.00 | 411.78 | 335.78 | 78.20 | 393.19 | 314.98 | -0.01 | -0.01 | -0.00 |
-| 4 | 9 | left column | flow | 78.18 | 394.56 | 316.38 | 76.00 | 411.78 | 335.78 | 78.17 | 394.55 | 316.38 | -0.01 | -0.01 | -0.00 |
-| 4 | 10 | right column | flow | 423.04 | 737.61 | 314.58 | 421.00 | 816.00 | 395.00 | 423.03 | 737.59 | 314.56 | -0.01 | -0.02 | -0.01 |
-| 4 | 11 | right column | flow | 422.96 | 739.57 | 316.61 | 421.00 | 816.00 | 395.00 | 422.95 | 739.56 | 316.61 | -0.01 | -0.01 | -0.00 |
-| 4 | 12 | right column | flow | 423.07 | 738.26 | 315.19 | 421.00 | 816.00 | 395.00 | 423.06 | 738.25 | 315.19 | -0.00 | -0.01 | -0.00 |
-| 4 | 13 | right column | flow | 422.98 | 737.71 | 314.73 | 421.00 | 816.00 | 395.00 | 422.97 | 737.69 | 314.72 | -0.01 | -0.03 | -0.01 |
-| 4 | 14 | right column | flow | 423.23 | 673.81 | 250.58 | 421.00 | 676.00 | 255.00 | 423.22 | 673.80 | 250.58 | -0.02 | -0.02 | -0.00 |
-| 4 | 15 | right column | flow | 423.07 | 738.94 | 315.87 | 421.00 | 816.00 | 395.00 | 423.06 | 738.92 | 315.86 | -0.01 | -0.02 | -0.01 |
+| Page | Rightmost left-column edge | Leftmost right-column edge | Gap | Remaining right page margin |
+|---:|---:|---:|---:|---:|
+| 1 | 408.141 | 422.703 | 14.562 | 76.438 |
+| 2 | 394.594 | 422.719 | 28.125 | 76.016 |
+| 3 | 394.562 | 422.781 | 28.219 | 76.469 |
+| 4 | 394.562 | 422.953 | 28.391 | 76.438 |
 
-The old and new source geometry was also checked directly. In the old component, a multi-line justified block used `safeRight` as its flow right edge. In the new component, the flow edge follows the union of real line ink and remains clamped to the safe interval. Figure 2 is page 3 ordinal 1, and Figure 3 is page 3 ordinal 9. Page 1 ordinals 1–4 and 6–13 cover the single-column title and abstract region. Pages 2–4 contain both left and right column paragraphs.
+The gap compares the horizontal extrema across the whole page, regardless of vertical position. Page 1 includes the centered label in block 5. Without that label, the gap between column contents is 27.813 px.
 
-## WKWebView/WebKit production CSS evidence
+Two targets differ from the raw union. Page 1 block 2 spans three author lines with `columnId=255`. Its safe right is 718.049 px. The existing `page-single` path yielded a union of three child spans ending at 718.203 px. Page 1 block 5 has raw right 438.153 px, but the worker assigned it to column 0 with safe right 408.165 px. Its measured right was 408.141 px. That is 30.012 px inside the raw edge and its width is 30.003 px smaller than the raw width. The column clamp takes precedence for this label.
 
-The fixture imports the production `src/reader/PageTranslation` and `src/reader/translate.css` and was loaded into a real macOS `WKWebView`, with the helper executable using AppKit/WebKit and a visible borderless window. The source CSS SHA-256 was `dd42b26bd7653641af1d32dc90c609046eeed9089e696c709ef9572eee045e8d`. The run was performed with the page served from a local HTTP origin so WebKit loaded the same CSS and bundled component without file-origin restrictions.
+### Per-block comparison
 
-Recorded WebKit environment
+Each triplet is **left / right / width** in CSS px. Raw ink uses the minimum line left and maximum line right. The target intersects that interval with `columnInterval`. Both pre and post values are measured DOM boxes. Δ is post minus target, calculated before rounding. Ordinals start at one.
 
-- macOS `27.3` (build `26C62`)
-- User agent `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)`
-- WebKit user-agent engine token `AppleWebKit/605.1.15`
-- `devicePixelRatio = 2`
-- `document.fonts.status = loaded`
-- Production computed font `26.4px / 34.848px system-ui, sans-serif`
+| Page | Block | Class | Raw ink | Target | Pre 980ee16d | Post 9996f0fa | Δ |
+|---:|---:|---|---|---|---|---|---|
+| 1 | 1 | Spanning title | 111.372 / 704.483 / 593.110 | 111.372 / 704.483 / 593.110 | 111.359 / 704.469 / 593.109 | 111.359 / 704.469 / 593.109 | -0.013 / -0.014 / -0.001 |
+| 1 | 2 | Authors (single spans) | 98.602 / 718.261 / 619.659 | 98.602 / 718.049 / 619.447 | 98.766 / 718.203 / 619.438 | 98.766 / 718.203 / 619.438 | +0.164 / +0.154 / -0.009 |
+| 1 | 3 | Authors | 138.819 / 678.482 / 539.664 | 138.819 / 678.482 / 539.664 | 138.812 / 678.469 / 539.656 | 138.812 / 678.469 / 539.656 | -0.006 / -0.014 / -0.007 |
+| 1 | 4 | Authors | 86.070 / 731.020 / 644.950 | 86.070 / 731.020 / 644.950 | 86.062 / 731.000 / 644.938 | 86.062 / 731.000 / 644.938 | -0.008 / -0.020 / -0.012 |
+| 1 | 5 | Label (clamped) | 376.744 / 438.153 / 61.409 | 376.744 / 408.165 / 31.421 | 375.000 / 408.156 / 33.156 | 376.734 / 408.141 / 31.406 | -0.009 / -0.024 / -0.015 |
+| 1 | 6 | Figure 1 caption | 109.118 / 706.197 / 597.079 | 109.118 / 706.197 / 597.079 | 109.109 / 706.188 / 597.078 | 109.109 / 706.188 / 597.078 | -0.009 / -0.009 / 0.000 |
+| 1 | 7 | Abstract heading | 205.987 / 265.142 / 59.154 | 205.987 / 265.142 / 59.154 | 204.000 / 267.000 / 63.000 | 205.984 / 265.125 / 59.141 | -0.003 / -0.017 / -0.014 |
+| 1 | 8 | Abstract (left) | 77.009 / 394.905 / 317.896 | 77.009 / 394.905 / 317.896 | 75.000 / 408.156 / 333.156 | 77.000 / 394.891 / 317.891 | -0.009 / -0.015 / -0.005 |
+| 1 | 9 | Left note | 112.680 / 386.989 / 274.309 | 112.680 / 386.989 / 274.309 | 111.125 / 388.984 / 277.859 | 112.672 / 386.969 / 274.297 | -0.008 / -0.020 / -0.013 |
+| 1 | 10 | Right heading | 424.036 / 525.177 / 101.141 | 424.036 / 525.177 / 101.141 | 422.000 / 527.000 / 105.000 | 424.031 / 525.172 / 101.141 | -0.005 / -0.005 / 0.000 |
+| 1 | 11 | Right | 423.065 / 739.580 / 316.515 | 423.065 / 739.580 / 316.515 | 421.000 / 816.000 / 395.000 | 423.062 / 739.562 / 316.500 | -0.003 / -0.017 / -0.015 |
+| 1 | 12 | Right | 422.924 / 739.549 / 316.624 | 422.924 / 739.549 / 316.624 | 421.000 / 816.000 / 395.000 | 422.922 / 739.531 / 316.609 | -0.002 / -0.017 / -0.015 |
+| 1 | 13 | Right | 422.718 / 739.430 / 316.712 | 422.718 / 739.430 / 316.712 | 421.000 / 816.000 / 395.000 | 422.703 / 739.406 / 316.703 | -0.015 / -0.024 / -0.009 |
+| 2 | 1 | Left | 77.925 / 392.442 / 314.516 | 77.925 / 392.442 / 314.516 | 76.000 / 411.781 / 335.781 | 77.922 / 392.438 / 314.516 | -0.004 / -0.004 / 0.000 |
+| 2 | 2 | Left | 77.721 / 394.424 / 316.703 | 77.721 / 394.424 / 316.703 | 76.000 / 411.781 / 335.781 | 77.719 / 394.406 / 316.688 | -0.002 / -0.017 / -0.015 |
+| 2 | 3 | Left | 76.033 / 394.559 / 318.525 | 76.033 / 394.559 / 318.525 | 74.000 / 411.781 / 337.781 | 76.031 / 394.547 / 318.516 | -0.002 / -0.012 / -0.010 |
+| 2 | 4 | Left | 78.212 / 394.548 / 316.337 | 78.212 / 394.548 / 316.337 | 76.000 / 411.781 / 335.781 | 78.203 / 394.531 / 316.328 | -0.009 / -0.017 / -0.009 |
+| 2 | 5 | Left | 78.066 / 393.912 / 315.846 | 78.066 / 393.912 / 315.846 | 76.000 / 411.781 / 335.781 | 78.062 / 393.906 / 315.844 | -0.003 / -0.005 / -0.002 |
+| 2 | 6 | Left | 78.174 / 394.575 / 316.401 | 78.174 / 394.575 / 316.401 | 76.000 / 411.781 / 335.781 | 78.172 / 394.562 / 316.391 | -0.002 / -0.013 / -0.011 |
+| 2 | 7 | Left | 78.173 / 392.881 / 314.708 | 78.173 / 392.881 / 314.708 | 76.000 / 411.781 / 335.781 | 78.172 / 392.875 / 314.703 | -0.001 / -0.006 / -0.005 |
+| 2 | 8 | Left | 77.697 / 394.612 / 316.915 | 77.697 / 394.612 / 316.915 | 76.000 / 411.781 / 335.781 | 77.688 / 394.594 / 316.906 | -0.010 / -0.018 / -0.009 |
+| 2 | 9 | Left | 78.271 / 185.214 / 106.943 | 78.271 / 185.214 / 106.943 | 76.000 / 187.000 / 111.000 | 78.266 / 185.203 / 106.938 | -0.005 / -0.011 / -0.006 |
+| 2 | 10 | Left | 77.442 / 394.580 / 317.137 | 77.442 / 394.580 / 317.137 | 75.000 / 411.781 / 336.781 | 77.438 / 394.562 / 317.125 | -0.005 / -0.017 / -0.012 |
+| 2 | 11 | Left | 78.208 / 392.887 / 314.679 | 78.208 / 392.887 / 314.679 | 76.000 / 395.000 / 319.000 | 78.203 / 392.875 / 314.672 | -0.005 / -0.012 / -0.007 |
+| 2 | 12 | Right | 422.798 / 738.943 / 316.145 | 422.798 / 738.943 / 316.145 | 421.000 / 816.000 / 395.000 | 422.797 / 738.938 / 316.141 | -0.001 / -0.005 / -0.004 |
+| 2 | 13 | Right | 422.725 / 739.432 / 316.707 | 422.725 / 739.432 / 316.707 | 421.000 / 816.000 / 395.000 | 422.719 / 739.422 / 316.703 | -0.006 / -0.010 / -0.004 |
+| 2 | 14 | Right | 422.724 / 739.580 / 316.856 | 422.724 / 739.580 / 316.856 | 421.000 / 816.000 / 395.000 | 422.719 / 739.562 / 316.844 | -0.005 / -0.017 / -0.012 |
+| 2 | 15 | Right | 422.925 / 739.582 / 316.656 | 422.925 / 739.582 / 316.656 | 421.000 / 816.000 / 395.000 | 422.922 / 739.578 / 316.656 | -0.004 / -0.004 / 0.000 |
+| 2 | 16 | Right | 422.798 / 739.993 / 317.195 | 422.798 / 739.993 / 317.195 | 421.000 / 816.000 / 395.000 | 422.797 / 739.984 / 317.188 | -0.001 / -0.008 / -0.008 |
+| 3 | 1 | Figure 2 caption | 78.145 / 393.018 / 314.873 | 78.145 / 393.018 / 314.873 | 76.000 / 408.656 / 332.656 | 78.141 / 393.000 / 314.859 | -0.004 / -0.018 / -0.014 |
+| 3 | 2 | Left | 78.255 / 365.084 / 286.829 | 78.255 / 365.084 / 286.829 | 76.000 / 367.000 / 291.000 | 78.250 / 365.078 / 286.828 | -0.005 / -0.006 / -0.001 |
+| 3 | 3 | Left | 77.443 / 394.329 / 316.886 | 77.443 / 394.329 / 316.886 | 75.000 / 408.656 / 333.656 | 77.438 / 394.312 / 316.875 | -0.006 / -0.017 / -0.011 |
+| 3 | 4 | Left | 78.234 / 253.971 / 175.737 | 78.234 / 253.971 / 175.737 | 76.000 / 256.000 / 180.000 | 78.219 / 253.953 / 175.734 | -0.015 / -0.018 / -0.003 |
+| 3 | 5 | Left | 77.717 / 393.946 / 316.230 | 77.717 / 393.946 / 316.230 | 76.000 / 408.656 / 332.656 | 77.703 / 393.922 / 316.219 | -0.013 / -0.024 / -0.011 |
+| 3 | 6 | Left | 77.641 / 394.406 / 316.765 | 77.641 / 394.406 / 316.765 | 76.000 / 408.656 / 332.656 | 77.641 / 394.391 / 316.750 | -0.001 / -0.016 / -0.015 |
+| 3 | 7 | Left | 78.161 / 394.390 / 316.230 | 78.161 / 394.390 / 316.230 | 76.000 / 408.656 / 332.656 | 78.156 / 394.375 / 316.219 | -0.004 / -0.015 / -0.011 |
+| 3 | 8 | Left | 77.719 / 394.579 / 316.860 | 77.719 / 394.579 / 316.860 | 76.000 / 408.656 / 332.656 | 77.703 / 394.562 / 316.859 | -0.015 / -0.016 / -0.001 |
+| 3 | 9 | Figure 3 caption | 423.141 / 737.897 / 314.756 | 423.141 / 737.897 / 314.756 | 421.000 / 816.000 / 395.000 | 423.141 / 737.891 / 314.750 | -0.001 / -0.006 / -0.006 |
+| 3 | 10 | Right | 423.040 / 737.887 / 314.848 | 423.040 / 737.887 / 314.848 | 421.000 / 816.000 / 395.000 | 423.031 / 737.875 / 314.844 | -0.009 / -0.012 / -0.004 |
+| 3 | 11 | Right | 423.039 / 738.392 / 315.353 | 423.039 / 738.392 / 315.353 | 421.000 / 816.000 / 395.000 | 423.031 / 738.375 / 315.344 | -0.008 / -0.017 / -0.010 |
+| 3 | 12 | Right | 422.796 / 738.927 / 316.131 | 422.796 / 738.927 / 316.131 | 421.000 / 816.000 / 395.000 | 422.781 / 738.906 / 316.125 | -0.015 / -0.021 / -0.006 |
+| 3 | 13 | Right | 423.041 / 739.556 / 316.516 | 423.041 / 739.556 / 316.516 | 421.000 / 816.000 / 395.000 | 423.031 / 739.531 / 316.500 | -0.009 / -0.025 / -0.016 |
+| 4 | 1 | Figure 4 caption | 77.929 / 394.412 / 316.483 | 77.929 / 394.412 / 316.483 | 76.000 / 411.781 / 335.781 | 77.922 / 394.391 / 316.469 | -0.007 / -0.021 / -0.015 |
+| 4 | 2 | Left | 78.066 / 394.580 / 316.514 | 78.066 / 394.580 / 316.514 | 76.000 / 411.781 / 335.781 | 78.062 / 394.562 / 316.500 | -0.004 / -0.017 / -0.014 |
+| 4 | 3 | Left | 78.234 / 251.034 / 172.800 | 78.234 / 251.034 / 172.800 | 76.000 / 253.000 / 177.000 | 78.219 / 251.016 / 172.797 | -0.015 / -0.018 / -0.003 |
+| 4 | 4 | Left | 77.725 / 394.558 / 316.833 | 77.725 / 394.558 / 316.833 | 76.000 / 411.781 / 335.781 | 77.719 / 394.547 / 316.828 | -0.006 / -0.011 / -0.005 |
+| 4 | 5 | Left | 78.173 / 394.386 / 316.213 | 78.173 / 394.386 / 316.213 | 76.000 / 411.781 / 335.781 | 78.172 / 394.375 / 316.203 | -0.001 / -0.011 / -0.010 |
+| 4 | 6 | Left | 77.806 / 393.915 / 316.110 | 77.806 / 393.915 / 316.110 | 76.000 / 411.781 / 335.781 | 77.797 / 393.906 / 316.109 | -0.009 / -0.009 / 0.000 |
+| 4 | 7 | Left | 78.120 / 392.801 / 314.681 | 78.120 / 392.801 / 314.681 | 76.000 / 411.781 / 335.781 | 78.109 / 392.781 / 314.672 | -0.010 / -0.020 / -0.009 |
+| 4 | 8 | Left | 78.213 / 393.201 / 314.989 | 78.213 / 393.201 / 314.989 | 76.000 / 411.781 / 335.781 | 78.203 / 393.188 / 314.984 | -0.009 / -0.014 / -0.004 |
+| 4 | 9 | Left | 78.184 / 394.560 / 316.376 | 78.184 / 394.560 / 316.376 | 76.000 / 411.781 / 335.781 | 78.172 / 394.547 / 316.375 | -0.013 / -0.013 / -0.001 |
+| 4 | 10 | Right | 423.039 / 737.615 / 314.576 | 423.039 / 737.615 / 314.576 | 421.000 / 816.000 / 395.000 | 423.031 / 737.594 / 314.562 | -0.008 / -0.021 / -0.013 |
+| 4 | 11 | Right | 422.965 / 739.575 / 316.610 | 422.965 / 739.575 / 316.610 | 421.000 / 816.000 / 395.000 | 422.953 / 739.562 / 316.609 | -0.012 / -0.012 / 0.000 |
+| 4 | 12 | Right | 423.066 / 738.257 / 315.190 | 423.066 / 738.257 / 315.190 | 421.000 / 816.000 / 395.000 | 423.062 / 738.250 / 315.188 | -0.004 / -0.007 / -0.003 |
+| 4 | 13 | Right | 422.981 / 737.714 / 314.733 | 422.981 / 737.714 / 314.733 | 421.000 / 816.000 / 395.000 | 422.969 / 737.688 / 314.719 | -0.013 / -0.027 / -0.014 |
+| 4 | 14 | Right | 423.234 / 673.813 / 250.579 | 423.234 / 673.813 / 250.579 | 421.000 / 676.000 / 255.000 | 423.219 / 673.797 / 250.578 | -0.015 / -0.016 / -0.001 |
+| 4 | 15 | Right | 423.068 / 738.942 / 315.874 | 423.068 / 738.942 / 315.874 | 421.000 / 816.000 / 395.000 | 423.062 / 738.922 / 315.859 | -0.005 / -0.020 / -0.015 |
 
-The WebKit run exercised four blocks. The pure Chinese block produced three text rows with the first two rows at `left=81.59, right=734.39` and the last row at `left=81.59, right=521.50`. The mixed Chinese/English block produced first row `81.59–734.39` and last row `81.59–686.30`. Both blocks reported `text-align: justify` and `text-align-last: left`.
+## Full-text Chrome stress test
 
-The KaTeX block kept both `.katex` roots at `white-space: nowrap`, with formula rectangles remaining inside the flow box and `scrollWidth == clientWidth == 653`, `scrollHeight == clientHeight == 58`. The page-math block used `.page-math` with `white-space: nowrap` and the same zero-overflow metrics. No WebKit block had horizontal or vertical scroll overflow.
+The `copy` array matched `980ee16d` byte for byte. The focused `fits dense Chinese` test passed. A separate run of the same fixture recorded both modes at each zoom. In-place and dual modes returned identical sizes and ratios. Each of the 12 page measurements had zero bottom and right overflow, scroll excess, neighbor overlap, protected-area overlap and tail failures. The maximum box error was 0.02424 px. The lowest body font as a percentage of the page cap was 82.77%, above the 65% minimum. All page ratios were below 1.55.
 
-| block | rows | first non-last row right | last row left | text-align | text-align-last | formula white-space | overflow |
-|---|---:|---:|---:|---|---|---|---|
-| pure Chinese | 3 | 734.39 | 81.59 | justify | left | n/a | 0 |
-| Chinese/English mixed | 2 | 734.39 | 81.59 | justify | left | n/a | 0 |
-| KaTeX/page text | 5 measured rect rows | 734.39 for first text row | 81.59 for final text row | justify | left | nowrap | 0 |
-| page-math fallback | 1 text row | n/a | 81.59 | justify | left | nowrap | 0 |
+| Zoom in both modes | Figure 3 font px | Page 3 min px | Page 3 max/min | Page 4 min px | Page 4 max/min |
+|---:|---:|---:|---:|---:|---:|
+| 53% | 5.75227 | 5.24965 | 1.2075 | 5.68883 | 1.1143 |
+| 92% | 9.98507 | 9.10723 | 1.2082 | 9.82659 | 1.1197 |
+| 132% | 14.32640 | 13.08230 | 1.2068 | 14.39190 | 1.0970 |
 
-The KaTeX DOM contained two `.katex` roots, each with `white-space: nowrap`. The page-math DOM contained one `.page-math` root with `white-space: nowrap`. Formula rectangles were included in the overflow check.
+## Native macOS WKWebView
 
-## Diagnostic decisions and limits
+A Swift AppKit harness loaded the Vite production-mode probe over loopback HTTP in a 1000 × 1200 borderless `WKWebView`. The post-fix Chrome probe and native WebKit loaded byte-identical JavaScript for the main run. The probe rendered `PageTranslation` with `reader.css`, `translate.css` and KaTeX CSS. It allowed natural line wrapping with no forced line breaks.
 
-- The Atlas geometry table uses the real PDF worker output for every page and line. The fixture supplies a deterministic white page surface to make `paperColors` stable while measuring layout boxes, which isolates geometry from PDF raster antialiasing. It does not change worker line coordinates or safe intervals.
-- The author credit block on page 1 has `columnId=255` and remains on the existing per-line `page-single` path. Its table row uses the union of its actual child text spans. All other measured rows are `.page-flow-text` boxes.
-- No product source, lockfile, paper library database, source PDF, brand asset, or current commit was changed by this evidence run. The temporary old-commit worktree and temporary diagnostic fixture are outside the repository deliverable.
+- macOS 27.3 (26C62), WebKit framework 22626.1.17.11.6, DPR 2, `document.fonts.status = loaded`
+- UA `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)`
+- `PageTranslation.tsx` SHA-256 `fe47916b814a2ac47c68e7d331205c204b03849357242157176f283d59d30d3d`
+- `translate.css` SHA-256 `dd42b26bd7653641af1d32dc90c609046eeed9089e696c709ef9572eee045e8d`
+- Bundled probe CSS SHA-256 `65f9e436d973a219427d1041a8042be1cf46264a4a76ea8701ed62481f150c99`
+
+The main run used real KaTeX. A second run made the KaTeX dependency throw for `E=mc^2` alone to exercise the component’s `.page-math` catch path. Both runs used identical CSS. The other three prose cases and all 13 Atlas page 3 blocks returned identical measurements in both runs.
+
+### Inputs for the four prose cases
+
+Each block used `turn=0`, `heading=false`, `columnId=0` and `columnInterval=[0,1]`. For successive top coordinates `t = 0.08, 0.24, 0.40, 0.56`, the two normalized source lines were `[0.1,t,0.9,t+0.025]` and `[0.1,t+0.03,0.82,t+0.055]`. The four translations in order were
+
+```text
+这是纯中文段落，用于验证非末行右缘和末行左齐。这里继续加入更多汉字内容，确保第一行被充分排版并且末行保留左对齐，同时再追加一段中文字符用于覆盖多行换行测量，再增加更长的中文句子来确保第三行末尾明显短于原文墨迹右缘，从而直接检查末行左齐。
+中英混排 mixed English words 用于验证 justified text。这里加入 additional English words and 中文字符，让首行与末行形成可测量的不同宽度。
+公式保持 nowrap $x^2+y^2=z^2$ 并继续排版，同时加入更多文字验证非末行右缘。公式后继续追加中文内容，确保末行左齐。
+页面数学回退 $E=mc^2$ 保持完整并与周围中文一起排版，段落自然换行后继续检查行内公式的间距和末行左对齐。
+```
+
+### Text ranges
+
+The four synthetic prose cases used original ink from 81.600 to 734.400 px. Their rendered bounds were 81.594 to 734.391 px. The captions used the actual page 3 line coordinates and complete stress translations. All six cases computed `text-align: justify` and `text-align-last: left` in `system-ui, sans-serif`. The table groups non-formula text ranges by line, in **left, top, right, bottom** order relative to the page. Formula ranges were checked separately. All 11 non-final lines ended at the right edge of their text boxes. Each of the six final lines started at the left edge.
+
+| Case | Font / line height px | Client and scroll W × H | Range rectangles in reading order |
+|---|---:|---:|---|
+| Chinese without spaces | 14.779 / 19.508 | 653 × 58 | (81.59, 85.51, 734.39, 102.91)<br>(81.59, 104.99, 734.39, 122.40)<br>(81.59, 124.48, 521.52, 141.88) |
+| Chinese and English | 20.180 / 26.638 | 653 × 58 | (81.59, 254.87, 734.39, 278.63)<br>(81.59, 281.49, 686.31, 305.26) |
+| Inline KaTeX | 21.605 / 28.518 | 653 × 58 | (81.59, 423.92, 734.39, 449.36)<br>(81.59, 453.90, 593.04, 479.34) |
+| page-math fallback | 22.165 / 29.258 | 653 × 58 | (81.59, 592.92, 734.39, 619.03)<br>(81.59, 622.16, 540.28, 648.26) |
+| Figure 2 | 10.760 / 13.450 | 315 × 42 | (78.14, 267.20, 393.00, 279.87)<br>(78.14, 280.63, 393.00, 293.30)<br>(78.14, 294.07, 185.68, 306.74) |
+| Figure 3 | 10.855 / 13.569 | 315 × 71 | (423.14, 401.32, 737.89, 414.10)<br>(423.14, 414.87, 737.89, 427.65)<br>(423.14, 428.41, 737.89, 441.20)<br>(423.14, 441.96, 737.89, 454.74)<br>(423.14, 456.62, 498.68, 469.40) |
+
+### Formula bounds and overflow
+
+Every listed formula element computed `white-space: nowrap` and `text-align: left` and produced one client rectangle. Each KaTeX expression has an accessible wrapper and a nested root. The fallback has one element. The probe checked all text-node ranges, including formula descendants, and the formula containers against the text box. Maximum excursion and horizontal and vertical scroll excess were all zero in both WebKit runs.
+
+| Case | Element | Rectangle (left, top, right, bottom) |
+|---|---|---|
+| Inline KaTeX | KaTeX 1 wrapper | (247.76, 423.92, 363.67, 449.36) |
+| Inline KaTeX | KaTeX 1 root | (247.76, 425.30, 363.67, 450.68) |
+| page-math fallback | page-math | (221.74, 592.92, 303.42, 619.03) |
+| Figure 3 | KaTeX 1 wrapper | (588.46, 441.96, 593.13, 454.74) |
+| Figure 3 | KaTeX 1 root | (588.46, 442.65, 593.13, 455.41) |
+| Figure 3 | KaTeX 2 wrapper | (677.71, 441.96, 682.38, 454.74) |
+| Figure 3 | KaTeX 2 root | (677.71, 442.65, 682.38, 455.41) |
