@@ -880,7 +880,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
       {paintRows.map(({ page, top, left, width, height, tiles }) =>
         <section key={page.pageIndex} data-page={page.pageIndex} inert={tiles === previous?.row.tiles} aria-label={`第 ${page.pageIndex + 1} 页`} style={{ top: top - logicalTop + box.top, left, width, height }}>
           {tiles.map(tile => <PageTile key={tile.tileOrigin.join("-")} {...{ tile, doc, view, retry, fail, surfaces }} schedule={tiles === previous?.row.tiles ? null : schedule} />)}
-          {translated && <PageTranslation queue={queue} pageIndex={page.pageIndex} width={width} height={height} />}
+          {translated && <PageTranslation queue={queue} pageIndex={page.pageIndex} pdfRotate={page.pdfRotate} width={width} height={height} />}
           <AnnotationLayer state={annotations} page={page.pageIndex} />
           <SelectionOverlay doc={doc} pageIndex={page.pageIndex} pills={pills} onSelection={addSelection}
             interactive={!right && mode === "region"} />

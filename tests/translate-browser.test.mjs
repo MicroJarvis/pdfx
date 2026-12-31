@@ -1084,3 +1084,39 @@ it.runIf(chrome)("fits dense Chinese within independent PDF ink and guard bounds
         }
     }
   }), "tests/fontfit-browser.jsx"), 30000);
+
+it.runIf(chrome)("fits complete paragraphs, captions and math in reading coordinates at every page rotation", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ evaluate, resize }) => {
+    await resize(3080,1540);
+    for (const mode of ["inplace","dual"]) for (const zoom of [.53,.92,1.32]) for (const turn of [0,1,2,3]) {
+      const metrics = await evaluate('fixture("'+mode+'",'+zoom+',false,'+turn+')');
+      expect(metrics.map(m => m.lengths.length)).toEqual([13,8,3]);
+      for (const [p,m] of metrics.entries()) {
+        const label = [mode,zoom,turn*90,[3,4,"single"][p]].join(" ");
+        expect.soft(m.issues,label).toEqual([]);
+        expect.soft([m.bottom,m.right,m.scroll,m.overlap,m.guard],label).toEqual([0,0,0,0,0]);
+        expect.soft(m.min,label).toBeGreaterThan(m.cap*.65);
+        expect.soft(m.max,label).toBeLessThanOrEqual(m.cap);
+        expect.soft(m.max,label).toBeGreaterThan(m.cap*.9);
+        expect.soft(m.ratio,label).toBeLessThan(1.55);
+        expect.soft(m.math,label).toBeGreaterThan(0);
+        expect.soft(m.alignment.map(a => a.column),label).toEqual(p === 2 ? [0,0,0] :
+          [...Array(p ? 5 : 8).fill(0), ...Array(p ? 3 : 5).fill(1)]);
+        for (const [i,a] of m.alignment.entries()) {
+          const block = label+" block "+(i+1);
+          expect.soft(a.interval,block).toEqual(p === 2 ? [0,1] : a.column ? [.5008,1] : [0,.5008]);
+          expect.soft(a.origInkLeft,block).toBeGreaterThan(a.interval[0]*816*zoom + 1);
+          expect.soft(a.origInkRight,block).toBeLessThan(a.interval[1]*816*zoom - 1);
+          for (const kind of ["flow","text"]) for (const dim of ["Left","Right","Width"]) {
+            expect.soft(Math.abs(a[kind+dim]-a["origInk"+dim]),block).toBeLessThanOrEqual(1);
+          }
+          expect.soft(a.justify,block).toBe(!a.heading);
+          if (a.heading) continue;
+          expect.soft(a.rows,block).toBeGreaterThan(p === 2 ? 1 : 0);
+          expect.soft(a.textAlignLast,block).toBe("left");
+          expect.soft(a.nonLastRightError,block).toBeLessThanOrEqual(1);
+          expect.soft(Math.abs(a.lastLeft-a.origInkLeft),block).toBeLessThanOrEqual(1);
+        }
+      }
+    }
+  }), "tests/fontfit-browser.jsx"), 30000);

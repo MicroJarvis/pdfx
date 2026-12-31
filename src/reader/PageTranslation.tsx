@@ -1,5 +1,5 @@
 import React, { memo, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
-import type { Document } from "../ipc/pdf";
+import type { Document, Page } from "../ipc/pdf";
 import type { ReadingState } from "./DocumentTabs";
 import { PageQueue, type Block } from "./pageQueue";
 import { DocumentGlossary } from "./TranslatePanel";
@@ -392,21 +392,29 @@ function median(values: number[]) {
   return values.sort((a, b) => a - b)[Math.floor((values.length - 1) / 2)];
 }
 
-// Normalized ink already includes the page's visual rotation. Scale by the
-// actual CSS height, never the canvas backing store or a nominal zoom.
-function bodySize(blocks: Block[], height: number) {
-  const lines = blocks.flatMap(block => block.turn || block.heading || block.columnId === 255
-    ? [] : block.lines.filter(([l,,r]) => r - l > .08).map(([,t,,b]) => (b - t) * height));
+// PDFium sends visual rectangles, but columnInterval is already in reading
+// order (paper::layout::frame). Undo only the page turn, not glyph rotation.
+function readingRect(rect: Block["bbox"], turn: number) {
+  for (let i = 0; i < turn; i++) {
+    const [l,t,r,b] = rect;
+    rect = [t, 1-r, b, 1-l];
+  }
+  return rect;
+}
+
+function bodySize(blocks: Block[], height: number, turn: number) {
+  const lines = blocks.flatMap(block => block.turn !== turn || block.heading || block.columnId === 255
+    ? [] : block.lines.map(line => readingRect(line, turn))
+      .filter(([l,,r]) => r - l > .08).map(([,t,,b]) => (b - t) * height));
   return median(lines) ?? Infinity;
 }
 
 // Reserve the same midpoint on both sides, including pending translations
 // and headings. PDFium's per-line limits separately guard untranslated ink.
-function band(block: Block, blocks: Block[]) {
-  const [l,t,r,b] = block.bbox;
+function band(bounds: Block["bbox"][], index: number) {
+  const [l,t,r,b] = bounds[index]!;
   let above = 0, below = 1;
-  for (const other of blocks) {
-    const [x,y,u,v] = other.bbox;
+  for (const [x,y,u,v] of bounds) {
     if (x >= r || u <= l) continue;
     if (v <= t) above = Math.max(above, (v+t)/2);
     if (y >= b) below = Math.min(below, (b+y)/2);
@@ -447,13 +455,25 @@ function fitFlow(node: HTMLElement, cap: number) {
   return size;
 }
 
-const Paragraph = memo(function Paragraph({ block, width, height, text, streaming, cap, above, below }: {
+const caption = /^\s*(?:fig(?:ure)?\.?|图|table|表)\s*\d+\s*[.:：、]?/i;
+
+const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, height: pageHeight, flowTurn, text, streaming, cap, above, below }: {
+  flowTurn: number | null;
   cap: number; above: number; below: number;
   block: Block; width: number; height: number; text: string; streaming: boolean;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const [paper, setPaper] = useState<ReturnType<typeof paperColors>>([]);
+  const horizontalFlow = flowTurn !== null;
+  const turn = flowTurn ?? 0;
+  const width = turn % 2 ? pageHeight : pageWidth;
+  const height = turn % 2 ? pageWidth : pageHeight;
+  const block = useMemo(() => turn ? {
+    ...source, turn: 0,
+    lines: source.lines.map(line => readingRect(line, turn)),
+    limits: source.limits?.map(limit => readingRect(limit, turn)),
+  } : source, [source, turn]);
   const vertical = block.turn % 2 !== 0;
   const lines = useMemo(() => block.lines.map(([l,t,r,b],i) => {
     const ink = { x: l*width, y: t*height, w: (r-l)*width, h: (b-t)*height };
@@ -483,8 +503,12 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
   }), [block, width, height, vertical, above, below]);
   useLayoutEffect(() => {
     const page = root.current!.parentElement!;
+    // Tile sampling always uses the original visual page, before any CSS turn.
+    const ink = source.lines.map(([l,t,r,b]) => ({
+      x: l*pageWidth, y: t*pageHeight, w: (r-l)*pageWidth, h: (b-t)*pageHeight,
+    }));
     const sample = () => {
-      const next = paperColors(page, lines.map(line => line.ink), vertical);
+      const next = paperColors(page, ink, source.turn % 2 !== 0);
       setPaper(previous => samePaperColors(previous, next) ? previous : next);
     };
     sample();
@@ -493,10 +517,9 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
     const resize = new ResizeObserver(sample);
     resize.observe(page);
     return () => { observer.disconnect(); resize.disconnect(); };
-  }, [lines, vertical]);
+  }, [source, pageWidth, pageHeight]);
   const weight = block.heading ? 600 : 400;
-  const figureCaption = /^\s*(?:fig(?:ure)?\.?|图|table|表)\s*\d+\s*[.:：、]?/i.test(text);
-  const horizontalFlow = block.turn === 0 && (lines.length === 1 || block.columnId !== 255 || figureCaption);
+  const figureCaption = caption.test(text);
   // Full-width titles and one-line labels keep their original alignment. Only
   // multi-line prose gets a shared column edge so justification cannot reach a
   // gutter or vary with the last painted source run.
@@ -551,14 +574,18 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
   const inkBottom = Math.max(...lines.map(line => line.ink.y + line.ink.h));
   const flowLeft = Math.max(safeLeft, Math.min(inkLeft, safeRight - 1));
   const flowRight = Math.min(safeRight, Math.max(inkRight, flowLeft + 1));
-  const flowTop = inkTop;
   const flowWidth = Math.max(1, flowRight - flowLeft);
-  const flowHeight = Math.max(1, inkBottom - flowTop + (figureCaption ? 2 : 0));
-  // Keep multi-line flow text inside the original ink height at small zooms.
-  // The default line-height is useful for ordinary prose, but figure captions
-  // with several source rows otherwise spend their height on line spacing and
-  // force fitFlow to collapse the translated text.
-  const flowLineHeight = figureCaption && lines.length ? 1.25 : undefined;
+  // A single source row has no interline space for the browser's leading.
+  // Allow one pixel on either side, bounded by both the paragraph midpoint
+  // and the worker's graphic limits. Never change the horizontal ink span.
+  const singleBody = lines.length === 1 && !block.heading && !figureCaption;
+  const leading = singleBody ? 1 : 0;
+  const flowTop = Math.max(inkTop - leading, above * height, lines[0]?.low ?? inkTop);
+  const flowBottom = Math.min(inkBottom + (figureCaption ? 2 : leading), below * height, lines.at(-1)?.high ?? inkBottom);
+  const flowHeight = Math.max(1, flowBottom - flowTop);
+  // At small zooms a rounded line box can exceed this budget by a pixel
+  // even when all glyphs fit. Keep ordinary multi-line prose at its CSS value.
+  const flowLineHeight = figureCaption || singleBody ? 1.25 : undefined;
   const maskWidth = Math.max(1, maskRight - maskLeft);
   const maskHeight = Math.max(1, maskBottom - maskTop);
   const masksReady = lines.length > 0 && lines.every((_, i) => Boolean(paper[i]));
@@ -585,7 +612,7 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
       resize.disconnect();
       document.fonts.removeEventListener("loadingdone", measure);
     };
-  }, [fit.size, flowWidth, flowHeight, masksReady, horizontalFlow, text, weight]);
+  }, [fit.size, flowWidth, flowHeight, masksReady, horizontalFlow, text, weight, turn]);
   const masks = lines.map(({ x, y, w, h }, i) => paper[i] && (!streaming || fit.lines[i]) &&
     <div key={i} className="page-mask" style={{ background: paper[i].background,
       left: horizontalFlow ? x - maskLeft : x, top: horizontalFlow ? y - maskTop : y, width: w, height: h }} />);
@@ -594,9 +621,14 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
     style: { ...seam.props.style, left: Number(seam.props.style?.left ?? 0) - maskLeft,
       top: Number(seam.props.style?.top ?? 0) - maskTop },
   })) : seams;
+  // Rotate the mask and its measured text together about the local top left.
+  let left = maskLeft, top = maskTop;
+  for (let i = 0; i < turn; i++) [left, top] = [(i % 2 ? width : height) - top, left];
   return <div ref={root} className="page-paragraph" data-overflow={fit.overflow} data-streaming={streaming}
-    data-flow={horizontalFlow} style={{ left: horizontalFlow ? maskLeft : undefined, top: horizontalFlow ? maskTop : undefined,
-      width: horizontalFlow ? maskWidth : undefined, height: horizontalFlow ? maskHeight : undefined }}>
+    data-flow={horizontalFlow} style={horizontalFlow ? {
+      left, top, width: maskWidth, height: maskHeight,
+      transformOrigin: "0 0", transform: turn ? `rotate(${turn*90}deg)` : undefined,
+    } : undefined}>
     {horizontalFlow ? <>
       {flowBackground && <div className="page-mask page-flow-mask" style={{ background: flowBackground, left: 0, top: 0, width: maskWidth, height: maskHeight }} />}
       {seamsRelative}{masks}
@@ -629,18 +661,25 @@ const Paragraph = memo(function Paragraph({ block, width, height, text, streamin
   </div>;
 });
 
-export function PageTranslation({ queue, pageIndex, width, height }: {
+export function PageTranslation({ queue, pageIndex, width, height, pdfRotate = 0 }: {
+  pdfRotate?: Page["pdfRotate"];
   queue: PageQueue; pageIndex: number; width: number; height: number;
 }) {
   const entries = queue.entries(pageIndex);
   const blocks = entries.map(entry => entry.block);
-  const cap = bodySize(blocks, height);
+  const pageTurn = pdfRotate / 90;
+  const cap = bodySize(blocks, pageTurn % 2 ? width : height, pageTurn);
+  const visual = blocks.map(block => block.bbox);
+  const local = pageTurn ? visual.map(box => readingRect(box, pageTurn)) : visual;
   return entries.map(({ block, state, retry }, i) => {
     const [l,t,r,b] = block.bbox;
     if (state.phase === "failed" || state.phase === "cancelled") return <button key={i} className="page-retry"
       title={state.error} aria-label="重试此段" onClick={retry} style={{ left: l*width, top: t*height,
         maxWidth: (r-l)*width, maxHeight: (b-t)*height, fontSize: Math.min(12, (b-t)*height*.9) }}>↻ 重试</button>;
-    return state.text && <Paragraph key={i} block={block} width={width} height={height} text={state.text} cap={cap} {...band(block, blocks)}
+    // Independent rotations and multi-line spanning labels keep per-line placement.
+    const flow = block.turn === pageTurn && (block.lines.length === 1 || block.columnId !== 255 || caption.test(state.text));
+    return state.text && <Paragraph key={i} block={block} width={width} height={height} text={state.text}
+      cap={cap} flowTurn={flow ? pageTurn : null} {...band(flow ? local : visual, i)}
       streaming={state.phase === "streaming"} />;
   });
 }

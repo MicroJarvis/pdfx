@@ -2,7 +2,7 @@
 
 ## R2 measurement on 2026-12-31
 
-The R2 product revision is `9996f0fa6ea2ba0f7f5ce49636d012409d058c39`. Chrome rendered that component and baseline `980ee16dd2e72d35a94d57785748c0e988074ed0` against the same fresh worker output. **All 57 text boxes matched the column-clamped ink target within 1 CSS px.** The largest absolute error fell from 80.424 px to 0.164 px. Against the raw ink union, 56 of 57 passed. The exception is a short label on page 1, detailed below.
+The rotation fix was measured on top of `b8a7be61b4ee46f1eae8073e52c5123455e1abde`. The source hashes below identify the tested implementation. Chrome rendered the updated component against the retained, read-only dump from the same release worker used for the baseline `980ee16dd2e72d35a94d57785748c0e988074ed0`. The source PDF was not reopened. **All 57 text boxes matched the column-clamped ink target within 1 CSS px.** The largest absolute error fell from 80.424 px to 0.164 px. Against the raw ink union, 56 of 57 passed. The exception is a short label on page 1, detailed below.
 
 - The read-only Atlas `2612.12474v1` PDF had SHA-256 `453c9179c1fc677dc9ea9362816830e16a3cbb9ee3715fced5396a1ebe8d4bfe`. A fresh diagnostic cache and the worktree’s release `pdfx-pdf-worker` (SHA-256 `2e5c7d5a3b5c2a5278c472de54c92629966425e8a8d6422bf9bf719ff3ef14cc`) produced 13, 16, 13 and 15 blocks on pages 1–4. The 295 line rectangles, limits and column intervals came from the worker. The four-page JSON dump had SHA-256 `f53bedfd45b91cb57ae61409d41db434e897354eb5f6172219a028e856e20b83`.
 - HeadlessChrome 148.0.7778.96 used DPR 1 and 816 × 1056 CSS px pages at 96/72 px per point. The probe waited for loaded fonts and three consecutive unchanged comparisons. It measured each DOM box relative to its own page. The 56 `.page-flow` boxes matched their `.page-flow-text` children exactly. Their maximum absolute left, right and width errors were 0.0155, 0.0267 and 0.0156 px.
@@ -24,11 +24,13 @@ The gap compares the horizontal extrema across the whole page, regardless of ver
 
 Two targets differ from the raw union. Page 1 block 2 spans three author lines with `columnId=255`. Its safe right is 718.049 px. The existing `page-single` path yielded a union of three child spans ending at 718.203 px. Page 1 block 5 has raw right 438.153 px, but the worker assigned it to column 0 with safe right 408.165 px. Its measured right was 408.141 px. That is 30.012 px inside the raw edge and its width is 30.003 px smaller than the raw width. The column clamp takes precedence for this label.
 
+Block 5 is the centered, single-line institution label “World Labs”. Its ink crosses the divider, but spans only 7.53% of the page. The worker requires 34% for spanning lines and assigns this short line by its midpoint (407.448 px). The original safe interval was [0, 408.165]. The baseline already clamped its right edge to 408.156 px. The updated short translation rendered from 376.734 to 395.000 px within a 31 × 11 px client box with no scroll excess. No body or caption broke the 1 px raw-ink bound.
+
 ### Per-block comparison
 
 Each triplet is **left / right / width** in CSS px. Raw ink uses the minimum line left and maximum line right. The target intersects that interval with `columnInterval`. Both pre and post values are measured DOM boxes. Δ is post minus target, calculated before rounding. Ordinals start at one.
 
-| Page | Block | Class | Raw ink | Target | Pre 980ee16d | Post 9996f0fa | Δ |
+| Page | Block | Class | Raw ink | Target | Pre 980ee16d | Post rotation fix | Δ |
 |---:|---:|---|---|---|---|---|---|
 | 1 | 1 | Spanning title | 111.372 / 704.483 / 593.110 | 111.372 / 704.483 / 593.110 | 111.359 / 704.469 / 593.109 | 111.359 / 704.469 / 593.109 | -0.013 / -0.014 / -0.001 |
 | 1 | 2 | Authors (single spans) | 98.602 / 718.261 / 619.659 | 98.602 / 718.049 / 619.447 | 98.766 / 718.203 / 619.438 | 98.766 / 718.203 / 619.438 | +0.164 / +0.154 / -0.009 |
@@ -98,15 +100,41 @@ The `copy` array matched `980ee16d` byte for byte. The focused `fits dense Chine
 | 92% | 9.98507 | 9.10723 | 1.2082 | 9.82659 | 1.1197 |
 | 132% | 14.32640 | 13.08230 | 1.2068 | 14.39190 | 1.0970 |
 
+### Four page orientations
+
+The automated test in `tests/translate-browser.test.mjs` runs both modes at 53%, 92% and 132% with 0°, 90°, 180° and 270° page rotation. The 5,957-byte `copy` declaration has SHA-256 `767c9e916cc2793ccb1606c8c8249d4c8c0ab35645e9d314adb355194f0927cd`. Each combination uses the same 21 stress translations, with rounded line coordinates on pages 3 and 4, plus three synthetic single-column blocks. Those blocks reuse page 3 translations 3, 9 and 7, with left and right margins and `columnInterval=[0,1]`. The other intervals are `[0,0.5008]` and `[0.5008,1]`.
+
+An independent Chrome run used production `layout`, `visible`, `PageTranslation`, the bundled CSS and KaTeX fonts with white canvas tiles and a fixture queue. It inverted visual rectangles into reading coordinates before checking the original ink, formula boxes, visible text ranges, masks and guards. These are synthetic rotations. The separate PDFium tests passed 64 chart, table and separator raster comparisons across four rotations and both modes. Eight further comparisons cover gutter review numbers at 0°. The worker adds page rotation to intrinsic glyph orientation in `extract.rs`. The corresponding ink and limits rotate, while `layout.rs` computes column intervals in reading order. Only horizontal text that turns with the page enters the rotated flow. Independently oriented text and grouped spanning labels retain per-line placement.
+
+| Measurement across 24 combinations | b8a7be61 | After correction |
+|---|---:|---:|
+| Observations missing text / omitted characters | 24 / 114 | 0 / 0 |
+| Max body size relative to cap | 107.71% | 100% |
+| Max text range excursion beyond button | 86 px | 0.015625 px |
+| Max formula excursion | 18.672 px | 0 px |
+| Max adjacent mask overlap | 2 px | 0 px |
+| Max mask overlap with neighboring text | 1.992 px | 0 px |
+| Max excess beyond lower guard | 1.303 px | 0 px |
+| Page 4 block 6 at 132%, 180°, right overhang beyond source ink | 88.460 px | 0 px |
+
+Each angle contributed 144 complete paragraphs, 984 visible text-range fragments and 72 inline formulas after correction. The largest absolute left, right or width error for the flow or its child was 0.0279 px, including a 0.0263 px maximum on the synthetic single-column page. No mask holes, lane crossings, scroll excess, tail losses, neighboring paragraph overlaps or protected-area intrusions were detected. The maximum range excursion is within the unchanged 0.25 px tolerance. The test also checks that formulas stay on one line, justified non-final prose lines end within 1 px of the box edge and final lines start within 1 px of the ink left. No dialog content contributes to the text comparison.
+
+| Zoom, all modes and angles | Lowest body size / cap | Highest page max/min | Max box error (px) |
+|---:|---:|---:|---:|
+| 53% | 82.82% | 1.2075 | 0.0278 |
+| 92% | 82.77% | 1.2082 | 0.0263 |
+| 132% | 82.87% | 1.2068 | 0.0279 |
+
 ## Native macOS WKWebView
 
-A Swift AppKit harness loaded the Vite production-mode probe over loopback HTTP in a 1000 × 1200 borderless `WKWebView`. The post-fix Chrome probe and native WebKit loaded byte-identical JavaScript for the main run. The probe rendered `PageTranslation` with `reader.css`, `translate.css` and KaTeX CSS. It allowed natural line wrapping with no forced line breaks.
+A Swift AppKit harness loaded the Vite production-mode probe over loopback HTTP in a 1000 × 1200 borderless `WKWebView`. The post-fix Chrome probe and native WebKit loaded byte-identical JavaScript for the main run. The probe rendered `PageTranslation` with all five production stylesheets, including `reader.css`, `translate.css` and KaTeX CSS. It allowed natural line wrapping with no forced line breaks.
 
 - macOS 27.3 (26C62), WebKit framework 22626.1.17.11.6, DPR 2, `document.fonts.status = loaded`
 - UA `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)`
-- `PageTranslation.tsx` SHA-256 `fe47916b814a2ac47c68e7d331205c204b03849357242157176f283d59d30d3d`
+- `Reader.tsx` SHA-256 `59618230ee32cedde0f36efa8f1757e58520ff9df26feb20a9800ae7af2e54d3`
+- `PageTranslation.tsx` SHA-256 `930fdaada961f50f6711e8155cd7db8957da01ebea77071940cd116990052f3f`
 - `translate.css` SHA-256 `dd42b26bd7653641af1d32dc90c609046eeed9089e696c709ef9572eee045e8d`
-- Bundled probe CSS SHA-256 `65f9e436d973a219427d1041a8042be1cf46264a4a76ea8701ed62481f150c99`
+- Bundled probe CSS SHA-256 `fc7a2eae229e2bdb5b86b6cb92079b14559fe5cb98c275569f5aa4ba7108bb51`
 
 The main run used real KaTeX. A second run made the KaTeX dependency throw for `E=mc^2` alone to exercise the component’s `.page-math` catch path. Both runs used identical CSS. The other three prose cases and all 13 Atlas page 3 blocks returned identical measurements in both runs.
 

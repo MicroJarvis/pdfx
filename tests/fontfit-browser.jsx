@@ -3,8 +3,10 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { PageTranslation } from "../src/reader/PageTranslation";
 import { pointsToCss } from "../src/reader/layout";
-import "../src/reader/reader.css";
+import "../src/reader/annotations/annotations.css";
 import "../src/reader/translate.css";
+import "../src/reader/citation-portal.css";
+import "../src/reader/reader.css";
 import "katex/dist/katex.min.css";
 
 // De-identified PDFium ink in visual points (612 × 792), rounded to 0.01 pt.
@@ -68,7 +70,6 @@ const copy = [
 const entries = pages.map((page, p) => page.map(([top, bottom, ...rows], i) => {
   const lines = rows.map(([l,t,r,b]) => [l/612,t/792,r/612,b/792]);
   const bbox = [0,1,2,3].map(k => (k<2 ? Math.min : Math.max)(...lines.map(line => line[k])));
-  const figureCaption = p === 0 && i === 0;
   const split = .5008;
   const singleColumn = bbox[0] < split && bbox[2] > split;
   const columnId = singleColumn ? 255 : Number(bbox[0] >= split);
@@ -80,6 +81,26 @@ const entries = pages.map((page, p) => page.map(([top, bottom, ...rows], i) => {
   return { block: { bbox, lines, limits, turn:0, heading, columnId, columnInterval, origInkLeft, origInkRight },
     state: { phase:"completed", text:copy[p][i] } };
 }));
+// Also exercise real single-column semantics (column 0, no divider). Reuse
+// complete prose, caption and math translations with wide, inset source ink.
+const single = [2,8,6].map(i => {
+  const { block, state } = entries[0][i];
+  const x = v => 72/612 + 2*(v - (i === 8 ? 317 : 58)/612);
+  const dy = i === 8 ? 80/792 : 0; // place the caption between the two paragraphs
+  const widen = ([l,t,r,b]) => [x(l),t+dy,x(r),b+dy];
+  return { block: { ...block, bbox:widen(block.bbox), lines:block.lines.map(widen),
+    limits:block.limits.map(([,t,,b]) => [0,t,1,b]), columnId:0, columnInterval:[0,1],
+    origInkLeft:x(block.origInkLeft), origInkRight:x(block.origInkRight) }, state };
+});
+const sheets = [...entries,single];
+
+// Match VisualNormalizedV1. Ink and guards turn with the raster, whereas
+// columnInterval and the independent reference boxes stay in reading order.
+function visual({block,state}, turn) {
+  const spin = ([l,t,r,b]) => [[l,t,r,b], [1-b,l,1-t,r], [1-r,1-b,1-l,1-t], [t,1-r,b,1-l]][turn];
+  return { block: { ...block, turn, bbox:spin(block.bbox), lines:block.lines.map(spin), limits:block.limits.map(spin) }, state };
+}
+
 const errors = [];
 window.addEventListener("error", e => errors.push(e.message));
 const report = console.error;
@@ -97,20 +118,35 @@ function Tile({width, height}) {
     }} />;
 }
 
-function inspect(section, p, scale) {
-  const page = section.getBoundingClientRect();
+function inspect(section, p, scale, turn) {
+  const frame = section.getBoundingClientRect();
+  const page = new DOMRect(0,0,turn%2 ? frame.height : frame.width,turn%2 ? frame.width : frame.height);
+  const read = rect => {
+    const l = rect.left-frame.left, t = rect.top-frame.top, r = rect.right-frame.left, b = rect.bottom-frame.top;
+    switch (turn) {
+      case 1: return new DOMRect(t,frame.width-r,rect.height,rect.width);
+      case 2: return new DOMRect(frame.width-r,frame.height-b,rect.width,rect.height);
+      case 3: return new DOMRect(frame.height-b,l,rect.height,rect.width);
+      default: return new DOMRect(l,t,rect.width,rect.height);
+    }
+  };
+  const bounds = el => read(el.getBoundingClientRect());
   const paragraphs = [...section.querySelectorAll(".page-paragraph")];
   const rects = [];
   const alignment = [];
   const sizes = [], lengths = [], issues = [];
   let scroll = 0, bottom = 0, rightOverflow = 0, overlap = 0, guard = 0, ranges = 0, math = 0;
-  for (const [i,{block,state}] of entries[p].entries()) {
+  if (paragraphs.length !== sheets[p].length) issues.push("paragraph-count");
+  for (const [i,{block,state}] of sheets[p].entries()) {
     const paragraph = paragraphs[i];
     const ink = paragraph.querySelector(".page-ink");
     const node = ink.querySelector(":scope > span");
-    const box = ink.getBoundingClientRect();
+    const box = bounds(ink), textBox = bounds(node);
     const flow = paragraph.querySelector(".page-flow");
     const flowText = paragraph.querySelector(".page-flow-text");
+    const rotation = new DOMMatrix(getComputedStyle(paragraph).transform);
+    if (flow !== ink || flowText !== node || paragraph.querySelectorAll(".page-ink").length !== 1 ||
+        rotation.a !== [1,0,-1,0][turn] || rotation.b !== [0,1,0,-1][turn]) issues.push([i,"flow-direction"]);
     const style = getComputedStyle(node);
     const size = parseFloat(style.fontSize);
     const fragments = [];
@@ -120,7 +156,10 @@ function inspect(section, p, scale) {
       if (textNode.parentElement?.closest(".katex, .page-math")) continue;
       const flowRange = document.createRange();
       flowRange.selectNodeContents(textNode);
-      fragments.push(...flowRange.getClientRects());
+      const parts = Array.from(flowRange.getClientRects(), read);
+      if (textNode.data.trim() && (!parts.some(r => r.width && r.height) ||
+          !textNode.parentElement.checkVisibility({opacityProperty:true,visibilityProperty:true}))) issues.push([i,"hidden-run"]);
+      fragments.push(...parts);
     }
     const visibleFragments = fragments.filter(rect => rect.width && rect.height);
     const rowMap = new Map();
@@ -137,17 +176,18 @@ function inspect(section, p, scale) {
     alignment.push({
       heading: block.heading,
       column: block.columnId,
+      interval: block.columnInterval,
       justify: style.textAlign === "justify",
       textAlign: style.textAlign,
       textAlignLast: style.textAlignLast,
       left: box.left,
       right: box.right,
-      flowLeft: flow?.getBoundingClientRect().left ?? box.left,
-      flowRight: flow?.getBoundingClientRect().right ?? box.right,
-      flowWidth: flow?.getBoundingClientRect().width ?? box.width,
-      textLeft: flowText?.getBoundingClientRect().left ?? box.left,
-      textRight: flowText?.getBoundingClientRect().right ?? box.right,
-      textWidth: flowText?.getBoundingClientRect().width ?? box.width,
+      flowLeft: box.left,
+      flowRight: box.right,
+      flowWidth: box.width,
+      textLeft: textBox.left,
+      textRight: textBox.right,
+      textWidth: textBox.width,
       origInkLeft: page.left + block.origInkLeft * page.width,
       origInkRight: page.left + block.origInkRight * page.width,
       origInkWidth: (block.origInkRight - block.origInkLeft) * page.width,
@@ -168,7 +208,7 @@ function inspect(section, p, scale) {
     if (!masks.length || !masks.every(mask => getComputedStyle(mask).backgroundColor === "rgb(255, 255, 255)" && getComputedStyle(mask).opacity === "1")) issues.push([i,"paper"]);
     if (![node,ink].every(el => getComputedStyle(el).overflow === "visible")) issues.push([i,"clipped"]);
     const [l,t,r,b] = block.bbox;
-    const next = entries[p].find(other => other.block.columnId === block.columnId && other.block.bbox[1] > b);
+    const next = sheets[p].find(other => other.block.columnId === block.columnId && other.block.bbox[1] > b);
     // Independent of the painted container. Never grant more than the mask
     // bleed, half the inter-block gap, or the next protected original pixel.
     const limit = Math.min(block.limits.at(-1)[3], next ? (b + next.block.bbox[1])/2 : 1);
@@ -179,31 +219,42 @@ function inspect(section, p, scale) {
     while (walker.nextNode()) {
       const range = document.createRange();
       range.selectNodeContents(walker.currentNode);
-      content.push(...range.getClientRects());
+      content.push(...Array.from(range.getClientRects(), read));
     }
     ranges += content.length;
     const formulas = [...node.querySelectorAll(".katex, .katex-html, .katex-base, .page-math")];
     math += formulas.length;
-    content.push(...formulas.map(el => el.getBoundingClientRect()));
+    content.push(...formulas.map(bounds));
+    const expressions = [...node.querySelectorAll(".katex[aria-label], .page-math")];
+    if (expressions.length !== (state.text.match(/\$[^$]+\$/g) ?? []).length || expressions.some(el => {
+      const style = getComputedStyle(el);
+      return style.whiteSpace !== "nowrap" || style.textAlign !== "left" || el.getClientRects().length !== 1 ||
+        !el.checkVisibility({opacityProperty:true,visibilityProperty:true}) || !bounds(el).width;
+    })) issues.push([i,"math"]);
+    if (content.some(r => r.left < box.left-.25 || r.right > box.right+.25 ||
+        r.top < box.top-.25 || r.bottom > box.bottom+.25)) issues.push([i,"range-fit"]);
     if (!content.length || !content.some(rect => rect.width && rect.height)) issues.push([i,"empty"]);
-    const extent = [box,...content,...masks.map(mask => mask.getBoundingClientRect())];
+    const maskBoxes = masks.map(bounds);
+    const extent = [box,...content,...maskBoxes];
     const low = Math.min(...extent.map(rect => rect.top)), high = Math.max(...extent.map(rect => rect.bottom));
     if (extent.some(rect => rect.left < lane[0]-.5 || rect.right > lane[1]+.5) || low < page.top+t*page.height-3.5) issues.push([i,"bounds"]);
     rightOverflow = Math.max(rightOverflow, ...extent.map(rect => Math.max(0, rect.right - lane[1])));
-    if (!block.heading && !masks.some(mask => {
-      const m = mask.getBoundingClientRect();
+    if (block.lines.some(([x,y,u,v]) => !maskBoxes.some(m => {
+      return m.left <= x*page.width+.5 && m.right >= u*page.width-.5 &&
+        m.top <= y*page.height+.5 && m.bottom >= v*page.height-.5;
+    }))) issues.push([i,"line-mask"]);
+    if (!block.heading && !maskBoxes.some(m => {
       return m.left <= page.left+l*page.width+.5 && m.right >= page.left+r*page.width-.5 &&
         m.top <= page.top+t*page.height+.5 && m.bottom >= page.top+b*page.height-.5;
     })) issues.push([i,"mask"]);
     const actualBottom = Math.max(...content.map(rect => rect.bottom));
     const tail = document.createRange();
     tail.selectNodeContents(node.lastChild);
-    const last = [...tail.getClientRects()].at(-1);
+    const last = [...tail.getClientRects()].map(read).at(-1);
     if (!last?.width || !last.height || last.bottom > safeBottom+.5 || last.bottom > box.bottom+.5) issues.push([i,"tail"]);
     if (content.some(r => r.left < box.left-.5 || r.right > box.right+.5 || r.top < box.top-.5)) issues.push([i,"ink"]);
     if (flow && flowText) {
-      const flowBox = flow.getBoundingClientRect();
-      const textBox = flowText.getBoundingClientRect();
+      const flowBox = bounds(flow);
       const expectedLeft = page.left + Math.max(block.origInkLeft, block.columnInterval[0]) * page.width;
       const expectedRight = page.left + Math.min(block.origInkRight, block.columnInterval[1]) * page.width;
       if (Math.abs(flowBox.left - expectedLeft) > 1 || Math.abs(flowBox.right - expectedRight) > 1 ||
@@ -213,10 +264,10 @@ function inspect(section, p, scale) {
     }
     bottom = Math.max(bottom,high-safeBottom,actualBottom-box.bottom);
     scroll = Math.max(scroll,node.scrollHeight-node.clientHeight,ink.scrollHeight-ink.clientHeight);
-    guard = Math.max(guard,high-page.top-block.limits.at(-1)[3]*page.height);
+    guard = Math.max(guard,block.limits[0][1]*page.height-low,high-page.top-block.limits.at(-1)[3]*page.height);
     // Independent raster bounds include the upper limit of the product,
     // which is above the equation number used by the text layer.
-    if (!block.columnId) {
+    if (p < 2 && !block.columnId) {
       const [start,end] = p ? [560.83,587.44] : [567,596];
       guard = Math.max(guard, Math.min(high,page.top+end*scale)-Math.max(low,page.top+start*scale));
     }
@@ -230,8 +281,10 @@ function inspect(section, p, scale) {
   return { min,max,ratio:max/min,cap:8.97*scale,scroll,bottom,right:rightOverflow <= .5 ? 0 : rightOverflow,overlap,guard,ranges,math,lengths,issues,rects,alignment };
 }
 
-window.fixture = async (mode,zoom,stream) => {
-  const scale = pointsToCss * zoom, width = 612*scale, height = 792*scale;
+window.fixture = async (mode,zoom,stream,rotation) => {
+  const turn = rotation ?? 0;
+  const scale = pointsToCss * zoom, width = (turn%2 ? 792 : 612)*scale, height = (turn%2 ? 612 : 792)*scale;
+  const displayed = rotation === undefined ? entries : sheets.map(sheet => sheet.map(entry => visual(entry,turn)));
   if (mode === "original") {
     flushSync(() => root.render(<Tile width={width} height={height}/>));
     await frame();
@@ -241,10 +294,10 @@ window.fixture = async (mode,zoom,stream) => {
     <div className={mode === "dual" ? "page-pair" : "page-single"}>
       {mode === "dual" && <main className="viewport"><Tile width={width} height={height}/></main>}
       <div key={mode} className="viewport">
-        {entries.map((blocks,p) => <section key={p} style={{position:"relative",width,height}}>
+        {displayed.map((blocks,p) => <section key={p} style={{position:"relative",width,height}}>
           <Tile width={width} height={height}/>
           <PageTranslation queue={{ entries:() => partial ? blocks.map(({block}) => ({block,state:{phase:"streaming",text:"译文"}})) : blocks }}
-            width={width} height={height} pageIndex={p+2}/>
+            pdfRotate={turn*90} width={width} height={height} pageIndex={p+2}/>
         </section>)}
       </div>
     </div>
@@ -258,7 +311,7 @@ window.fixture = async (mode,zoom,stream) => {
     await frame();
     if (errors.length) throw Error(errors.join(","));
     const sections = [...document.querySelectorAll(".viewport:last-child section")];
-    const metrics = sections.map((section,p) => inspect(section,p,scale));
+    const metrics = sections.map((section,p) => inspect(section,p,scale,turn));
     const key = JSON.stringify(metrics);
     if (key !== last || document.fonts.status !== "loaded") stable = 0;
     else if (++stable === 2) return metrics;
