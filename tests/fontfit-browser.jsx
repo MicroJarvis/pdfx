@@ -319,3 +319,66 @@ window.fixture = async (mode,zoom,stream,rotation) => {
   }
   throw Error("unstable geometry");
 };
+
+// Five full rows followed by one short source row. Keep the paragraph in
+// one flow even while its first translated token is still incomplete.
+window.spanningCaption = async mode => {
+  const width = 816, height = 1056;
+  const lines = [554,553,554,552,553,161].map((right,i) =>
+    [58/612,(196+11*i)/792,right/612,(205+11*i)/792]);
+  const block = { turn:0, columnId:255, columnInterval:[58/612,554/612], heading:false,
+    lines, bbox:[lines[0][0],lines[0][1],lines[0][2],lines[5][3]],
+    limits:lines.map(() => [0,192/792,1,264/792]) };
+  const text = "<b>Figure 5.</b> 比较不同条件下的视图生成结果。<b>Top:</b> 给出输入相机的观测图像，所有方法采用相同的输入条件与采样顺序。" +
+    "<b>Middle:</b> 在相同的相机轨迹下，使用 $G_\\Omega$ 预测每个视图，逐步加入先前生成的图像作为上下文。" +
+    "<b>Bottom:</b> 对比方法分别处理每一帧，无法保持不同相机之间场景内容的一致性。最后一组结果不使用任何先前观测，采用独立生成。";
+  const render = state => flushSync(() => root.render(<StrictMode>
+    <div className={mode === "dual" ? "page-pair" : "page-single"}>
+      {mode === "dual" && <main className="viewport"><Tile width={width} height={height}/></main>}
+      <div key={mode} className="viewport"><section style={{position:"relative",width,height}}>
+        <Tile width={width} height={height}/>
+        <PageTranslation queue={{entries:() => [{block,state}]}} width={width} height={height} pageIndex={0}/>
+      </section></div>
+    </div></StrictMode>));
+  render({phase:"streaming",text:"译文"});
+  await frame();
+  const streaming = document.querySelectorAll(".page-flow-justify").length;
+  render({phase:"completed",text});
+  await frame();
+  await document.fonts.ready;
+  await frame();
+  await frame();
+  const section = document.querySelector("section");
+  const flow = section.querySelector(".page-flow-justify");
+  const style = getComputedStyle(flow);
+  const box = flow.getBoundingClientRect(), page = section.getBoundingClientRect();
+  const walker = document.createTreeWalker(flow,NodeFilter.SHOW_TEXT);
+  const range = document.createRange(), rows = new Map();
+  const ink = [...flow.querySelectorAll(".katex,.katex-html,.katex-base")].map(el => el.getBoundingClientRect());
+  while (walker.nextNode()) {
+    range.selectNodeContents(walker.currentNode);
+    const rects = [...range.getClientRects()];
+    ink.push(...rects);
+    if (walker.currentNode.parentElement.closest(".katex")) continue;
+    for (const rect of rects) {
+      const row = rows.get(rect.top) ?? {left:rect.left,right:rect.right};
+      row.left = Math.min(row.left,rect.left);
+      row.right = Math.max(row.right,rect.right);
+      rows.set(rect.top,row);
+    }
+  }
+  const tail = flow.lastChild;
+  range.setStart(tail,tail.length-7);
+  range.setEnd(tail,tail.length);
+  const final = [...rows.values()].at(-1);
+  return { streaming, paragraphs:section.querySelectorAll(".page-paragraph").length,
+    inks:section.querySelectorAll(".page-ink").length, weight:style.fontWeight,
+    strong:[...flow.querySelectorAll("strong")].map(el => [el.textContent,getComputedStyle(el).fontWeight]),
+    math:flow.querySelector(".katex[aria-label]")?.ariaLabel,
+    align:style.textAlign, lastAlign:style.textAlignLast, rows:rows.size,
+    rightError:Math.max(...[...rows.values()].slice(0,-1).map(row => Math.abs(row.right-page.left-554*pointsToCss))),
+    lastLeft:Math.abs(final.left-page.left-58*pointsToCss), lastGap:box.right-final.right,
+    tail:range.toString(), tailRuns:range.getClientRects().length,
+    overflow:ink.some(r => r.top<box.top-.25 || r.bottom>box.bottom+.25 || r.left<box.left-.25 || r.right>box.right+.25)
+      || flow.scrollHeight>flow.clientHeight || flow.scrollWidth>flow.clientWidth || box.bottom>page.top+264*pointsToCss };
+};

@@ -12,8 +12,8 @@ mod layout;
 pub use layout::Layout;
 
 /// Keep the worker writer and library search reader in sync. Earlier indexes
-/// can isolate a floating accent between two lines of prose.
-pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-15/mask-10";
+/// can strand a short spanning tail in the left column.
+pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-16/mask-10";
 
 pub const MAX_CHARS: usize = 64_000;
 pub const MAX_BYTES: usize = 16 << 20;
@@ -397,6 +397,242 @@ mod tests {
         assert!(blocks[0].styles.iter().any(|s| s.bold));
         assert!(blocks[0].styles.iter().any(|s| s.italic));
         assert!(blocks[0].styles.iter().any(|s| s.math));
+    }
+
+    // A persistent gutter below the spanning paragraph. Its right-hand rows
+    // move behind all the left-hand rows during reading-order sorting.
+    fn with_columns(mut rows: Vec<(&str, u32, u32)>) -> Layout {
+        for y in [300, 312, 324] {
+            rows.push(("Left column contains separate body text", 40, y));
+            rows.push(("Right column contains separate body text", 325, y));
+        }
+        layout(&rows)
+    }
+
+    const SPAN: &str =
+        "Abstract. A full width summary covers the central gutter and introduces the result";
+
+    #[test]
+    fn spanning_abstract_inherits_one_or_two_short_tails_only() {
+        for n in 1..=2 {
+            let mut rows = vec![(SPAN, 40, 100), ("with supporting evidence from", 40, 112)];
+            if n == 2 {
+                rows.push(("two experiments.", 40, 124));
+            }
+            let page = with_columns(rows).finish(&Context::default());
+            page.validate(0).unwrap();
+            assert!(
+                page.lines[..=n]
+                    .iter()
+                    .all(|l| l.column_id == 255
+                        && l.column_interval == page.lines[0].column_interval)
+            );
+            let blocks = page.translation_blocks([600., 800.]);
+            assert_eq!(blocks.len(), 3);
+            assert_eq!(blocks[0].lines.len(), n + 1);
+            assert!(!blocks[0].heading);
+            assert_eq!(blocks[1].column_id, 0);
+            assert_eq!(blocks[2].column_id, 1);
+            assert!(blocks[1].bbox[2] < blocks[2].bbox[0]);
+        }
+    }
+
+    #[test]
+    fn right_peer_even_on_a_nearby_baseline_blocks_tail_promotion() {
+        for dy in [0, 4] {
+            let page = with_columns(vec![
+                (SPAN, 40, 100),
+                ("Left column starts here", 40, 112),
+                ("Right column starts here", 325, 112 + dy),
+                ("Another line in the left column", 40, 124),
+            ])
+            .finish(&Context::default());
+            let blocks = page.translation_blocks([600., 800.]);
+            assert_eq!(blocks[0].lines.len(), 1);
+            assert_eq!(blocks[1].column_id, 0);
+            assert_eq!(blocks[1].lines.len(), 2);
+            assert!(
+                blocks
+                    .iter()
+                    .any(|b| b.column_id == 1 && b.source.starts_with("Right column starts"))
+            );
+            assert!(
+                !blocks
+                    .iter()
+                    .any(|b| b.source.contains("Left") && b.source.contains("Right"))
+            );
+        }
+    }
+
+    #[test]
+    fn spanning_tail_respects_new_sections_captions_pitch_indent_and_protected_ink() {
+        for next in [
+            "3.1. Method",
+            "1. Introduction",
+            "Figure 6",
+            "Fig. 6. Results",
+            "Table 2",
+            "图 6",
+            "表 2",
+        ] {
+            let page =
+                with_columns(vec![(SPAN, 40, 100), (next, 40, 112)]).finish(&Context::default());
+            assert_eq!(page.lines[1].column_id, 0, "{next}");
+            let blocks = page.translation_blocks([600., 800.]);
+            assert_eq!(blocks[0].source, SPAN);
+            assert_eq!(blocks[1].source, next);
+            assert_eq!(blocks[1].heading, next.starts_with(['3', '1']));
+        }
+        let split = |layout: Layout| {
+            let page = layout.finish(&Context::default());
+            assert_eq!(page.lines[1].column_id, 0);
+            assert_eq!(page.translation_blocks([600., 800.])[0].lines.len(), 1);
+        };
+        for (left, y) in [(48, 112), (40, 117), (40, 107), (45, 112)] {
+            split(with_columns(vec![
+                (
+                    "A complete spanning paragraph ends with a period across the page.",
+                    40,
+                    100,
+                ),
+                ("A separate paragraph.", left, y),
+            ]));
+        }
+        let rows = || with_columns(vec![(SPAN, 40, 100), ("independent generation.", 40, 114)]);
+        split(rows().with_graphics(&[[0.07, 102. / 800., 0.85, 103. / 800.]]));
+        split(rows().with_graphics(&[[0.07, 108. / 800., 0.3, 109. / 800.]]));
+        let mut glyphs = rows().finish(&Context::default()).glyphs;
+        for em in [7., 13., 14.] {
+            for g in glyphs.iter_mut().filter(|g| g.baseline == 114.) {
+                g.em = em;
+            }
+            split(Layout::new(0, glyphs.clone(), [600., 800.]));
+        }
+        let mut display = layout(&[("$x=y$", 80, 104)])
+            .finish(&Context::default())
+            .glyphs;
+        for g in &mut display {
+            g.bbox[1] = 102. / 800.;
+            g.raw += glyphs.len() as u32;
+        }
+        for g in glyphs.iter_mut().filter(|g| g.baseline == 114.) {
+            g.em = 10.;
+        }
+        glyphs.extend(display);
+        let page = Layout::new(0, glyphs, [600., 800.]).diagnose(Diagnostic::default(), false);
+        assert_eq!(page.diagnostic.corrupted.len(), 1);
+        split(page);
+    }
+
+    #[test]
+    fn a_new_caption_breaks_in_the_same_column_but_a_wrapped_reference_does_not() {
+        let page = layout(&[
+            ("This comparison uses the methods of", 40, 100),
+            ("Fig. 7; bands show the range of results.", 40, 112),
+            ("Figure 6. A new comparison starts here.", 40, 124),
+            ("Table 2. Summaries for all methods.", 40, 136),
+        ])
+        .finish(&Context::default());
+        let blocks = page.translation_blocks([600., 800.]);
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0].lines.len(), 2);
+        assert!(blocks[1].source.starts_with("Figure 6."));
+        assert!(blocks[2].source.starts_with("Table 2."));
+    }
+
+    #[test]
+    fn a_dense_figure_keeps_six_caption_lines_and_only_local_bold_labels() {
+        let caption = [
+            "Figure 5. A comparison of the generated views under different conditions in our study",
+            "Top: Input observations and generated images are shown for each sample in this study",
+            "Middle: We use the same conditions and compare the resulting images for all samples",
+            "Bottom: The results are shown in order for the complete sequence of generated views",
+            "The final setting uses the same camera positions but processes each view through",
+            "independent generation.",
+        ];
+        let mut rows: Vec<_> = caption
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| (s, 40, 180 + 11 * i as u32))
+            .collect();
+        rows.push(("A Genuine Large Heading", 40, 270));
+        for y in (48..156).step_by(9) {
+            rows.push((
+                "These small diagram labels outnumber the ordinary text glyphs on the page by far",
+                40,
+                y,
+            ));
+        }
+        let mut glyphs = with_columns(rows).finish(&Context::default()).glyphs;
+        let labels = ["Figure 5", "Top:", "Middle:", "Bottom:"];
+        for g in &mut glyphs {
+            let y = g.baseline as u32;
+            if y < 160 {
+                g.em = 5. + (y % 2) as f64;
+            } else if y == 270 {
+                g.em = 13.;
+            } else if y < 270 {
+                g.em = 9.;
+                let i = ((y - 180) / 11) as usize;
+                g.bold = labels
+                    .get(i)
+                    .is_some_and(|s| g.bbox[0] * 600. < 40. + 6. * s.len() as f64 - 1.);
+            }
+        }
+        let page = Layout::new(0, glyphs, [600., 800.])
+            .with_graphics(&[[0., 0., 1., 160. / 800.]])
+            .finish(&Context::default());
+        page.validate(0).unwrap();
+        assert!(page.glyphs.iter().filter(|g| g.em <= 6.).count() > page.glyphs.len() / 2);
+        let blocks = page.translation_blocks([600., 800.]);
+        assert_eq!(blocks.len(), 4);
+        let figure = &blocks[0];
+        assert_eq!(figure.column_id, 255);
+        assert_eq!(figure.lines.len(), 6);
+        assert!(figure.lines[..5].iter().all(|b| b[0] < 0.5 && b[2] > 0.5));
+        assert!(figure.lines[5][2] < 0.5);
+        assert_eq!(figure.source, caption.join(" "));
+        assert!(!figure.heading);
+        assert_eq!(
+            figure
+                .styles
+                .iter()
+                .filter(|s| s.bold)
+                .map(|s| &figure.source[s.start..s.end])
+                .collect::<Vec<_>>(),
+            labels
+        );
+        assert!(blocks[1].heading);
+        assert_eq!(blocks[1].source, "A Genuine Large Heading");
+        assert_eq!([blocks[2].column_id, blocks[3].column_id], [0, 1]);
+    }
+
+    #[test]
+    fn size_alone_does_not_turn_captions_or_long_prose_into_headings() {
+        for label in [
+            "Figure 5. Results",
+            "Fig. 5. Results",
+            "Table 2. Results",
+            "图 5. Results",
+            "表 2. Results",
+        ] {
+            let mut page = with_columns(vec![
+                (label, 40, 100),
+                ("A genuine large title", 40, 135),
+                ("continued on two rows", 40, 149),
+                ("A longer passage starts here", 40, 190),
+                ("and continues on a second row", 40, 204),
+                ("and then on a third row.", 40, 218),
+            ])
+            .finish(&Context::default());
+            for g in page.glyphs.iter_mut().filter(|g| g.baseline < 250.) {
+                g.em = 13.;
+            }
+            let blocks = page.translation_blocks([600., 800.]);
+            assert!(!blocks[0].heading, "{label}");
+            assert!(blocks[1].heading && blocks[1].lines.len() == 2);
+            assert!(!blocks[2].heading && blocks[2].lines.len() == 3);
+        }
     }
 
     #[test]

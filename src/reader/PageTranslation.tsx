@@ -455,7 +455,7 @@ function fitFlow(node: HTMLElement, cap: number) {
   return size;
 }
 
-const caption = /^\s*(?:fig(?:ure)?\.?|图|table|表)\s*\d+\s*[.:：、]?/i;
+const caption = /^\s*(?:<b>\s*)?(?:fig(?:ure)?\.?|图|table|表)\s*\d+\s*[.:：、]?/i;
 
 const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, height: pageHeight, flowTurn, text, streaming, cap, above, below }: {
   flowTurn: number | null;
@@ -676,8 +676,9 @@ export function PageTranslation({ queue, pageIndex, width, height, pdfRotate = 0
     if (state.phase === "failed" || state.phase === "cancelled") return <button key={i} className="page-retry"
       title={state.error} aria-label="重试此段" onClick={retry} style={{ left: l*width, top: t*height,
         maxWidth: (r-l)*width, maxHeight: (b-t)*height, fontSize: Math.min(12, (b-t)*height*.9) }}>↻ 重试</button>;
-    // Independent rotations and multi-line spanning labels keep per-line placement.
-    const flow = block.turn === pageTurn && (block.lines.length === 1 || block.columnId !== 255 || caption.test(state.text));
+    // Layout has verified the whole paragraph, including short spanning tails.
+    // A streamed translation can begin with markup or a partial label.
+    const flow = block.turn === pageTurn && (!block.heading || block.lines.length === 1 || block.columnId !== 255);
     return state.text && <Paragraph key={i} block={block} width={width} height={height} text={state.text}
       cap={cap} flowTurn={flow ? pageTurn : null} {...band(flow ? local : visual, i)}
       streaming={state.phase === "streaming"} />;

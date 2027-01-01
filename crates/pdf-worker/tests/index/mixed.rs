@@ -224,7 +224,7 @@ async fn mixed_page_graphics() {
         (12, "/paper-13/mask-9/"),
     ] {
         for table in ["text_page", "academic_index", "index_summary"] {
-            let current = "/paper-15/mask-10/";
+            let current = "/paper-16/mask-10/";
             let moved = db
                 .execute(
                     &format!("UPDATE {table} SET cache_key=replace(cache_key,?1,?2) WHERE instr(cache_key,?1)>0"),
@@ -250,6 +250,111 @@ async fn mixed_page_graphics() {
     println!("mixed.pdf before={before} after={after}");
     assert_eq!(before, after);
     assert_eq!(violations, [0; 4]);
+    h.reset();
+}
+
+#[tokio::test]
+async fn paper_15_spanning_tail_is_reindexed_and_reused_as_one_caption() {
+    let (h, dir) = host();
+    let path = dir.with_extension("pdf");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut content = String::new();
+    for (i, line) in [
+        "Figure 5. We compare many independent generations under the same conditions for all views and input images.",
+        "Top: We compare many independent generations under the same conditions for all views and input images.",
+        "Middle: We compare many independent generations under the same conditions for all views and input images.",
+        "Bottom: We compare many independent generations under the same conditions for all views and input images.",
+        "Our model can process multiple views at the same time and all other methods require a separate round of",
+        "independent generation.",
+    ].iter().enumerate() {
+        content.push_str(&format!("BT /F 9 Tf 55 {} Td ({line}) Tj ET\n", 670 - i * 11));
+    }
+    for y in [560, 548, 536] {
+        for x in [55, 325] {
+            content.push_str(&format!(
+                "BT /F 10 Tf {x} {y} Td (A separate column of prose appears here.) Tj ET\n"
+            ));
+        }
+    }
+    fs::write(&path, rotated_pdf(&content, "/MediaBox [0 0 612 792]")).unwrap();
+    let initial = open(&h, 1, path.clone()).await.unwrap();
+    assert!(!wait(&h, &initial, 1, 0, true).await.cached);
+    // Persist the split tail in a complete paper-15 cache. Recompute the
+    // digests too: rejection must be due to the version, not corrupt data.
+    use sha2::{Digest, Sha256};
+    let db = rusqlite::Connection::open(dir.join("cache.sqlite")).unwrap();
+    let current: String = db
+        .query_row("SELECT cache_key FROM index_summary", [], |r| r.get(0))
+        .unwrap();
+    assert!(current.contains("/paper-16/"));
+    let old = current.replace("/paper-16/", "/paper-15/");
+    for turn in 0_u32..4 {
+        let blob: Vec<u8> = db
+            .query_row(
+                "SELECT body FROM text_page WHERE page_index=?1",
+                [turn],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let raw = lz4_flex::decompress_size_prepended(&blob).unwrap();
+        let (mut page, graphics): (pdfx_paper::PageText, Vec<[f64; 4]>) =
+            pdfx_paper::decode(&raw).unwrap();
+        page.lines[5].column_id = 0;
+        page.lines[5].column_interval = page.lines[6].column_interval;
+        page.validate(turn).unwrap();
+        let split = page.translation_blocks(initial.pages[turn as usize].visual_points());
+        assert_eq!(split[0].lines.len(), 5);
+        assert_eq!(split[1].source, "independent generation.");
+        let raw = pdfx_paper::encode(&(page, graphics)).unwrap();
+        let body = lz4_flex::compress_prepend_size(&raw);
+        let digest = Sha256::new()
+            .chain_update(&old)
+            .chain_update(turn.to_be_bytes())
+            .chain_update(&body)
+            .finalize();
+        db.execute(
+            "UPDATE text_page SET cache_key=?1,body=?2,digest=?3 WHERE page_index=?4",
+            rusqlite::params![old, body, digest.as_slice(), turn],
+        )
+        .unwrap();
+    }
+    let index: Vec<u8> = db
+        .query_row("SELECT body FROM academic_index", [], |r| r.get(0))
+        .unwrap();
+    let digest = Sha256::new()
+        .chain_update(&old)
+        .chain_update(index)
+        .finalize();
+    db.execute(
+        "UPDATE academic_index SET cache_key=?1,digest=?2",
+        rusqlite::params![old, digest.as_slice()],
+    )
+    .unwrap();
+    db.execute("UPDATE index_summary SET cache_key=?1", [old])
+        .unwrap();
+    for epoch in [2, 3] {
+        let doc = open(&h, epoch, path.clone()).await.unwrap();
+        let status = wait(&h, &doc, 1, 0, true).await;
+        assert_eq!(status.cached, epoch == 3);
+        assert_eq!(status.batches == 0, epoch == 3);
+        for turn in 0..4 {
+            wait(&h, &doc, 2 + turn, turn, true).await;
+            let blocks = h
+                .translation_blocks(epoch, &doc.doc_handle, doc.doc_id.as_str(), turn)
+                .unwrap();
+            assert_eq!(blocks.len(), 3);
+            let figure = &blocks[0];
+            assert_eq!(figure.turn, turn as u8);
+            assert_eq!(figure.lines.len(), 6);
+            assert_eq!(figure.column_id, 255);
+            assert!(!figure.heading);
+            assert!(
+                figure.source.starts_with("Figure 5.")
+                    && figure.source.ends_with("independent generation.")
+            );
+            assert_eq!([blocks[1].column_id, blocks[2].column_id], [0, 1]);
+        }
+    }
     h.reset();
 }
 

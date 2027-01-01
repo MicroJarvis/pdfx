@@ -6,6 +6,7 @@ pub struct Layout {
     pub(super) page_index: u32,
     pub(super) lines: Vec<Segment>,
     em: f64,
+    size: [f64; 2],
     pub graphics: Vec<[f64; 4]>,
 }
 
@@ -148,12 +149,12 @@ fn segment(glyphs: &[Glyph], size: [f64; 2], em: f64, row: usize) -> Segment {
     }
 }
 
-fn numbered_heading(text: &str) -> bool {
+pub(super) fn numbered_heading(text: &str) -> bool {
     let mut parts = text.trim_start().splitn(2, char::is_whitespace);
     let prefix = parts.next().unwrap_or("");
     let rest = parts.next().unwrap_or("").trim();
     let levels = prefix.trim_end_matches('.').split('.').collect::<Vec<_>>();
-    levels.len() >= 2
+    (levels.len() >= 2 || prefix.ends_with('.') && rest.starts_with(char::is_uppercase))
         && levels
             .iter()
             .all(|part| !part.is_empty() && part.chars().all(|ch| ch.is_ascii_digit()))
@@ -568,8 +569,8 @@ fn assign_columns(
             && line.right > gutter + em
             && line.right - line.left >= 0.34 * width
         {
-            // A true spanning line is isolated. It can never join either
-            // column's body paragraph or cross the gutter in a mask.
+            // Only a geometric span can start a band. A short final row
+            // needs role and graphic evidence available later in finish().
             line.column_id = 255;
             line.column_interval = [left, right];
         } else if (line.left + line.right) * 0.5 < gutter {
@@ -957,6 +958,7 @@ impl Layout {
             page_index,
             lines,
             em,
+            size,
             graphics: vec![],
         }
     }
@@ -1259,12 +1261,78 @@ impl Layout {
         self.lines.iter().map(|line| line.glyphs.len()).sum()
     }
 
+    // Called on adjacent body lines in visual order, before column sorting
+    // moves the right half of a paired row away from its left half.
+    fn spanning_tail(&self, prev: &Segment, next: &Segment, body_em: f64) -> bool {
+        let turn = prev.glyphs[0].turn;
+        if next.column_id != 0
+            || next.glyphs[0].turn != turn
+            || prev.overlaps_graphic
+            || next.overlaps_graphic
+            || prev.heading
+            || next.heading
+            || next.right > prev.right
+            || super::blocks::caption(&next.text).is_some()
+            || display_formula(prev, self.em)
+            || display_formula(next, self.em)
+        {
+            return false;
+        }
+        let large = |line: &Segment| line.glyphs.iter().any(|g| g.em > 1.15 * body_em);
+        if large(prev) != large(next) {
+            return false;
+        }
+        let em = main_glyph(&prev.glyphs).em;
+        let next_em = main_glyph(&next.glyphs).em;
+        let gutter = next.column_interval[1] * self.size[turn as usize % 2];
+        if !super::blocks::continues(
+            (next.y - prev.y) / em,
+            next_em / em,
+            (next.left - prev.left) / em,
+            prev.right - prev.left,
+            next.right - next.left,
+            &prev.text,
+        ) || self.lines.iter().any(|peer| {
+            peer.glyphs[0].turn == turn
+                && (peer.y - next.y).abs() <= 0.45 * next_em
+                && (peer.column_id == 1 || peer.left >= gutter)
+        }) {
+            return false;
+        }
+        !super::blocks::separated(
+            prev.bounds(),
+            next.bounds(),
+            turn,
+            self.graphics.iter().chain(&self.diagnostic.corrupted),
+        )
+    }
+
     pub fn finish(&self, ctx: &Context) -> PageText {
         let (mut body, artifacts): (Vec<_>, Vec<_>) = self
             .lines
             .iter()
             .partition(|l| !l.artifact && !ctx.repeated(l, self.page_index));
         body.sort_by(|a, b| a.order(b));
+        // Resolve at most two tails from a real span. Flush these rows as
+        // band boundaries so their visual indices also index the output.
+        let mut tails = vec![None; body.len()];
+        if body.len() <= 2048 && body.iter().any(|l| l.column_id == 255) {
+            let body_em = super::blocks::body_em(
+                body.iter()
+                    .filter(|l| !l.overlaps_graphic)
+                    .flat_map(|l| &l.glyphs),
+            )
+            .unwrap_or(self.em);
+            for (i, pair) in body.windows(2).enumerate() {
+                let prev = pair[0];
+                let span = if prev.column_id == 255 {
+                    Some(prev.column_interval)
+                } else {
+                    tails[i].filter(|_| i > 0 && body[i - 1].column_id == 255)
+                };
+                tails[i + 1] = span.filter(|_| self.spanning_tail(prev, pair[1], body_em));
+            }
+        }
         let mut ordered = Vec::new();
         let mut left = f64::INFINITY;
         let mut right = f64::NEG_INFINITY;
@@ -1292,9 +1360,11 @@ impl Layout {
                 && body
                     .get(i + 1)
                     .is_none_or(|next| next.y - l.y > 0.35 * self.em);
-            if l.left < mid
-                && l.right > mid
-                && (l.right - l.left > 0.62 * (right - left) || isolated || continuation)
+            if tails[i].is_some()
+                || tails.get(i + 1).is_some_and(Option::is_some)
+                || l.left < mid
+                    && l.right > mid
+                    && (l.right - l.left > 0.62 * (right - left) || isolated || continuation)
             {
                 columns(&mut body[start..i], self.em, &mut ordered);
                 ordered.push(l);
@@ -1318,9 +1388,10 @@ impl Layout {
             } else {
                 Role::MarginArtifact
             };
+            let tail = tails.get(i).copied().flatten();
             page.lines.push(Line {
-                column_id: line.column_id,
-                column_interval: line.column_interval,
+                column_id: if tail.is_some() { 255 } else { line.column_id },
+                column_interval: tail.unwrap_or(line.column_interval),
                 heading: line.heading,
                 overlaps_graphic: line.overlaps_graphic,
                 role,

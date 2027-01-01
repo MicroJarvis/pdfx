@@ -1120,3 +1120,19 @@ it.runIf(chrome)("fits complete paragraphs, captions and math in reading coordin
       }
     }
   }), "tests/fontfit-browser.jsx"), 30000);
+
+it.runIf(chrome)("justifies a six-line spanning caption with bold labels, math and a natural short tail", () =>
+  withFixture((dir,page) => withPointerPage(dir,page,async ({evaluate,resize}) => {
+    await resize(1800,960);
+    for (const mode of ["inplace","dual"]) {
+      const metrics = await evaluate('spanningCaption("'+mode+'")');
+      console.log("spanning caption",mode,JSON.stringify(metrics));
+      expect(metrics).toMatchObject({streaming:1,paragraphs:1,inks:1,weight:"400",align:"justify",lastAlign:"left",
+        strong:["Figure 5.","Top:","Middle:","Bottom:"].map(label => [label,"700"]),math:"G_\\Omega",
+        tail:"采用独立生成。",tailRuns:1,overflow:false});
+      expect(metrics.rows).toBeGreaterThan(2);
+      expect(metrics.rightError).toBeLessThanOrEqual(1);
+      expect(metrics.lastLeft).toBeLessThanOrEqual(1);
+      expect(metrics.lastGap).toBeGreaterThan(12);
+    }
+  }), "tests/fontfit-browser.jsx"), 30000);

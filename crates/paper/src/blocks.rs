@@ -1,4 +1,4 @@
-use super::{PageText, Role, excerpt::sentences};
+use super::{Glyph, PageText, Role, excerpt::sentences};
 use std::ops::Range;
 
 type Box4 = [f64; 4];
@@ -54,6 +54,7 @@ struct Run {
     left: f64,
     width: f64,
     heading: bool,
+    numbered: bool,
     column_id: u8,
     column_interval: [f64; 2],
 }
@@ -74,17 +75,68 @@ fn has_layout_command(s: &str) -> bool {
     .any(|command| s.contains(command))
 }
 
-fn numbered_heading(s: &str) -> bool {
-    let mut parts = s.trim_start().splitn(2, char::is_whitespace);
-    let prefix = parts.next().unwrap_or("");
-    let rest = parts.next().unwrap_or("").trim();
-    let dots = prefix.trim_end_matches('.').split('.').collect::<Vec<_>>();
-    dots.len() >= 2
-        && dots
-            .iter()
-            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
-        && !rest.is_empty()
-        && s.chars().count() <= 160
+pub(super) fn body_em<'a>(glyphs: impl Iterator<Item = &'a Glyph>) -> Option<f64> {
+    let mut sizes: Vec<_> = glyphs
+        .filter(|g| !g.ch.is_whitespace() && !g.math && g.em.is_finite() && g.em > 0.)
+        .map(|g| g.em)
+        .collect();
+    let mid = sizes.len() / 2;
+    (!sizes.is_empty()).then(|| *sizes.select_nth_unstable_by(mid, f64::total_cmp).1)
+}
+
+// Return the text following the number. A bare label is a valid caption.
+pub(super) fn caption(text: &str) -> Option<&str> {
+    let text = text.trim_start();
+    let prefix = ["Figure", "Fig.", "Table", "图", "表"]
+        .into_iter()
+        .find(|prefix| {
+            text.get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        })?;
+    let label = text[prefix.len()..].trim_start();
+    let rest = label.trim_start_matches(|c: char| c.is_ascii_digit());
+    (rest.len() < label.len()).then_some(rest)
+}
+
+fn starts_caption(text: &str) -> bool {
+    // Don't split a wrapped in-text reference such as “Fig. 7; bands ...”.
+    caption(text).is_some_and(|rest| {
+        rest.is_empty()
+            || rest.starts_with(['.', ':', '：', '、'])
+            || rest
+                .trim_start()
+                .starts_with(|c: char| c.is_uppercase() || !c.is_ascii())
+    })
+}
+
+pub(super) fn continues(
+    dy: f64,
+    ratio: f64,
+    indent: f64,
+    width: f64,
+    next_width: f64,
+    previous: &str,
+) -> bool {
+    let ended = previous.trim_end().ends_with(['.', '!', '?', ':', '。']);
+    (0.72..=1.65).contains(&dy)
+        && (0.72..=1.35).contains(&ratio)
+        && (-1.8..=0.7).contains(&indent)
+        && !(ended && (indent > 0.4 || width < next_width * 0.78))
+}
+
+pub(super) fn separated<'a>(
+    prev: Box4,
+    next: Box4,
+    turn: u8,
+    mut guards: impl Iterator<Item = &'a Box4>,
+) -> bool {
+    let [left, _, right, _] = local(union(prev, next), turn);
+    let bottom = local(prev, turn)[3];
+    let top = local(next, turn)[1];
+    guards.any(|&rect| {
+        let [l, t, r, b] = local(rect, turn);
+        l < right && r > left && t >= bottom && b <= top
+    })
 }
 
 fn prose(s: &str, heading: bool) -> bool {
@@ -102,6 +154,9 @@ fn prose(s: &str, heading: bool) -> bool {
         .filter(|c| "=∑∫√≤≥±×≈∂∏∞∇^_→".contains(*c))
         .count();
     let letters = s.chars().filter(|c| c.is_alphabetic()).count();
+    if math == 0 && caption(s).is_some() {
+        return true;
+    }
     if letters < 4 || math > 0 && (words < 3 || math * 5 > letters) {
         return false;
     }
@@ -146,9 +201,15 @@ impl PageText {
         if self.glyphs.is_empty() || self.lines.len() > 2048 {
             return vec![];
         }
-        let mut sizes: Vec<_> = self.glyphs.iter().map(|g| g.em).collect();
-        let mid = sizes.len() / 2;
-        let body = *sizes.select_nth_unstable_by(mid, f64::total_cmp).1;
+        let body = body_em(
+            self.lines
+                .iter()
+                .filter(|line| line.role == Role::Body && !line.overlaps_graphic)
+                .flat_map(|line| {
+                    &self.glyphs[line.glyphs.start as usize..line.glyphs.end as usize]
+                }),
+        )
+        .unwrap_or_else(|| super::layout::main_glyph(&self.glyphs).em);
         let mut offsets = vec![0..0; self.lines.len()];
         for ((byte, c), index) in self.text.char_indices().zip(&self.source) {
             if let Some(i) = index {
@@ -198,7 +259,8 @@ impl PageText {
                 // become a false heading or fail the paragraph join checks.
                 let s = &self.text[bytes.clone()];
                 let em = glyphs.iter().map(|glyph| glyph.em).fold(body, f64::max);
-                let heading = em > 1.15 * body || line.heading || numbered_heading(s);
+                let numbered = line.heading || super::layout::numbered_heading(s);
+                let heading = em > 1.15 * body || numbered;
                 // A broken URL in a justified footnote can strand a conjunction.
                 let continuation = matches!(s, "and" | "or")
                     && self.text[..bytes.start]
@@ -241,6 +303,7 @@ impl PageText {
                     left: l * scale,
                     width: (r - l) * scale,
                     heading,
+                    numbered,
                     column_id: line.column_id,
                     column_interval: line.column_interval,
                 })
@@ -264,29 +327,32 @@ impl PageText {
                 let dy = (next.baseline - prev.baseline) / first.em;
                 let indent = (next.left - prev.left) / first.em;
                 let previous_text = &self.text[prev.bytes.clone()];
-                let ended = previous_text.ends_with(['.', '!', '?', ':', '。']);
+                let next_text = &self.text[next.bytes.clone()];
+                let new_section = next.numbered
+                    && next_text
+                        .split_whitespace()
+                        .nth(1)
+                        .is_some_and(|word| word.starts_with(char::is_uppercase));
                 if next.turn != first.turn
                     || next.column_id != first.column_id
                     || next.column_interval[0] < first.column_interval[0] - 0.02
                     || next.column_interval[1] > first.column_interval[1] + 0.02
                     || next.heading != first.heading
-                    || !(0.72..=1.35).contains(&(next.em / first.em))
-                    || !(0.72..=1.65).contains(&dy)
-                    || !(-1.8..=0.7).contains(&indent)
-                    || (ended && (indent > 0.4 || prev.width < next.width * 0.78))
+                    || new_section
+                    || starts_caption(next_text)
+                    || !continues(
+                        dy, next.em / first.em, indent, prev.width, next.width, previous_text,
+                    )
                     || next.bytes.end - first.bytes.start > 4096
                     || lines.len() >= 24
                     || local(prev.ink, first.turn)[3]
                         > local(next.ink, first.turn)[1] + overlap_tolerance
                     // A quarantined display may no longer have a Line (and
                     // thus no None run). Never flow through its ink either.
-                    || self.diagnostic.corrupted.iter().any(|&rect| {
-                        let [l, t, r, b] = local(rect, first.turn);
-                        let span = local(union(prev.ink, next.ink), first.turn);
-                        l < span[2] && r > span[0]
-                            && t >= local(prev.ink, first.turn)[3]
-                            && b <= local(next.ink, first.turn)[1]
-                    })
+                    || separated(
+                        prev.ink, next.ink, first.turn,
+                        self.diagnostic.corrupted.iter().chain(graphics),
+                    )
                 {
                     break;
                 }
@@ -311,7 +377,11 @@ impl PageText {
             }
             let range = start..end;
             let source = self.text[range.clone()].trim().replace('\n', " ");
-            let context = if first.heading {
+            // Size alone is weak evidence on pages dominated by small labels.
+            // Decide after grouping so every row of a caption stays together.
+            let heading =
+                first.heading && caption(&source).is_none() && (lines.len() <= 2 || first.numbered);
+            let context = if heading {
                 ""
             } else {
                 sentences(&self.text, range.start, range.end)
@@ -384,6 +454,17 @@ impl PageText {
                 }
                 acc
             });
+            // A spanning interval describes ink rather than a gutter. Its
+            // first line can be a little narrower than the following lines.
+            let column_interval = if first.column_id == 255 {
+                let [left, _, right, _] = local(bbox, first.turn);
+                [
+                    first.column_interval[0].min(left),
+                    first.column_interval[1].max(right),
+                ]
+            } else {
+                first.column_interval
+            };
             blocks.push(Paragraph {
                 source,
                 context,
@@ -392,8 +473,8 @@ impl PageText {
                 lines,
                 turn: first.turn,
                 column_id: first.column_id,
-                column_interval: first.column_interval,
-                heading: first.heading,
+                column_interval,
+                heading,
                 styles,
             });
         }
