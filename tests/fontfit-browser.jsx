@@ -382,3 +382,107 @@ window.spanningCaption = async mode => {
     overflow:ink.some(r => r.top<box.top-.25 || r.bottom>box.bottom+.25 || r.left<box.left-.25 || r.right>box.right+.25)
       || flow.scrollHeight>flow.clientHeight || flow.scrollWidth>flow.clientWidth || box.bottom>page.top+264*pointsToCss };
 };
+
+// Atlas p3, block 5. PDFium visual points (six decimals), including the
+// narrow eraser midpoint between the last short row and the other column.
+window.atlasShortRow = async (mode, zoom, spanning = false) => {
+  const normalize = ([l,t,r,b]) => [l/612,t/792,r/612,b/792];
+  const lines = [
+    [58.287449,372.812561,294.619049,381.778900],
+    [58.437637,384.768555,295.459747,393.734894],
+    [58.873039,396.723572,295.051605,405.689911],
+    [58.768990,408.678558,189.826981,417.644897],
+  ].map(normalize);
+  const limits = [
+    [0,293.281158,305.958939,577.351288],
+    [0,293.281158,306.369812,577.351288],
+    [0,293.281158,306.165741,577.351288],
+    [0,237.756226,253.617470,577.351288],
+  ].map(normalize);
+  const block = { turn:0, columnId:0, columnInterval:[0,306.496451/612], heading:false,
+    lines, limits, bbox:[lines[0][0],lines[0][1],lines[1][2],lines[3][3]] };
+  const width = 612*pointsToCss*zoom, height = 792*pointsToCss*zoom;
+  // Replay the same eraser midpoint on a 255 span with its actual right
+  // peer present. A known outside neighbour must not look like a graphic.
+  if (spanning) block.columnId = 255;
+  const peer = normalize([317.407959,409.84,553.35,416.85]);
+  const queue = { entries:() => [{ block, state:entries[0][4].state },
+    {block:{bbox:peer,lines:[peer],turn:0,columnId:1},state:{phase:"queued"}}] };
+  flushSync(() => root.render(<div className={mode === "dual" ? "page-pair" : "page-single"}>
+    {mode === "dual" && <main className="viewport"><Tile width={width} height={height}/></main>}
+    <div className="viewport"><section style={{position:"relative",width,height}}>
+      <Tile width={width} height={height}/>
+      <PageTranslation queue={queue} width={width} height={height} pageIndex={2}/>
+    </section></div></div>));
+  await document.fonts.ready;
+  await frame(); await frame();
+  const section = document.querySelector("section");
+  const page = section.getBoundingClientRect();
+  const expected = [58.287449,295.459747,295.459747-58.287449].map(n => n*pointsToCss*zoom);
+  const read = selector => {
+    const r = section.querySelector(selector).getBoundingClientRect();
+    return [r.left-page.left,r.right-page.left,r.width];
+  };
+  return { expected, flow:read(".page-flow"), text:read(".page-flow-text"),
+    hull:section.querySelectorAll(".page-flow-mask").length };
+};
+
+// Paint the actual PDFium tile at 1:1 device pixels. Leave the right-hand
+// translation queued, including when a legal 255 tail extends below it.
+window.peerPage = async ({blocks,raster:[width,height]}, compressed, mode) => {
+  const data = new Blob([Uint8Array.from(atob(compressed), c => c.charCodeAt(0))]);
+  const rgba = await new Response(data.stream().pipeThrough(new DecompressionStream("deflate"))).arrayBuffer();
+  const draw = node => node?.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(rgba),width,height),0,0);
+  const tile = <canvas ref={draw} width={width} height={height} data-view="1" />;
+  const queue = { entries:() => blocks.map(block => ({ block, state:block.columnId===1 ? {phase:"queued"} :
+    {phase:"completed", text:block.source.startsWith("A COMMON") ? "比较全部场景中的实验结果。" : "新场景。"} })) };
+  const dual = mode === "dual";
+  flushSync(() => root.render(<div className={dual ? "page-pair" : "page-single"}>
+    {dual && <main className="viewport">{tile}</main>}
+    <div className="viewport"><section style={{position:"fixed",left:dual ? width : 0,top:0,width,height}}>
+      {tile}<PageTranslation queue={queue} width={width} height={height} pdfRotate={blocks[0].turn*90} pageIndex={0}/>
+    </section></div></div>));
+  await document.fonts.ready;
+  await frame(); await frame();
+  const section = document.querySelector("section");
+  const box = section.getBoundingClientRect();
+  if (box.top || box.left !== (dual ? width : 0)) throw Error("Unexpected translation origin");
+  return section.querySelectorAll(".page-ink").length;
+};
+
+window.peerPixels = async (masked, painted, turn) => {
+  const section = document.querySelector("section");
+  const {left,width,height} = section.getBoundingClientRect();
+  const decode = async png => {
+    const img = new Image();
+    img.src = "data:image/png;base64,"+png;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width=width; canvas.height=height;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(img,-left,0);
+    return new Uint32Array(ctx.getImageData(0,0,width,height).data.buffer);
+  };
+  const original = section.querySelector("canvas").getContext("2d").getImageData(0,0,width,height).data;
+  const src = new Uint32Array(original.buffer);
+  const [mask,paint] = await Promise.all([masked,painted].map(decode));
+  let peer=0, damage=0, upper=0, tail=0, upperResidual=0, tailResidual=0, translated=0;
+  for (let i=0;i<src.length;i++) {
+    const x=i%width, y=Math.floor(i/width);
+    const row = [y,width-1-x,height-1-y,x][turn];
+    if (row<440 || row>560) continue;
+    const r = original[4*i], b = original[4*i+2];
+    if (mask[i]!==paint[i]) translated++;
+    if (b>r) {
+      peer++;
+      if (mask[i]!==src[i] || paint[i]!==src[i]) damage++;
+    } else if (r>b) {
+      tail++;
+      if (mask[i]!==0xffffffff) tailResidual++;
+    } else if (r<255) {
+      upper++;
+      if (mask[i]!==0xffffffff) upperResidual++;
+    }
+  }
+  return {peer,damage,upper,tail,upperResidual,tailResidual,translated};
+};

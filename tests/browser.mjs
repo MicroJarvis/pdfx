@@ -51,6 +51,7 @@ export function launchBrowser(dir, timeout) {
   const child = spawn(chrome, [...flags, "--user-data-dir=" + dir, "--remote-debugging-pipe", "about:blank"],
     { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
   const pending = new Map();
+  const targets = new Set();
   let id = 0, buffer = "", failure, closing = false;
   function fail(error) {
     failure ??= error;
@@ -108,7 +109,10 @@ export function launchBrowser(dir, timeout) {
   async function send(method, params, sessionId) {
     ready ??= handshake();
     await ready;
-    return request(method, params, sessionId);
+    const result = await request(method, params, sessionId);
+    if (method === "Target.createTarget") targets.add(result.targetId);
+    if (method === "Target.closeTarget" && result.success) targets.delete(params.targetId);
+    return result;
   }
   async function close() {
     closing = true;
@@ -117,7 +121,17 @@ export function launchBrowser(dir, timeout) {
       child.kill("SIGKILL");
     }, 15_000);
     try {
+      // Dispose fixture renderers (canvas tiles, observers and CDP sessions)
+      // while the browser pipe is still live, inside the same exit budget.
+      for (const targetId of targets) {
+        const result = await request("Target.closeTarget", { targetId });
+        if (!result.success) throw new Error("Chrome failed to close fixture target");
+      }
       await request("Browser.close");
+      child.stdio[3].end();
+    } catch (error) {
+      fail(error);
+      child.kill("SIGKILL");
     } finally {
       await closed;
       clearTimeout(timer);

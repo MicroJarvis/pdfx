@@ -409,17 +409,63 @@ function bodySize(blocks: Block[], height: number, turn: number) {
   return median(lines) ?? Infinity;
 }
 
+const noAdjacentRows: Block["lines"] = [];
+
 // Reserve the same midpoint on both sides, including pending translations
 // and headings. PDFium's per-line limits separately guard untranslated ink.
-function band(bounds: Block["bbox"][], index: number) {
+function band(bounds: Block["bbox"][], rows: Block["lines"][], index: number) {
   const [l,t,r,b] = bounds[index]!;
   let above = 0, below = 1;
-  for (const [x,y,u,v] of bounds) {
-    if (x >= r || u <= l) continue;
-    if (v <= t) above = Math.max(above, (v+t)/2);
-    if (y >= b) below = Math.min(below, (b+y)/2);
+  const adjacent: Block["lines"] = [];
+  for (const [i,group] of rows.entries()) {
+    if (i === index) continue;
+    for (const row of group) {
+      const [x,y,u,v] = row;
+      if (x >= r || u <= l) continue;
+      if (v <= t) above = Math.max(above, (v+t)/2);
+      else if (y >= b) below = Math.min(below, (b+y)/2);
+      else adjacent.push(row);
+    }
   }
-  return { above, below };
+  return { above, below, adjacent: adjacent.length ? adjacent : noAdjacentRows };
+}
+
+// Older cached spans can include a short tail beside protected ink. A
+// midpoint to a known column outside the span is only an eraser boundary.
+function spanGuard(block: Block, rows: Block["lines"][], index: number, turn: number) {
+  if (block.columnId !== 255 || !block.limits) return 1;
+  const lines = rows[index]!;
+  const right = Math.max(...lines.map(line => line[2]));
+  let guard = 1;
+  for (const [i,limit] of block.limits.entries()) {
+    const edge = readingRect(limit,turn)[2];
+    if (!i || edge >= right || !lines[i]) continue;
+    const [,t,end,b] = lines[i];
+    const midpoint = rows.some(group => group.some(([x,y,,v]) =>
+      x >= right && y < b && v > t && Math.abs((x+end)/2-edge) < 1e-9));
+    if (!midpoint) guard = Math.min(guard,edge);
+  }
+  return guard;
+}
+
+// A descender at the left can extend below the first pixels of the next
+// column on the right. Keep the full eraser outside the shared x range.
+function rowMasks(line: Ink, adjacent: Block["lines"], width: number, height: number) {
+  let parts = [line];
+  for (const [l,t,r,b] of adjacent) {
+    const left = Math.floor(l*width-1), right = Math.ceil(r*width+1);
+    const top = Math.floor(t*height-.5), bottom = Math.ceil(b*height+.5);
+    if (left >= line.x+line.w || right <= line.x || top >= line.y+line.h || bottom <= line.y) continue;
+    parts = parts.flatMap(({x,y,w,h}) => {
+      const start = Math.max(x,left), end = Math.min(x+w,right);
+      if (start >= end || y >= bottom || y+h <= top) return [{x,y,w,h}];
+      return [
+        {x,y,w:start-x,h}, {x:end,y,w:x+w-end,h},
+        {x:start,y,w:end-start,h:top-y}, {x:start,y:bottom,w:end-start,h:y+h-bottom},
+      ].filter(p => p.w>0 && p.h>0);
+    });
+  }
+  return parts;
 }
 
 // A single owner writes the live font size. Never measure the previous
@@ -457,7 +503,9 @@ function fitFlow(node: HTMLElement, cap: number) {
 
 const caption = /^\s*(?:<b>\s*)?(?:fig(?:ure)?\.?|图|table|表)\s*\d+\s*[.:：、]?/i;
 
-const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, height: pageHeight, flowTurn, text, streaming, cap, above, below }: {
+const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, height: pageHeight, flowTurn, text, streaming, cap, above, below, adjacent, guardRight }: {
+  guardRight: number;
+  adjacent: Block["lines"];
   flowTurn: number | null;
   cap: number; above: number; below: number;
   block: Block; width: number; height: number; text: string; streaming: boolean;
@@ -483,14 +531,17 @@ const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, hei
     const [left,top,right,bottom] = block.limits?.[i] ?? [0,0,1,1];
     // The backing store is integral while fitted pages can have fractional
     // dimensions. Reserve the extra pixel at a fractional hard boundary.
-    const extent = (a: number, b: number, low: number, high: number, scale: number) => {
-      const start = Math.abs(Math.round(scale)-scale)<.01 ? low*scale : Math.ceil(low*scale+.5);
-      const end = Math.abs(Math.round(scale)-scale)<.01 ? high*scale : Math.floor(high*scale-.5);
+    const extent = (a: number, b: number, low: number, high: number, scale: number, row = false) => {
+      const integral = Math.abs(Math.round(scale)-scale)<.01;
+      // A shared line midpoint already reserves half the gap. Do not
+      // round it inward a second time at fractional backing scales.
+      const start = integral || (row && Math.abs(low-above)<1e-9) ? low*scale : Math.ceil(low*scale+.5);
+      const end = integral || (row && Math.abs(high-below)<1e-9) ? high*scale : Math.floor(high*scale-.5);
       return [Math.max(low*scale, Math.min(a*scale,start), Math.round(a*scale-pad)),
         Math.min(high*scale, Math.max(b*scale,end), Math.round(b*scale+pad))] as const;
     };
     const [x,endX] = extent(l,r,left,right,width);
-    const [startY,stopY] = extent(t,b,top,bottom,height);
+    const [startY,stopY] = extent(t,b,top,bottom,height,!vertical);
     const y = vertical ? startY : Math.max(startY,above*height);
     const endY = vertical ? stopY : Math.min(stopY,below*height);
     const w = endX-x, h = endY-y;
@@ -499,8 +550,9 @@ const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, hei
     const length = advance < 2.5*size ? Math.max(advance, Math.min(advance+1, (vertical ? h : w)-2)) : advance;
     const low = vertical ? left*width : top*height;
     const high = vertical ? right*width : bottom*height;
-    return { x, y, w, h, length, size, ink, room: vertical ? w : h, low, high };
-  }), [block, width, height, vertical, above, below]);
+    const parts = rowMasks({x,y,w,h}, adjacent, width, height);
+    return { x, y, w, h, length, size, ink, parts, room: vertical ? w : h, low, high };
+  }), [block, width, height, vertical, above, below, adjacent]);
   useLayoutEffect(() => {
     const page = root.current!.parentElement!;
     // Tile sampling always uses the original visual page, before any CSS turn.
@@ -528,12 +580,10 @@ const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, hei
   const inferredRight = Math.max(...block.lines.map(line => line[2]), 0);
   const columnLeft = block.columnInterval?.[0] ?? inferredLeft;
   const columnRight = block.columnInterval?.[1] ?? inferredRight;
-  // A cached flow can have a graphic beside only its last row. Constrain
-  // the measured translation to the common lane, but erase every full
-  // source line separately, including ink outside the narrower text lane.
+  // Ordinary prose and captions use only unpadded ink and column edges.
   const limits = block.limits ?? [];
-  const safeLeft = Math.max(0, columnLeft, ...limits.map(rect => rect[0])) * width;
-  const safeRight = Math.min(1, columnRight, ...limits.map(rect => rect[2])) * width;
+  const safeLeft = Math.max(0, columnLeft) * width;
+  const safeRight = Math.min(guardRight, columnRight) * width;
   const fit = useMemo(() => {
     if (horizontalFlow) {
       const local = median(lines.map(line => line.size)) ?? 1;
@@ -551,7 +601,7 @@ const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, hei
   const seams = lines.map((line, i) => {
     const next = lines[i+1];
     const color = paper[i]?.background;
-    if (!next || !color || paper[i+1]?.background !== color ||
+    if (adjacent.length || !next || !color || paper[i+1]?.background !== color ||
         (streaming && (!fit.lines[i] || !fit.lines[i+1]))) return null;
     const [a,b] = block.turn === 1 || block.turn === 2 ? [next,line] : [line,next];
     const start = vertical ? a.x+a.w : a.y+a.h;
@@ -576,16 +626,21 @@ const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, hei
   const inkTop = Math.min(...lines.map(line => line.ink.y));
   const inkRight = Math.max(...lines.map(line => line.ink.x + line.ink.w));
   const inkBottom = Math.max(...lines.map(line => line.ink.y + line.ink.h));
-  const flowLeft = Math.max(safeLeft, Math.min(inkLeft, safeRight - 1));
-  const flowRight = Math.min(safeRight, Math.max(inkRight, flowLeft + 1));
-  const flowWidth = Math.max(1, flowRight - flowLeft);
+  const flowLeft = Math.min(safeRight, Math.max(inkLeft, safeLeft));
+  const flowRight = Math.max(flowLeft, Math.min(inkRight, safeRight));
+  const flowWidth = flowRight - flowLeft;
   // A single source row has no interline space for the browser's leading.
   // Allow one pixel on either side, bounded by both the paragraph midpoint
   // and the worker's graphic limits. Never change the horizontal ink span.
   const singleBody = lines.length === 1 && !block.heading && !figureCaption;
   const leading = singleBody ? 1 : 0;
-  const flowTop = Math.max(inkTop - leading, above * height, lines[0]?.low ?? inkTop);
-  const flowBottom = Math.min(inkBottom + (figureCaption ? 2 : leading), below * height, lines.at(-1)?.high ?? inkBottom);
+  let flowTop = Math.max(inkTop - leading, above * height, lines[0]?.low ?? inkTop);
+  let flowBottom = Math.min(inkBottom + (figureCaption ? 2 : leading), below * height, lines.at(-1)?.high ?? inkBottom);
+  for (const [l,t,r,b] of adjacent) {
+    if (l*width >= flowRight || r*width <= flowLeft) continue;
+    if (t*height > inkTop) flowBottom = Math.min(flowBottom, Math.floor(t*height-.5));
+    else if (b*height < inkBottom) flowTop = Math.max(flowTop, Math.ceil(b*height+.5));
+  }
   const flowHeight = Math.max(1, flowBottom - flowTop);
   // At small zooms a rounded line box can exceed this budget by a pixel
   // even when all glyphs fit. Keep ordinary multi-line prose at its CSS value.
@@ -595,7 +650,7 @@ const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, hei
   const masksReady = lines.length > 0 && lines.every((_, i) => Boolean(paper[i]));
   // The hull is optional. A narrowed guard leaves only the bounded line
   // masks and their shared, guard-checked seams on the page.
-  const safeHull = limits.every(([l,t,r,b]) => maskLeft >= l*width && maskTop >= t*height &&
+  const safeHull = !adjacent.length && limits.every(([l,t,r,b]) => maskLeft >= l*width && maskTop >= t*height &&
     maskRight <= r*width && maskBottom <= b*height);
   const flowBackground = safeHull && masksReady && paper.every(sample => sample?.background === paper[0]?.background)
     ? paper[0]?.background : undefined;
@@ -621,9 +676,9 @@ const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, hei
       document.fonts.removeEventListener("loadingdone", measure);
     };
   }, [fit.size, flowWidth, flowHeight, masksReady, horizontalFlow, text, weight, turn]);
-  const masks = lines.map(({ x, y, w, h }, i) => paper[i] && (!streaming || fit.lines[i]) &&
-    <div key={i} className="page-mask" style={{ background: paper[i].background,
-      left: horizontalFlow ? x - maskLeft : x, top: horizontalFlow ? y - maskTop : y, width: w, height: h }} />);
+  const masks = lines.map(({ parts }, i) => paper[i] && (!streaming || fit.lines[i]) &&
+    parts.map(({x,y,w,h},j) => <div key={j} className="page-mask" style={{ background: paper[i]!.background,
+      left: horizontalFlow ? x - maskLeft : x, top: horizontalFlow ? y - maskTop : y, width: w, height: h }} />));
   const seamsRelative = horizontalFlow ? seams.map((seam, i) => seam && React.cloneElement(seam, {
     key: `seam-${i}`,
     style: { ...seam.props.style, left: Number(seam.props.style?.left ?? 0) - maskLeft,
@@ -679,6 +734,8 @@ export function PageTranslation({ queue, pageIndex, width, height, pdfRotate = 0
   const cap = bodySize(blocks, pageTurn % 2 ? width : height, pageTurn);
   const visual = blocks.map(block => block.bbox);
   const local = pageTurn ? visual.map(box => readingRect(box, pageTurn)) : visual;
+  const rows = blocks.map(block => block.lines);
+  const localRows = pageTurn ? rows.map(group => group.map(line => readingRect(line,pageTurn))) : rows;
   return entries.map(({ block, state, retry }, i) => {
     const [l,t,r,b] = block.bbox;
     if (state.phase === "failed" || state.phase === "cancelled") return <button key={i} className="page-retry"
@@ -688,7 +745,8 @@ export function PageTranslation({ queue, pageIndex, width, height, pdfRotate = 0
     // A streamed translation can begin with markup or a partial label.
     const flow = block.turn === pageTurn && (!block.heading || block.lines.length === 1 || block.columnId !== 255);
     return state.text && <Paragraph key={i} block={block} width={width} height={height} text={state.text}
-      cap={cap} flowTurn={flow ? pageTurn : null} {...band(flow ? local : visual, i)}
+      guardRight={flow ? spanGuard(block,localRows,i,pageTurn) : 1}
+      cap={cap} flowTurn={flow ? pageTurn : null} {...band(flow ? local : visual, flow ? localRows : rows, i)}
       streaming={state.phase === "streaming"} />;
   });
 }

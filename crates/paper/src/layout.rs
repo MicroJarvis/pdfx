@@ -1266,7 +1266,7 @@ impl Layout {
     fn spanning_tail(&self, prev: &Segment, next: &Segment, body_em: f64, span_right: f64) -> bool {
         // Baselines are PDF points. An f32 coordinate difference of 4.95 pt
         // can arrive as 4.950012207 pt, on either side of the row.
-        const BASELINE_EPSILON_PT: f64 = 1e-3;
+        const BASELINE_EPSILON_PT: f64 = 1e-4;
         let turn = prev.glyphs[0].turn;
         if next.column_id != 0
             || next.glyphs[0].turn != turn

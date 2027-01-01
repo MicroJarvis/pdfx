@@ -76,10 +76,14 @@ fn rotated_pdf(content: &str, geometry: &str) -> Vec<u8> {
 }
 
 pub(super) async fn render_page(h: &Supervisor, doc: &Document, i: u32) -> ([u32; 2], Vec<u8>) {
+    render_zoom(h, doc, i, 0.75).await
+}
+
+async fn render_zoom(h: &Supervisor, doc: &Document, i: u32, zoom: f64) -> ([u32; 2], Vec<u8>) {
     let args = Render {
         page_index: i,
         view_rev: 1,
-        zoom: 0.75,
+        zoom,
         dpr: 1.,
         tile_origin: [0, 0],
     };
@@ -271,6 +275,19 @@ fn column_evidence(content: &mut String, count: usize) {
     }
 }
 
+fn browser_blocks(blocks: &[pdfx_paper::Paragraph]) -> Vec<serde_json::Value> {
+    blocks
+        .iter()
+        .map(|b| {
+            json!({
+                "source":b.source, "bbox":b.bbox, "lines":b.lines, "limits":b.limits,
+                "turn":b.turn, "heading":b.heading, "columnId":b.column_id,
+                "columnInterval":b.column_interval,
+            })
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn spanning_tail_protected_pixels() {
     let (h, dir) = host();
@@ -346,16 +363,7 @@ async fn spanning_tail_protected_pixels() {
         );
         if export.is_some() {
             let (raster, rgba) = render_page(&h, &doc, i).await;
-            let data: Vec<_> = blocks
-                .iter()
-                .map(|b| {
-                    json!({
-                        "source":b.source, "bbox":b.bbox, "lines":b.lines, "limits":b.limits,
-                        "turn":b.turn, "heading":b.heading, "columnId":b.column_id,
-                        "columnInterval":b.column_interval,
-                    })
-                })
-                .collect();
+            let data = browser_blocks(&blocks);
             fs::write(
                 out.join(format!("{i}.json")),
                 json!({"page":doc.pages[i as usize],"blocks":data,"raster":raster}).to_string(),
@@ -366,6 +374,81 @@ async fn spanning_tail_protected_pixels() {
     }
     h.reset();
     assert_eq!(observed, vec![vec![(0, 1); 4]; 4]);
+}
+
+// Distinct ink colors let the browser identify every antialiased source
+// pixel without trusting the paragraph geometry under test.
+#[tokio::test]
+async fn pending_right_peer_limits() {
+    let export = std::env::var_os("PDFX_PEER_DIR").map(PathBuf::from);
+    let offsets: [f64; 9] = [-4.94, -4.95, -4.95002, -5., 4.94, 4.95, 4.95002, 5., -5.];
+    for (case, offset) in offsets.into_iter().enumerate() {
+        let (h, dir) = host();
+        let out = export.clone().unwrap_or_else(|| dir.with_extension("peer"));
+        fs::create_dir_all(&out).unwrap();
+        let path = out.join(format!("{case}.pdf"));
+        let top = if case == 8 { 240 } else { 242 };
+        let mut content = format!(
+            "BT /F 11 Tf 55 {} Td (A COMMON, TEST ACROSS SEVERAL SCENES CAN TEST A COMMON RESULT) Tj ET
+1 0 0 rg BT /F 11 Tf 55 246 Td (new scene.) Tj ET
+0 0 1 rg BT /F 11 Tf 340 {:.5} Td ({} more scenes.) Tj ET\n0 g\n",
+            500 - top,
+            246. - offset,
+            if case == 8 { "Some" } else { "some" }
+        );
+        column_evidence(&mut content, 4);
+        fs::write(&path, rotated_pdf(&content, "/MediaBox [0 0 500 500]")).unwrap();
+        let doc = open(&h, 1, path).await.unwrap();
+        for i in 0..4 {
+            wait(&h, &doc, i + 1, i, true).await;
+            let blocks = h
+                .translation_blocks(1, &doc.doc_handle, doc.doc_id.as_str(), i)
+                .unwrap();
+            let upper = blocks
+                .iter()
+                .find(|b| b.source.starts_with("A COMMON"))
+                .unwrap();
+            let tail = blocks
+                .iter()
+                .find(|b| b.source.ends_with("new scene."))
+                .unwrap();
+            let peer = blocks
+                .iter()
+                .find(|b| b.source.ends_with("more scenes."))
+                .unwrap();
+            assert_eq!((upper.column_id, peer.column_id), (255, 1));
+            assert_eq!(tail.column_id, if offset.abs() < 5. { 0 } else { 255 });
+            // Check the shared vertical limit in both directions when
+            // these two ink boxes are separated. Negative offsets overlap
+            // the comma on the far left and need a split mask in Chrome.
+            let local_y = |[l, t, r, b]: [f64; 4]| {
+                [[t, b], [1. - r, 1. - l], [1. - b, 1. - t], [l, r]][i as usize]
+            };
+            let bottom = local_y(upper.lines[0])[1];
+            let start = local_y(peer.lines[0])[0];
+            if offset > 0. {
+                assert!(bottom < start);
+                let midpoint = (bottom + start) / 2.;
+                let below = local_y(upper.limits[0])[1];
+                let above = local_y(peer.limits[0])[0];
+                assert!(below >= bottom && below <= midpoint + 1e-9);
+                assert!(above <= start && above >= midpoint - 1e-9);
+            } else {
+                assert!(start < bottom);
+            }
+            if export.is_some() {
+                let (raster, rgba) = render_zoom(&h, &doc, i, 1.5).await;
+                let data = browser_blocks(&blocks);
+                fs::write(
+                    out.join(format!("{case}-{i}.json")),
+                    json!({"blocks":data,"raster":raster}).to_string(),
+                )
+                .unwrap();
+                fs::write(out.join(format!("{case}-{i}.rgba")), rgba).unwrap();
+            }
+        }
+        h.reset();
+    }
 }
 
 #[tokio::test]

@@ -533,7 +533,11 @@ impl PageText {
         // Keep the original glyph and paragraph boxes unchanged. Allow the
         // painter to expand into whitespace, never into a graphic, another
         // column or a line that stays in the original language.
-        let painted: Vec<_> = safe.iter().flat_map(|b| b.lines.iter().copied()).collect();
+        let painted: Vec<_> = safe
+            .iter()
+            .enumerate()
+            .flat_map(|(id, b)| b.lines.iter().map(move |&line| (id, line)))
+            .collect();
         // Large image and form edges can be resampled across an extra pixel.
         // Thin rules already carry their stroke allowance from extraction.
         let mut guards: Vec<_> = graphics
@@ -558,12 +562,12 @@ impl PageText {
                 .filter(|g| !g.ch.is_whitespace())
                 .map(|g| g.bbox)
                 .reduce(union)
-                && !painted.contains(&ink)
+                && !painted.iter().any(|&(_, line)| line == ink)
             {
                 guards.push(ink);
             }
         }
-        for block in &mut safe {
+        for (id, block) in safe.iter_mut().enumerate() {
             block.limits = block
                 .lines
                 .iter()
@@ -574,9 +578,24 @@ impl PageText {
                     }
                     // A neighbouring column may still be streaming or have
                     // failed. Stop at the gutter midpoint regardless of state.
-                    for &other in &painted {
+                    for &(owner, other) in &painted {
                         let axis = block.turn as usize % 2;
                         let cross = 1 - axis;
+                        // A long row can run above a pending column even when
+                        // its short continuation does not. Bound each row, not
+                        // the paragraph hull. Overlapping descenders have no
+                        // safe cut across the full width, so the painter splits
+                        // just that part of the mask around the adjacent ink.
+                        if owner != id && other[axis] < ink[axis + 2] && other[axis + 2] > ink[axis]
+                        {
+                            if other[cross] >= ink[cross + 2] {
+                                let edge = (ink[cross + 2] + other[cross]) / 2.;
+                                limit[cross + 2] = limit[cross + 2].min(edge);
+                            } else if other[cross + 2] <= ink[cross] {
+                                let edge = (ink[cross] + other[cross + 2]) / 2.;
+                                limit[cross] = limit[cross].max(edge);
+                            }
+                        }
                         if other[cross] < ink[cross + 2] && other[cross + 2] > ink[cross] {
                             if other[axis + 2] <= ink[axis] {
                                 limit[axis] = limit[axis].max((other[axis + 2] + ink[axis]) / 2.);

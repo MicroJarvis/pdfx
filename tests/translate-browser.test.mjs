@@ -1,3 +1,4 @@
+import { deflateSync } from "node:zlib";
 import { ruledPages, regions } from "./mask-regions.js";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -1192,3 +1193,44 @@ it.runIf(chrome)("justifies a six-line spanning caption with bold labels, math a
       expect(metrics.lastGap).toBeGreaterThan(12);
     }
   }), "tests/fontfit-browser.jsx"), 30000);
+
+it.runIf(chrome)("uses the full Atlas ink width across a short row with a narrow eraser midpoint", () =>
+  withFixture((dir,page) => withPointerPage(dir,page,async ({evaluate,resize}) => {
+    await resize(2500,1600);
+    for (const mode of ["inplace","dual"]) for (const zoom of [.8,1,1.25,1.5]) {
+      const row = await evaluate('atlasShortRow("'+mode+'",'+zoom+')');
+      console.log("atlas-width",mode,zoom,JSON.stringify(row));
+      expect.soft(row.hull).toBe(0);
+      expect.soft(await evaluate('atlasShortRow("'+mode+'",'+zoom+',true)')).toEqual(row);
+      for (const edges of [row.flow,row.text]) for (const [i,x] of edges.entries())
+        expect.soft(Math.abs(x-row.expected[i])).toBeLessThanOrEqual(.03);
+    }
+  }), "tests/fontfit-browser.jsx"), 30000);
+
+nativeBrowser("preserves every pending right glyph beside a close spanning row and its tail", () =>
+  withFixture(async (dir,page) => {
+    const out = join(dir,"peers");
+    await promisify(execFile)("cargo", ["test","--locked","-p","pdfx-pdf-worker","--test","index","mixed::pending_right_peer_limits"],
+      {env:{...process.env,PDFX_PEER_DIR:out}});
+    await withPointerPage(dir,page,async ({evaluate,resize,screenshot}) => {
+      await resize(2000,1000);
+      for (let i=0;i<9;i++) for (let turn=0;turn<4;turn++) {
+        const base = join(out,i+"-"+turn);
+        const meta = JSON.parse(await readFile(base+".json","utf8"));
+        const pixels = deflateSync(await readFile(base+".rgba")).toString("base64");
+        for (const mode of ["inplace","dual"]) {
+          const name = "peer-"+i+"-"+turn+"-"+mode;
+          const n = await evaluate('peerPage(...'+JSON.stringify([meta,pixels,mode])+')');
+          expect(n,name).toBe(meta.blocks.filter(b => b.columnId!==1).length);
+          const painted = await screenshot(name);
+          await evaluate('document.querySelectorAll(".page-ink").forEach(el=>el.style.visibility="hidden")');
+          const masked = await screenshot(name+"-mask");
+          await evaluate('document.querySelectorAll(".page-ink").forEach(el=>el.style.visibility="")');
+          const result = await evaluate('peerPixels(...'+JSON.stringify([masked,painted,turn])+')');
+          console.log(name,JSON.stringify(result));
+          expect.soft(result,name).toMatchObject({damage:0,upperResidual:0,tailResidual:0});
+          for (const key of ["peer","upper","tail","translated"]) expect.soft(result[key],name).toBeGreaterThan(100);
+        }
+      }
+    });
+  }, "tests/fontfit-browser.jsx"), 120000);

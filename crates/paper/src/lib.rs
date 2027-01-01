@@ -507,6 +507,33 @@ mod tests {
     }
 
     #[test]
+    fn right_peer_tolerance_is_in_pdf_points() {
+        for sign in [-1., 1.] {
+            for (offset, expected) in [(4.95, 0), (4.950012207, 0), (4.95002, 0), (4.9505, 255)] {
+                let mut glyphs = with_columns(vec![
+                    (SPAN, 40, 100),
+                    ("Left tail.", 40, 114),
+                    ("Right peer.", 325, 114),
+                ])
+                .finish(&Context::default())
+                .glyphs;
+                // Feed f64 coordinates directly, without PDFium's f32 conversion.
+                for g in &mut glyphs {
+                    g.em = 11.;
+                    if g.baseline == 114. && g.bbox[0] > 0.5 {
+                        g.baseline += sign * offset;
+                        g.bbox[1] += sign * offset / 800.;
+                        g.bbox[3] += sign * offset / 800.;
+                    }
+                }
+                let page = Layout::new(0, glyphs, [600., 800.]).finish(&Context::default());
+                let (i, _) = page.locate(page.text.find("Left tail.").unwrap()).unwrap();
+                assert_eq!(page.lines[i].column_id, expected, "{}", sign * offset);
+            }
+        }
+    }
+
+    #[test]
     fn spanning_tail_respects_new_sections_captions_pitch_indent_and_protected_ink() {
         for next in [
             "3.1. Method",
