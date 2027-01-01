@@ -511,11 +511,13 @@ fn detached_numeric_label(row: &[Glyph], split: usize, size: [f64; 2], em: f64) 
         end += 1;
     }
     let count = end.saturating_sub(split);
-    let value = row[split..end].iter().fold(0, |value, glyph| {
+    if count != 3 {
+        return false;
+    }
+    let value = row[split..end].iter().fold(0u32, |value, glyph| {
         value * 10 + u32::from(glyph.ch as u8 - b'0')
     });
-    count == 3
-        && value <= 50
+    value <= 50
         && row[split].em <= 1.15 * em
         && end < row.len()
         && row[end].ch.is_alphabetic()
@@ -898,6 +900,8 @@ fn merge_local_caption_runs(lines: &mut Vec<Segment>, em: f64) {
             || !same_row
             || left.artifact
             || right.artifact
+            || display_formula(left, em)
+            || display_formula(right, em)
             || !(0.1 * em..=4.5 * em).contains(&gap)
         {
             i += 1;
@@ -1042,8 +1046,12 @@ fn display_formula(line: &Segment, em: f64) -> bool {
     {
         return false;
     }
+    let plain_alphanumeric = text
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || ch.is_whitespace());
+    let collapsed_formula = collapsed && (math_like > 0 || commands > 0 || !plain_alphanumeric);
     delimited
-        || collapsed
+        || collapsed_formula
         || math_like * 100 >= non_space * 60
         || isolated_formula
         || commands >= 2
@@ -1325,7 +1333,11 @@ impl Layout {
         let gutters = gutter_bins(&rows, size, em, &caption_rows);
         attach_scripts(&mut rows, size);
         let mut lines = Vec::new();
-        for (row_id, row) in rows.iter_mut().filter(|r| !r.is_empty()).enumerate() {
+        for (row_id, row) in rows
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, row)| !row.is_empty())
+        {
             row.sort_by(|a, b| {
                 frame(a, size)[0]
                     .total_cmp(&frame(b, size)[0])

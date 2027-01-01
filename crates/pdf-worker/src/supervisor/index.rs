@@ -251,6 +251,9 @@ const GLYPH_BUDGET: usize = 320_000;
 
 struct Run {
     features: BTreeMap<u32, pdfx_paper::academic::Features>,
+    // Retain committed bounded pages so a glyph-budget split can still build
+    // one complete academic index before the cache is marked reusable.
+    academic_pages: Vec<Arc<PageText>>,
     host: Weak<Mutex<Session>>,
     pipe: Arc<AsyncMutex<()>>,
     exe: PathBuf,
@@ -278,6 +281,7 @@ impl Job {
         let (stop, cancel) = oneshot::channel();
         let mut run = Run {
             features: BTreeMap::new(),
+            academic_pages: Vec::new(),
             host: Arc::downgrade(&host.session),
             pipe: host.pipe.clone(),
             exe: host.exe.clone(),
@@ -585,19 +589,23 @@ impl Run {
                 .map(|i| Arc::new(pending[&i].finish(&context)))
                 .collect();
             self.publish(|_| Ok(()))?;
-            // Only parse a complete, bounded batch. No synchronous scan from IPC.
-            let parsed = if done == 0 && end == n && n <= 100 && count <= GLYPH_BUDGET {
-                AcademicIndex::parse(&pages, &self.features)
+            // Parse only after every bounded page batch has committed. A dense
+            // document may split the text cache across batches, but its academic
+            // index still needs the complete page set and feature map.
+            let parsed = if end == n && n <= 100 {
+                let mut complete_pages = self.academic_pages.clone();
+                complete_pages.extend(pages.iter().cloned());
+                AcademicIndex::parse(&complete_pages, &self.features)
                     .or_else(|| Some(AcademicIndex::empty()))
                     .map(Arc::new)
             } else {
                 None
             };
-            self.features.clear();
             scanned += pages
                 .iter()
                 .filter(|page| page.diagnostic.kind == pdfx_paper::PageKind::Scan)
                 .count();
+            let committed_pages = pages.clone();
             store.with(&self.snap.data, |db| {
                 let tx = db
                     .stage(&pages, &pending, parsed.as_deref(), scanned)
@@ -624,6 +632,9 @@ impl Run {
                     Ok(())
                 })
             })?;
+            if n <= 100 {
+                self.academic_pages.extend(committed_pages);
+            }
             pending.retain(|&id, _| end < n && id >= end.saturating_sub(EDGE_RADIUS));
             done = end;
         }

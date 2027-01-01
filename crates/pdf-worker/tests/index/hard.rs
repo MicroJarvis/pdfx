@@ -482,7 +482,6 @@ BT /F 11 Tf 325 420 Td (Both models improve accuracy.) Tj ET";
 }
 
 #[tokio::test]
-#[ignore = "explicit 360k-glyph budget test"]
 async fn dense_batches() {
     let (h, dir) = host();
     let dense = (0..100)
