@@ -212,10 +212,13 @@ pub fn extract(doc: &Open<'_>, index: u32, payload: &mut Vec<u8>) -> Reply {
         let name = c.font_name().to_ascii_lowercase();
         let bold = name.contains("bold")
             || name.contains("cmbx")
+            || name.contains("semibold")
+            || name.contains("medium")
             || matches!(
                 c.font_weight(),
                 Some(
-                    PdfFontWeight::Weight600
+                    PdfFontWeight::Weight500
+                        | PdfFontWeight::Weight600
                         | PdfFontWeight::Weight700Bold
                         | PdfFontWeight::Weight800
                         | PdfFontWeight::Weight900

@@ -180,6 +180,7 @@ function inspect(section, p, scale, turn) {
       justify: style.textAlign === "justify",
       textAlign: style.textAlign,
       textAlignLast: style.textAlignLast,
+      textIndent: style.textIndent,
       left: box.left,
       right: box.right,
       flowLeft: box.left,

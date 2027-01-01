@@ -430,24 +430,6 @@ function band(bounds: Block["bbox"][], rows: Block["lines"][], index: number) {
   return { above, below, adjacent: adjacent.length ? adjacent : noAdjacentRows };
 }
 
-// Older cached spans can include a short tail beside protected ink. A
-// midpoint to a known column outside the span is only an eraser boundary.
-function spanGuard(block: Block, rows: Block["lines"][], index: number, turn: number) {
-  if (block.columnId !== 255 || !block.limits) return 1;
-  const lines = rows[index]!;
-  const right = Math.max(...lines.map(line => line[2]));
-  let guard = 1;
-  for (const [i,limit] of block.limits.entries()) {
-    const edge = readingRect(limit,turn)[2];
-    if (!i || edge >= right || !lines[i]) continue;
-    const [,t,end,b] = lines[i];
-    const midpoint = rows.some(group => group.some(([x,y,,v]) =>
-      x >= right && y < b && v > t && Math.abs((x+end)/2-edge) < 1e-9));
-    if (!midpoint) guard = Math.min(guard,edge);
-  }
-  return guard;
-}
-
 type PixelAvoidance = Ink[];
 
 // Read the original PDFium pixels only where a neighbouring row intersects
@@ -585,8 +567,7 @@ function fitFlow(node: HTMLElement, cap: number) {
 
 const caption = /^\s*(?:<b>\s*)?(?:fig(?:ure)?\.?|图|table|表)\s*\d+\s*[.:：、]?/i;
 
-const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, height: pageHeight, flowTurn, text, streaming, cap, above, below, adjacent, guardRight }: {
-  guardRight: number;
+const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, height: pageHeight, flowTurn, text, streaming, cap, above, below, adjacent }: {
   adjacent: Block["lines"];
   flowTurn: number | null;
   cap: number; above: number; below: number;
@@ -676,7 +657,9 @@ const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, hei
   // Ordinary prose and captions use only unpadded ink and column edges.
   const limits = block.limits ?? [];
   const safeLeft = Math.max(0, columnLeft) * width;
-  const safeRight = Math.min(guardRight, columnRight) * width;
+  // Per-row limits protect masks. Text width remains the real ink union
+  // bounded by the column edge, so a stale span guard cannot shrink prose.
+  const safeRight = Math.min(1, columnRight) * width;
   const fit = useMemo(() => {
     if (horizontalFlow) {
       const local = median(lines.map(line => line.size)) ?? 1;
@@ -722,6 +705,16 @@ const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, hei
   const flowLeft = Math.min(safeRight, Math.max(inkLeft, safeLeft));
   const flowRight = Math.max(flowLeft, Math.min(inkRight, safeRight));
   const flowWidth = flowRight - flowLeft;
+  const bodySizeForIndent = median(lines.map(line => line.size)) ?? fit.size;
+  const firstInk = lines[0]?.ink.x ?? inkLeft;
+  const laterInk = lines.length > 1
+    ? Math.min(...lines.slice(1).map(line => line.ink.x))
+    : firstInk;
+  const indent = firstInk - laterInk;
+  const inlineHead = /^\s*<(?:b|strong)>/i.test(text);
+  const textIndent = !block.heading && !figureCaption && !inlineHead && lines.length > 1
+    && indent >= 0.6 * bodySizeForIndent && indent <= 4 * bodySizeForIndent
+    ? indent : 0;
   // A single source row has no interline space for the browser's leading.
   // Allow one pixel on either side, bounded by both the paragraph midpoint
   // and the worker's graphic limits. Never change the horizontal ink span.
@@ -795,6 +788,7 @@ const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, hei
           fontWeight: weight,
           textAlign: block.heading ? "center" : justifyFlow ? "justify" : "left",
           textAlignLast: "left",
+          textIndent: textIndent ? `${textIndent}px` : undefined,
           lineHeight: flowLineHeight,
         }}>{parseInlineMarkup(text)}</span>
       </button>}
@@ -838,7 +832,6 @@ export function PageTranslation({ queue, pageIndex, width, height, pdfRotate = 0
     // A streamed translation can begin with markup or a partial label.
     const flow = block.turn === pageTurn && (!block.heading || block.lines.length === 1 || block.columnId !== 255);
     return state.text && <Paragraph key={i} block={block} width={width} height={height} text={state.text}
-      guardRight={flow ? spanGuard(block,localRows,i,pageTurn) : 1}
       cap={cap} flowTurn={flow ? pageTurn : null} {...band(flow ? local : visual, flow ? localRows : rows, i)}
       streaming={state.phase === "streaming"} />;
   });

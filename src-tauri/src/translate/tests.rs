@@ -461,6 +461,17 @@ fn stale_glossary_binding_and_protected_whitespace() {
 }
 
 #[test]
+fn source_style_signature_is_required_before_completed_publication() {
+    let source = "<b>Bold</b> and <i>italic</i>";
+    assert!(!preserves_source_style(source, "粗和斜"));
+    assert!(preserves_source_style(
+        source,
+        "<strong>粗</strong>和<em>斜</em>"
+    ));
+    assert!(preserves_source_style("plain text", "普通文本"));
+}
+
+#[test]
 fn persistent_hits_and_unrelated_edits_skip_every_http_request() {
     use pdfx_library::translation::Rule;
     let protocol = Protocol::OpenAiResponses;

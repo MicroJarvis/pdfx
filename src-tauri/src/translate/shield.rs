@@ -271,6 +271,47 @@ fn script(c: char) -> bool {
     matches!(c, '₀'..='₉'|'⁰'..='⁹'|'¹'|'²'|'³'|'′'|'″')
 }
 
+// An English contraction or possessive is ordinary prose. It must reach the
+// model as complete source text, while f'(x) and x' remain mathematical atoms.
+fn apostrophe_word(s: &str) -> bool {
+    let mut chars = s.char_indices();
+    let Some((_, first)) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic() {
+        return false;
+    }
+    let mut end = first.len_utf8();
+    let mut letters = 1;
+    let mut apostrophe = false;
+    while end < s.len() {
+        let Some(ch) = s[end..].chars().next() else {
+            break;
+        };
+        if ch.is_ascii_alphabetic() {
+            letters += 1;
+            end += ch.len_utf8();
+            continue;
+        }
+        if matches!(ch, '\'' | '’') {
+            apostrophe = true;
+            end += ch.len_utf8();
+            while end < s.len() {
+                let Some(next) = s[end..].chars().next() else {
+                    break;
+                };
+                if !next.is_ascii_alphabetic() {
+                    break;
+                }
+                letters += 1;
+                end += next.len_utf8();
+            }
+        }
+        break;
+    }
+    apostrophe && letters > 1
+}
+
 fn atom(s: &str) -> Option<usize> {
     let c = s.chars().next()?;
     let mut len = c.len_utf8();
@@ -307,7 +348,9 @@ fn atom(s: &str) -> Option<usize> {
     } else if c.is_ascii_alphabetic() {
         let word = s.split(|ch: char| !ch.is_ascii_alphabetic()).next()?;
         let suffix = &s[word.len()..];
+        let prime = suffix.starts_with(['\'', '’']);
         if word.len() > 1
+            && !prime
             && !suffix.starts_with(script)
             && !suffix.starts_with(['^', '_'])
             && !(matches!(word, "sin" | "cos" | "log" | "exp" | "max" | "min")
@@ -337,6 +380,8 @@ fn atom(s: &str) -> Option<usize> {
             len += 1 + n;
         } else if let Some(n) = balanced(tail, '(', ')') {
             len += n;
+        } else if let Some(ch) = tail.chars().next().filter(|ch| matches!(ch, '\'' | '’')) {
+            len += ch.len_utf8();
         } else if let Some(ch) = tail
             .chars()
             .next()
@@ -381,6 +426,9 @@ fn declared_variable(before: &str, after: &str) -> bool {
 fn expression(s: &str, boundary: bool, preceding: &str) -> Option<usize> {
     let c = s.chars().next()?;
     if !boundary && c.is_ascii_alphanumeric() {
+        return None;
+    }
+    if apostrophe_word(s) {
         return None;
     }
     let Some(mut len) = atom(s) else {
@@ -496,5 +544,32 @@ mod tests {
             let mut decoder = shield.decoder();
             assert!(decoder.push(invalid).is_err() || !decoder.complete());
         }
+    }
+
+    #[test]
+    fn apostrophe_english_words_stay_plain_while_math_primes_are_shielded() {
+        let source =
+            "trunk's trunk’s models' models’ don't don’t doesn't we're they've James’s f'(x) x'";
+        let shield = Shield::new(source, "PX");
+        assert!(shield.values.iter().all(|value| {
+            ![
+                "trunk's",
+                "trunk’s",
+                "models'",
+                "models’",
+                "don't",
+                "don’t",
+                "doesn't",
+                "we're",
+                "they've",
+                "James’s",
+            ]
+            .contains(&value.as_str())
+        }));
+        assert!(shield.values.iter().any(|value| value == "f'(x)"));
+        assert!(shield.values.iter().any(|value| value == "x'"));
+        let mut decoder = shield.decoder();
+        assert_eq!(decoder.push(&shield.masked).unwrap(), source);
+        assert!(decoder.complete());
     }
 }

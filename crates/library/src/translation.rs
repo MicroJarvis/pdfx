@@ -135,6 +135,39 @@ pub fn sanitize_translation_markup(text: &str) -> String {
     canonical
 }
 
+/// Return the ordered inline style events after normalizing legacy b/i tags.
+/// The sequence is stable across cache reads and lets the stream reject a
+/// response that silently drops all source emphasis.
+pub fn style_signature(text: &str) -> Vec<(u8, bool)> {
+    let mut result = Vec::new();
+    let mut cursor = 0;
+    while let Some(relative) = text[cursor..].find('<') {
+        let start = cursor + relative;
+        let Some(relative_end) = text[start..].find('>') else {
+            break;
+        };
+        let end = start + relative_end + 1;
+        let tag = text[start..end].to_ascii_lowercase();
+        let event = match tag.as_str() {
+            "<b>" | "<strong>" => Some((1, true)),
+            "</b>" | "</strong>" => Some((1, false)),
+            "<i>" | "<em>" => Some((2, true)),
+            "</i>" | "</em>" => Some((2, false)),
+            _ => None,
+        };
+        if let Some(event) = event {
+            result.push(event);
+        }
+        cursor = end;
+    }
+    result
+}
+
+fn style_mismatch(source: &str, translation: &str) -> bool {
+    let expected = style_signature(source);
+    !expected.is_empty() && style_signature(translation) != expected
+}
+
 fn has_inline_marker(text: &str) -> bool {
     let folded = text.to_ascii_uppercase();
     folded.contains("PDFX_BOLD")
@@ -144,7 +177,7 @@ fn has_inline_marker(text: &str) -> bool {
 }
 
 fn strict_flow_key(model_key: &str) -> bool {
-    model_key.contains("translation-v5-flow")
+    model_key.contains("translation-v6-flow")
 }
 
 fn has_raw_layout_command(text: &str) -> bool {
@@ -509,7 +542,9 @@ impl PaperLibrary {
                     .map_err(io)?;
                 let exact = exact.map(|text| sanitize_translation_markup(&text));
                 if exact.as_deref().is_some_and(|text| {
-                    strict_flow_key(block.model_key.as_str()) && invalid_flow_translation(text)
+                    style_mismatch(&block.source, text)
+                        || strict_flow_key(block.model_key.as_str())
+                            && invalid_flow_translation(text)
                         || !strict_flow_key(block.model_key.as_str()) && has_inline_marker(text)
                 }) {
                     tx.execute(
@@ -542,7 +577,9 @@ impl PaperLibrary {
                         .map_err(io)?;
                     let fallback = fallback.map(|text| sanitize_translation_markup(&text));
                     if fallback.as_deref().is_some_and(|text| {
-                        strict_flow_key(block.model_key.as_str()) && invalid_flow_translation(text)
+                        style_mismatch(&block.source, text)
+                            || strict_flow_key(block.model_key.as_str())
+                                && invalid_flow_translation(text)
                             || !strict_flow_key(block.model_key.as_str()) && has_inline_marker(text)
                     }) {
                         tx.execute(
@@ -590,7 +627,9 @@ impl PaperLibrary {
             return Err(ErrorCode::Conflict);
         }
         let text = sanitize_translation_markup(text);
-        if strict_flow_key(block.model_key.as_str()) && invalid_flow_translation(&text) {
+        if style_mismatch(&block.source, &text)
+            || strict_flow_key(block.model_key.as_str()) && invalid_flow_translation(&text)
+        {
             return Err(ErrorCode::ProtocolError);
         }
         // Validate the incoming response before replacing the existing row.

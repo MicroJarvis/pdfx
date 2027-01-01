@@ -240,11 +240,43 @@ fn flow_markup_accepts_inline_math_rejects_layout_and_balances_html() {
 }
 
 #[test]
-fn flow_v5_rejects_pollution_and_never_falls_back_to_v4() {
+fn style_signature_rejects_lost_source_emphasis_and_normalizes_tags() {
+    let source = "<b>Bold</b> and <i>italic</i>";
+    assert_eq!(
+        style_signature(source),
+        vec![(1, true), (1, false), (2, true), (2, false)]
+    );
+    assert_eq!(
+        style_signature("<strong>粗</strong> and <em>斜</em>"),
+        style_signature(source)
+    );
+    let f = Fixture::new("style-signature");
+    let mut b = block("styled", source);
+    b.model_key = r#"["translation-v6-flow",{"modelId":"new"}]"#.into();
+    let lookup = lib_lookup(&f, &b);
+    assert_eq!(
+        f.library().store_translation(&b, &lookup, "粗和斜"),
+        Err(ErrorCode::ProtocolError)
+    );
+    f.library()
+        .store_translation(&b, &lookup, "<b>粗</b>和<i>斜</i>")
+        .unwrap();
+    assert_eq!(
+        f.library().lookup(&b, false).unwrap().cached.as_deref(),
+        Some("<strong>粗</strong>和<em>斜</em>")
+    );
+}
+
+fn lib_lookup(f: &Fixture, b: &Block<'_>) -> Lookup {
+    f.library().lookup(b, false).unwrap()
+}
+
+#[test]
+fn flow_v6_rejects_pollution_and_never_falls_back_to_legacy() {
     let f = Fixture::new("flow-v5-validation");
     let lib = f.library();
     let mut current = block("flow-hash", "A stable paragraph.");
-    current.model_key = r#"["translation-v5-flow",{"modelId":"new"}]"#.into();
+    current.model_key = r#"["translation-v6-flow",{"modelId":"new"}]"#.into();
     let lookup = lib.lookup(&current, false).unwrap();
     lib.store_translation(&current, &lookup, "旧有效译文")
         .unwrap();
@@ -266,9 +298,9 @@ fn flow_v5_rejects_pollution_and_never_falls_back_to_v4() {
         Some("旧有效译文")
     );
     let mut legacy = block("legacy-flow-hash", "A stable paragraph.");
-    legacy.model_key = r#"["translation-v5-flow",{"modelId":"new"}]"#.into();
+    legacy.model_key = r#"["translation-v6-flow",{"modelId":"new"}]"#.into();
     let mut old = block("legacy-flow-hash", "A stable paragraph.");
-    old.model_key = r#"["translation-v4-markup",{"modelId":"old"}]"#.into();
+    old.model_key = r#"["translation-v5-flow",{"modelId":"old"}]"#.into();
     let old_lookup = lib.lookup(&old, false).unwrap();
     lib.store_translation(&old, &old_lookup, "旧译文").unwrap();
     let fresh = lib.lookup(&legacy, false).unwrap();

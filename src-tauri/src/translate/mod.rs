@@ -18,7 +18,7 @@ use pdfx_assistant::{
 };
 use pdfx_library::{
     PaperLibrary,
-    translation::{Block, Edit, Glossary, normalize},
+    translation::{Block, Edit, Glossary, normalize, style_signature},
 };
 use pdfx_pdf_worker::sha256;
 use serde::{Deserialize, Serialize};
@@ -382,11 +382,16 @@ fn cache_block<'a>(
             Target::English => "en",
         },
         model_key: route
-            .map(|route| json!(["translation-v5-flow", route]).to_string())
+            .map(|route| json!(["translation-v6-flow", route]).to_string())
             .unwrap_or_default(),
         hash: shield.block_hash(),
         source: normalize(source),
     }
+}
+
+fn preserves_source_style(source: &str, translation: &str) -> bool {
+    let expected = style_signature(source);
+    expected.is_empty() || style_signature(translation) == expected
 }
 
 // All outcomes, including preflight errors, converge on one terminal publication.
@@ -536,6 +541,9 @@ fn run(
             },
         )?;
         result?;
+        if !preserves_source_style(&input.preview.source, &translated) {
+            return Err(ErrorCode::ProtocolError);
+        }
         if control.is_cancelled() || !current() {
             return Err(ErrorCode::Cancelled);
         }

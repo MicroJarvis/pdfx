@@ -477,72 +477,149 @@ fn attach_scripts(rows: &mut [Vec<Glyph>], size: [f64; 2]) {
     }
 }
 
+#[derive(Debug, Clone)]
+struct GutterBin {
+    turn: u8,
+    bin: i32,
+    center: f64,
+    total: usize,
+    body_pairs: usize,
+}
+
+fn body_side(glyphs: &[Glyph]) -> bool {
+    let non_space = glyphs.iter().filter(|g| !g.ch.is_whitespace()).count();
+    let letters = glyphs.iter().filter(|g| g.ch.is_alphabetic()).count();
+    let operators = glyphs
+        .iter()
+        .filter(|g| g.math || "=∑∫√≤≥±×≈∂∏∞∇^_→\\".contains(g.ch))
+        .count();
+    non_space >= 4
+        && letters >= 3
+        && operators * 100 < non_space * 60
+        && !glyphs.iter().all(|g| g.bold)
+}
+
 // A persistent vertical strip of whitespace distinguishes a narrow column
-// gutter from occasional large word advances in justified text.
-fn gutter_bins(
-    rows: &[Vec<Glyph>],
-    size: [f64; 2],
-    em: f64,
-) -> std::collections::HashMap<(u8, i32), usize> {
-    let mut counts = std::collections::HashMap::new();
+// gutter from occasional large word advances in justified text. A candidate
+// is accepted only after paired body evidence has been seen on independent
+// baselines. Explicit space glyphs are excluded because they are the normal
+// representation of justified word gaps.
+fn gutter_bins(rows: &[Vec<Glyph>], size: [f64; 2], em: f64) -> Vec<GutterBin> {
+    use std::collections::{BTreeMap, BTreeSet};
+    #[derive(Default)]
+    struct Acc {
+        turn: u8,
+        bin: i32,
+        centers: Vec<f64>,
+        baselines: BTreeSet<usize>,
+        body_pairs: usize,
+        body_min: f64,
+        body_max: f64,
+    }
+    let mut body_bounds = [(f64::INFINITY, f64::NEG_INFINITY); 4];
     for row in rows {
+        if row.is_empty() || !body_side(row) {
+            continue;
+        }
+        let turn = row[0].turn as usize;
+        let baseline = row[0].baseline;
+        body_bounds[turn].0 = body_bounds[turn].0.min(baseline);
+        body_bounds[turn].1 = body_bounds[turn].1.max(baseline);
+    }
+    let mut counts = BTreeMap::<(u8, i32), Acc>::new();
+    for (row_index, row) in rows.iter().enumerate() {
+        if row.len() < 2 {
+            continue;
+        }
+        let turn = row[0].turn;
+        let row_left = frame(&row[0], size)[0];
+        let row_right = frame(row.last().unwrap(), size)[1];
         for pair in row.windows(2) {
             let a = frame(&pair[0], size)[1];
             let b = frame(&pair[1], size)[0];
-            if b - a >= em
-                && a - frame(&row[0], size)[0] > 6. * em
-                && frame(row.last().unwrap(), size)[1] - b > 6. * em
+            if b - a < 1.5 * em
+                || pair[0].ch.is_whitespace()
+                || pair[1].ch.is_whitespace()
+                || a - row_left < 6. * em
+                || row_right - b < 6. * em
             {
-                *counts
-                    .entry((pair[0].turn, ((a + b) / (2. * em)).round() as i32))
-                    .or_default() += 1;
+                continue;
             }
+            let split = row
+                .iter()
+                .position(|g| std::ptr::eq(g, &pair[1]))
+                .unwrap_or(0);
+            let left_body = body_side(&row[..split]);
+            let right_body = body_side(&row[split..]);
+            let center = (a + b) / 2.;
+            let bin = (center / em).round() as i32;
+            let entry = counts.entry((turn, bin)).or_insert_with(|| Acc {
+                turn,
+                bin,
+                ..Default::default()
+            });
+            entry.centers.push(center);
+            entry.baselines.insert(row_index);
+            if left_body && right_body {
+                entry.body_pairs += 1;
+            }
+            entry.body_min = entry.body_min.min(row[0].baseline);
+            entry.body_max = entry.body_max.max(row[0].baseline);
         }
     }
     counts
+        .into_values()
+        .filter_map(|entry| {
+            let (page_min, page_max) = body_bounds[entry.turn as usize];
+            let body_span = (page_max - page_min).max(em);
+            let candidate_span = (entry.body_max - entry.body_min + em).max(em);
+            let body_height = candidate_span / body_span;
+            let body_pairs = entry.body_pairs;
+            if body_pairs < 3 || (entry.baselines.len() < 4 && body_height < 0.6) {
+                return None;
+            }
+            Some(GutterBin {
+                turn: entry.turn,
+                bin: entry.bin,
+                center: entry.centers.iter().sum::<f64>() / entry.centers.len() as f64,
+                total: entry.centers.len(),
+                body_pairs,
+            })
+        })
+        .collect()
 }
 
-fn assign_columns(
-    lines: &mut [Segment],
-    size: [f64; 2],
-    em: f64,
-    gutters: &std::collections::HashMap<(u8, i32), usize>,
-) {
+fn confirmed_gutter(gutters: &[GutterBin], turn: u8, center: f64, em: f64) -> bool {
+    gutters.iter().any(|g| {
+        g.turn == turn
+            && (g.center - center).abs() <= 1.25 * em
+            && g.total >= 3
+            && g.body_pairs >= 3
+    })
+}
+
+fn assign_columns(lines: &mut [Segment], size: [f64; 2], em: f64, gutters: &[GutterBin]) {
     let mut split = [None, None, None, None];
     for turn in 0..4_u8 {
         let width = size[turn as usize % 2];
-        let candidates: Vec<_> = gutters
+        let mut candidates: Vec<_> = gutters
             .iter()
-            .filter_map(|(&(candidate_turn, bin), &count)| {
-                (candidate_turn == turn).then_some((bin, count))
-            })
+            .filter(|g| g.turn == turn && g.center > width * 0.18 && g.center < width * 0.82)
             .collect();
-        let mut best = None;
-        for &(bin, _) in &candidates {
-            // Individual line ends move by a few ems under justification and
-            // mixed fonts. Combine adjacent bins before deciding that the
-            // whole page has a persistent gutter.
-            let total: usize = candidates
-                .iter()
-                .filter(|(other, _)| (other - bin).abs() <= 1)
-                .map(|(_, count)| *count)
-                .sum();
-            if total < 3 {
-                continue;
-            }
-            let weighted = candidates
-                .iter()
-                .filter(|(other, _)| (other - bin).abs() <= 1)
-                .map(|(other, count)| f64::from(*other) * *count as f64)
-                .sum::<f64>()
-                / total as f64;
-            let x = weighted * em;
-            if x > width * 0.18 && x < width * 0.82 && best.is_none_or(|(_, old)| total > old) {
-                best = Some((x, total));
-            }
-        }
-        if let Some((x, count)) = best {
-            split[turn as usize] = Some((x, count));
+        // Stable tie-breaking is part of the index contract. Never depend on
+        // hash iteration order when equal evidence appears in a page.
+        candidates.sort_by(|a, b| {
+            b.total
+                .cmp(&a.total)
+                .then_with(|| {
+                    (a.center - width / 2.)
+                        .abs()
+                        .total_cmp(&(b.center - width / 2.).abs())
+                })
+                .then(a.bin.cmp(&b.bin))
+        });
+        if let Some(candidate) = candidates.first() {
+            split[turn as usize] = Some(candidate.center);
         }
     }
     for line in lines {
@@ -551,7 +628,7 @@ fn assign_columns(
         // visual reading direction.  line.left/right and gutter are both in
         // this same page-frame coordinate system.
         let width = size[turn as usize % 2];
-        let Some((gutter, _)) = split[turn as usize] else {
+        let Some(gutter) = split[turn as usize] else {
             line.column_id = 0;
             line.column_interval = [0., 1.];
             continue;
@@ -900,16 +977,16 @@ impl Layout {
                 if i == row.len() || {
                     let left = frame(&row[i], size)[0];
                     let gap = left - right;
-                    let bin = ((left + right) / (2. * em)).round() as i32;
                     // Small caps and mixed-size italic runs still belong to
                     // one justified line. Use the page body scale as a floor
                     // so a reduced glyph cannot turn ordinary word spacing
                     // into a synthetic column break.
                     let local_em = row[i].em.max(row[i.saturating_sub(1)].em).max(em);
-                    gap > WORD_GAP * local_em
-                        || gap >= local_em
+                    let object_boundary = i == 0 || !row[i - 1].ch.is_whitespace();
+                    gap > WORD_GAP * local_em && object_boundary
+                        || gap >= 1.5 * local_em
                             && local_em <= 1.15 * em
-                            && gutters.get(&(row[i].turn, bin)).is_some_and(|n| *n >= 3)
+                            && confirmed_gutter(&gutters, row[i].turn, (left + right) / 2., em)
                 } {
                     while start < i && row[start].ch.is_whitespace() {
                         start += 1;

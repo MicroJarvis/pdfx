@@ -613,22 +613,53 @@ impl PageText {
     }
 }
 
-// Clip along the widest separating axis. A diagonal neighbour must not
-// truncate the entire long edge of a line.
+// Clip only on an axis whose orthogonal projections genuinely overlap. A
+// diagonal neighbour therefore cannot truncate the long edge of a line.
 fn constrain(limit: &mut Box4, [l, t, r, b]: Box4, [x, y, u, v]: Box4) {
-    if (l - u).max(x - r) > (t - v).max(y - b) {
+    if t < v && b > y {
         if u <= l {
             limit[0] = limit[0].max(u);
-        }
-        if x >= r {
+        } else if x >= r {
             limit[2] = limit[2].min(x);
         }
-    } else {
+    }
+    if l < u && r > x {
         if v <= t {
             limit[1] = limit[1].max(v);
-        }
-        if y >= b {
+        } else if y >= b {
             limit[3] = limit[3].min(y);
         }
+    }
+}
+
+#[cfg(test)]
+mod constrain_tests {
+    use super::constrain;
+
+    #[test]
+    fn diagonal_obstacle_does_not_clip_either_axis() {
+        let mut limit = [0., 0., 1., 1.];
+        constrain(&mut limit, [0.1, 0.1, 0.3, 0.2], [0.4, 0.3, 0.6, 0.5]);
+        assert_eq!(limit, [0., 0., 1., 1.]);
+    }
+
+    #[test]
+    fn horizontal_clip_requires_vertical_overlap() {
+        let mut limit = [0., 0., 1., 1.];
+        constrain(&mut limit, [0.4, 0.4, 0.6, 0.6], [0.1, 0.45, 0.3, 0.55]);
+        assert_eq!(limit, [0.3, 0., 1., 1.]);
+        let mut disjoint = [0., 0., 1., 1.];
+        constrain(&mut disjoint, [0.4, 0.4, 0.6, 0.6], [0.1, 0.7, 0.3, 0.8]);
+        assert_eq!(disjoint, [0., 0., 1., 1.]);
+    }
+
+    #[test]
+    fn vertical_clip_requires_horizontal_overlap() {
+        let mut limit = [0., 0., 1., 1.];
+        constrain(&mut limit, [0.4, 0.4, 0.6, 0.6], [0.45, 0.1, 0.55, 0.3]);
+        assert_eq!(limit, [0., 0.3, 1., 1.]);
+        let mut disjoint = [0., 0., 1., 1.];
+        constrain(&mut disjoint, [0.4, 0.4, 0.6, 0.6], [0.7, 0.1, 0.8, 0.3]);
+        assert_eq!(disjoint, [0., 0., 1., 1.]);
     }
 }
