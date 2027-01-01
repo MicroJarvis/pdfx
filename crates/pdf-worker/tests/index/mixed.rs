@@ -53,8 +53,13 @@ fn rotated_pdf(content: &str, geometry: &str) -> Vec<u8> {
             content.len()
         ),
     ];
+    let math_font = if content.contains("/M ") {
+        "/M << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique >> "
+    } else {
+        ""
+    };
     for turn in [0, 90, 180, 270] {
-        objects.push(format!("<< /Type /Page /Parent 2 0 R {geometry} /Rotate {turn} /Resources << /Font << /F 3 0 R >> /XObject << /Plot 4 0 R >> >> /Contents 5 0 R >>"));
+        objects.push(format!("<< /Type /Page /Parent 2 0 R {geometry} /Rotate {turn} /Resources << /Font << /F 3 0 R {math_font}>> /XObject << /Plot 4 0 R >> >> /Contents 5 0 R >>"));
     }
     let mut pdf = String::from("%PDF-1.7\n");
     let n = objects.len() + 1;
@@ -251,6 +256,207 @@ async fn mixed_page_graphics() {
     assert_eq!(before, after);
     assert_eq!(violations, [0; 4]);
     h.reset();
+}
+
+const WIDE: &str = "These models use the same camera settings to compare the quality of the generated views across";
+
+fn column_evidence(content: &mut String, count: usize) {
+    for i in 0..count {
+        for x in [55, 325] {
+            content.push_str(&format!(
+                "BT /F 10 Tf {x} {} Td (Each column has a separate paragraph of text.) Tj ET\n",
+                80 + i * 12
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn spanning_tail_protected_pixels() {
+    let (h, dir) = host();
+    let export = std::env::var_os("PDFX_TAIL_DIR").map(PathBuf::from);
+    let out = export.clone().unwrap_or_else(|| dir.with_extension("tail"));
+    fs::create_dir_all(&out).unwrap();
+    let mut content = String::new();
+    // The second pair protects the *second* short row. Its right bound
+    // must still come from the original span, not the preceding short row.
+    for (i, y) in [674, 586, 484, 396].into_iter().enumerate() {
+        let start = if i < 2 { y + 14 } else { y + 28 };
+        content.push_str(&format!("BT /F 11 Tf 55 {start} Td ({WIDE}) Tj ET\n"));
+        if i >= 2 {
+            content.push_str(&format!(
+                "BT /F 11 Tf 55 {} Td (several lighting conditions using) Tj ET\n",
+                y + 14
+            ));
+        }
+        content.push_str(&format!(
+            "BT /F 11 Tf 55 {y} Td (independent generation.) Tj ET\n"
+        ));
+        if i % 2 == 0 {
+            content.push_str(&format!("q 0 0 1 rg 380 {} 64 10 re f Q\n", y - 2));
+        } else {
+            content.push_str(&format!("BT /M 11 Tf 380 {y} Td (x=y) Tj ET\n"));
+        }
+    }
+    column_evidence(&mut content, 4);
+    let path = out.join("tail.pdf");
+    fs::write(&path, rotated_pdf(&content, "/MediaBox [0 0 612 792]")).unwrap();
+    let doc = open(&h, 1, path).await.unwrap();
+    let mut observed = vec![];
+    for i in 0..4 {
+        wait(&h, &doc, i + 1, i, true).await;
+        let page = h.text_page(1, &doc.doc_handle, i).unwrap();
+        assert_eq!(page.diagnostic.corrupted.len(), 2);
+        assert!(!page.text.contains("x=y"));
+        let blocks = h
+            .translation_blocks(1, &doc.doc_handle, doc.doc_id.as_str(), i)
+            .unwrap();
+        let tails = blocks
+            .iter()
+            .filter(|b| b.source.ends_with("independent generation."))
+            .map(|b| (b.column_id, b.lines.len()))
+            .collect::<Vec<_>>();
+        println!("protected turn={i} {tails:?}");
+        observed.push(tails);
+        // Replay pre-fix column assignments. Segmentation must still reject
+        // protected right-hand ink, including a gap past the first tail.
+        let mut replay: pdfx_paper::PageText =
+            pdfx_paper::decode(&pdfx_paper::encode(page.as_ref()).unwrap()).unwrap();
+        for (n, text) in page.text.lines().enumerate() {
+            if text == "independent generation." {
+                assert_eq!(page.lines[n].column_id, 0);
+                assert_eq!(page.lines[n - 1].column_id, 255);
+                replay.lines[n].column_id = 255;
+                replay.lines[n].column_interval = page.lines[n - 1].column_interval;
+            }
+        }
+        let mut blue =
+            [118., 308.].map(|y| [380. / 612., (y - 8.) / 792., 444. / 612., (y + 2.) / 792.]);
+        for _ in 0..i {
+            blue = blue.map(|[l, t, r, b]| [1. - b, l, 1. - t, r]);
+        }
+        let regrouped =
+            replay.translation_blocks_with_graphics(doc.pages[i as usize].visual_points(), &blue);
+        assert_eq!(
+            regrouped
+                .iter()
+                .filter(|b| b.source == "independent generation.")
+                .count(),
+            4
+        );
+        if export.is_some() {
+            let (raster, rgba) = render_page(&h, &doc, i).await;
+            let data: Vec<_> = blocks
+                .iter()
+                .map(|b| {
+                    json!({
+                        "source":b.source, "bbox":b.bbox, "lines":b.lines, "limits":b.limits,
+                        "turn":b.turn, "heading":b.heading, "columnId":b.column_id,
+                        "columnInterval":b.column_interval,
+                    })
+                })
+                .collect();
+            fs::write(
+                out.join(format!("{i}.json")),
+                json!({"page":doc.pages[i as usize],"blocks":data,"raster":raster}).to_string(),
+            )
+            .unwrap();
+            fs::write(out.join(format!("{i}.rgba")), rgba).unwrap();
+        }
+    }
+    h.reset();
+    assert_eq!(observed, vec![vec![(0, 1); 4]; 4]);
+}
+
+#[tokio::test]
+async fn spanning_tail_peer_threshold_and_local_pitch() {
+    let (h, dir) = host();
+    let path = dir.with_extension("pdf");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut content = String::new();
+    let offsets = [4.94, 4.95, 4.95002, 5.0, -4.94, -4.95, -4.95002, -5.0];
+    for (i, delta) in offsets.into_iter().enumerate() {
+        let y = 702 - 40 * i;
+        content.push_str(&format!(
+            "BT /F 11 Tf 55 {} Td ({WIDE}) Tj ET
+BT /F 11 Tf 55 {y} Td (Left tail {i}.) Tj ET
+BT /F 11 Tf 325 {:.5} Td (Right peer {i}.) Tj ET\n",
+            y + 14,
+            y as f64 + delta
+        ));
+    }
+    content.push_str(
+        "BT /F 8 Tf 55 370 Td (a common measure across several scenes can assess success on a common) Tj ET
+BT /F 8 Tf 55 364 Td (new scene.) Tj ET\n",
+    );
+    column_evidence(&mut content, 20);
+    fs::write(&path, rotated_pdf(&content, "/MediaBox [0 0 612 792]")).unwrap();
+    let doc = open(&h, 1, path).await.unwrap();
+    let mut cases = vec![];
+    let mut pitches = vec![];
+    for i in 0..4 {
+        wait(&h, &doc, i + 1, i, true).await;
+        let page = h.text_page(1, &doc.doc_handle, i).unwrap();
+        let blocks = h
+            .translation_blocks(1, &doc.doc_handle, doc.doc_id.as_str(), i)
+            .unwrap();
+        let line = |text: &str| {
+            let (line, _) = page.locate(page.text.find(text).unwrap()).unwrap();
+            let row = &page.lines[line];
+            assert_eq!(page.glyphs[row.glyphs.start as usize].em, 11.);
+            (
+                row.column_id,
+                page.glyphs[row.glyphs.start as usize].baseline,
+            )
+        };
+        let mut sizes: Vec<_> = page.glyphs.iter().map(|g| g.em).collect();
+        let mid = sizes.len() / 2;
+        assert_eq!(*sizes.select_nth_unstable_by(mid, f64::total_cmp).1, 10.);
+        let (first, _) = page
+            .locate(page.text.find("a common measure").unwrap())
+            .unwrap();
+        let row = |n: usize| &page.glyphs[page.lines[n].glyphs.start as usize];
+        assert_eq!(
+            (
+                row(first).em,
+                row(first + 1).em,
+                row(first + 1).baseline - row(first).baseline
+            ),
+            (8., 8., 6.)
+        );
+        let mut ids = vec![];
+        for (n, delta) in offsets.iter().enumerate() {
+            let l = format!("Left tail {n}.");
+            let r = format!("Right peer {n}.");
+            let (id, y) = line(&l);
+            let (peer, v) = line(&r);
+            println!("peer turn={i} case={n} delta={:.8} id={id}", v - y);
+            assert!((v - y + delta).abs() < 0.001);
+            assert_eq!(peer, 1);
+            let left = blocks.iter().find(|b| b.source.contains(&l)).unwrap();
+            let right = blocks.iter().find(|b| b.source.contains(&r)).unwrap();
+            assert_eq!((left.column_id, right.column_id), (id, 1));
+            assert_ne!(left.source, right.source);
+            let axis = i as usize % 2;
+            let tail = left.lines.last().unwrap();
+            assert!(tail[axis + 2] < right.bbox[axis] || right.bbox[axis + 2] < tail[axis]);
+            ids.push(id);
+        }
+        cases.push(ids);
+        let short = blocks
+            .iter()
+            .find(|b| b.source.ends_with("new scene."))
+            .unwrap();
+        println!(
+            "pitch turn={i} id={} lines={}",
+            short.column_id,
+            short.lines.len()
+        );
+        pitches.push((short.column_id, short.lines.len()));
+    }
+    h.reset();
+    assert_eq!(cases, vec![vec![0, 0, 0, 255, 0, 0, 0, 255]; 4]);
+    assert_eq!(pitches, vec![(255, 2); 4]);
 }
 
 #[tokio::test]

@@ -1263,7 +1263,10 @@ impl Layout {
 
     // Reading order can move the right half of a paired row far away.
     // Check the original page, including peers outside this column band.
-    fn spanning_tail(&self, prev: &Segment, next: &Segment, body_em: f64) -> bool {
+    fn spanning_tail(&self, prev: &Segment, next: &Segment, body_em: f64, span_right: f64) -> bool {
+        // Baselines are PDF points. An f32 coordinate difference of 4.95 pt
+        // can arrive as 4.950012207 pt, on either side of the row.
+        const BASELINE_EPSILON_PT: f64 = 1e-3;
         let turn = prev.glyphs[0].turn;
         if next.column_id != 0
             || next.glyphs[0].turn != turn
@@ -1294,7 +1297,7 @@ impl Layout {
             &prev.text,
         ) || self.lines.iter().any(|peer| {
             peer.glyphs[0].turn == turn
-                && (peer.y - next.y).abs() <= 0.45 * next_em
+                && (peer.y - next.y).abs() <= 0.45 * next_em + BASELINE_EPSILON_PT
                 && (peer.column_id == 1 || peer.left >= gutter)
         }) {
             return false;
@@ -1303,6 +1306,7 @@ impl Layout {
             prev.bounds(),
             next.bounds(),
             turn,
+            Some(span_right),
             self.graphics.iter().chain(&self.diagnostic.corrupted),
         )
     }
@@ -1369,7 +1373,8 @@ impl Layout {
                 } else {
                     tails[i].filter(|_| i > 0 && ordered[i - 1].column_id == 255)
                 };
-                tails[i + 1] = span.filter(|_| self.spanning_tail(prev, pair[1], body_em));
+                tails[i + 1] =
+                    span.filter(|interval| self.spanning_tail(prev, pair[1], body_em, interval[1]));
             }
         }
         let mut page = PageText {

@@ -32,11 +32,13 @@ export function mixedPage({ page, blocks, raster, regions }, rgba, route, packet
       const labels = regions.text.map(project);
       const textInk = labels.map(()=>0);
       const charts = (regions.protected ?? []).map(project);
+      const objects = regions.objects?.map(project) ?? charts;
+      const protectedInk = charts.map(() => 0), damage = charts.map(() => 0);
       const markers = (regions.markers ?? []).map(([x,y]) => project([x-1,y-1,x+6,y+7]));
       const masks = [...section.querySelectorAll(".page-ink")];
       const inside = el => {
         const a = el.getBoundingClientRect();
-        return charts.some(([l,t,u,b]) => a.left<u && a.right>l && a.top<b && a.bottom>t);
+        return objects.some(([l,t,u,b]) => a.left<u && a.right>l && a.top<b && a.bottom>t);
       };
       const pixels = async ({png,stamp}) => {
         const img=new Image();
@@ -105,9 +107,11 @@ export function mixedPage({ page, blocks, raster, regions }, rgba, route, packet
       for (let y=Math.floor(r.top);y<r.bottom;y++) for (let x=Math.floor(r.left);x<r.right;x++) {
         const idx=y*innerWidth+x;
         const contains = ([l,t,u,b]) => x>=l && x<u && y>=t && y<b;
-        if (charts.some(contains)) {
+        const zone = charts.findIndex(contains);
+        if (zone >= 0) {
           area++;
-          if (a[idx]!==c[idx] || a[idx]!==m[idx]) changed++;
+          if (a[idx]!==0xffffffff) protectedInk[zone]++;
+          if (a[idx]!==c[idx] || a[idx]!==m[idx]) { changed++; damage[zone]++; }
         } else if (a[idx]!==c[idx]) {
           exterior++;
           if (m[idx]===c[idx]) erased++; else newInk++;
@@ -138,7 +142,8 @@ export function mixedPage({ page, blocks, raster, regions }, rgba, route, packet
       }
       const rendered = [...section.querySelectorAll(".page-paragraph")].filter(p =>
       [...p.querySelectorAll(".page-ink > span")].some(span => span.textContent.trim())).length;
-      return { rendered, textInk, review, candidates:blocks.length, angle:page.pdfRotate, zoom:Number(section.closest(".viewport").dataset.zoom), chartInk:masks.filter(inside).length,
+      const completeText = masks.map(el => el.textContent).join("") === translated.map(b => b.cached).join("");
+      return { rendered, textInk, protectedInk, damage, completeText, review, candidates:blocks.length, angle:page.pdfRotate, zoom:Number(section.closest(".viewport").dataset.zoom), chartInk:masks.filter(inside).length,
         chartMasks:[...section.querySelectorAll(".page-mask")].filter(inside).length,unstable,
         ruleInk,ruleDamage,unrelated,clipped,rect:[r.left,r.top,r.width,r.height], area,changed,exterior,erased,newInk,source,residual,translatedInk,
         markers:markers.length,orphan:orphan.size,examples,lines:masks.length,expected:blocks.flatMap(b=>b.lines).length,

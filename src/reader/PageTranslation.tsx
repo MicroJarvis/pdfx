@@ -486,8 +486,8 @@ const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, hei
     const extent = (a: number, b: number, low: number, high: number, scale: number) => {
       const start = Math.abs(Math.round(scale)-scale)<.01 ? low*scale : Math.ceil(low*scale+.5);
       const end = Math.abs(Math.round(scale)-scale)<.01 ? high*scale : Math.floor(high*scale-.5);
-      return [Math.max(Math.min(a*scale,start), Math.round(a*scale-pad)),
-        Math.min(Math.max(b*scale,end), Math.round(b*scale+pad))] as const;
+      return [Math.max(low*scale, Math.min(a*scale,start), Math.round(a*scale-pad)),
+        Math.min(high*scale, Math.max(b*scale,end), Math.round(b*scale+pad))] as const;
     };
     const [x,endX] = extent(l,r,left,right,width);
     const [startY,stopY] = extent(t,b,top,bottom,height);
@@ -528,8 +528,12 @@ const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, hei
   const inferredRight = Math.max(...block.lines.map(line => line[2]), 0);
   const columnLeft = block.columnInterval?.[0] ?? inferredLeft;
   const columnRight = block.columnInterval?.[1] ?? inferredRight;
-  const safeLeft = Math.max(0, Math.min(width, columnLeft * width));
-  const safeRight = Math.max(safeLeft + 1, Math.min(width, columnRight * width));
+  // A cached flow can have a graphic beside only its last row. Constrain
+  // the measured translation to the common lane, but erase every full
+  // source line separately, including ink outside the narrower text lane.
+  const limits = block.limits ?? [];
+  const safeLeft = Math.max(0, columnLeft, ...limits.map(rect => rect[0])) * width;
+  const safeRight = Math.min(1, columnRight, ...limits.map(rect => rect[2])) * width;
   const fit = useMemo(() => {
     if (horizontalFlow) {
       const local = median(lines.map(line => line.size)) ?? 1;
@@ -589,7 +593,11 @@ const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, hei
   const maskWidth = Math.max(1, maskRight - maskLeft);
   const maskHeight = Math.max(1, maskBottom - maskTop);
   const masksReady = lines.length > 0 && lines.every((_, i) => Boolean(paper[i]));
-  const flowBackground = masksReady && paper.every(sample => sample?.background === paper[0]?.background)
+  // The hull is optional. A narrowed guard leaves only the bounded line
+  // masks and their shared, guard-checked seams on the page.
+  const safeHull = limits.every(([l,t,r,b]) => maskLeft >= l*width && maskTop >= t*height &&
+    maskRight <= r*width && maskBottom <= b*height);
+  const flowBackground = safeHull && masksReady && paper.every(sample => sample?.background === paper[0]?.background)
     ? paper[0]?.background : undefined;
   useLayoutEffect(() => {
     const paragraph = root.current!;

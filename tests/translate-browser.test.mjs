@@ -757,6 +757,8 @@ it.runIf(chrome)("renders Atlas pages 3 and 4 with live markup, math fragments a
 
 // Rebuild native evidence each run. No checked-in PDF, bitmap or expected block list.
 const nativeBrowser = it.runIf(chrome && process.platform === "darwin" && process.arch === "arm64");
+nativeBrowser("keeps blue rectangles and isolated formulas beside spanning tails intact even with a narrowed flow limit",
+  () => checkPages("tail", "mixed::spanning_tail_protected_pixels", "PDFX_TAIL_DIR"), 120000);
 nativeBrowser("preserves real PDFium chart pixels in both translation modes at all four rotations",
   () => checkPages("mixed", "mixed_page_graphics", "PDFX_MIXED_DIR"), 240000);
 nativeBrowser("preserves every PDFium review number next to large headings on cold and warm opens",
@@ -945,6 +947,37 @@ it.runIf(chrome)("keeps inline KaTeX and rich text inside the page ink clip rect
     expect(metrics.after.vlistVerticalAlign).toBe("bottom");
   })), 30000);
 
+// Independent PDF-point regions, including antialiasing around the blue
+// rectangle and italic x=y. Each appears beside both a first and second tail.
+const points = ([l,t,r,b]) => [l*1000/612,t*1000/792,r*1000/612,b*1000/792];
+const tailRegions = {
+  // Check element intersection against object bounds. The pixel check
+  // extends into the surrounding whitespace to include all AA fringes.
+  objects: [118,206,308,396].map((y,i) => points([380,y-8,i%2 ? 402 : 444,y+2])),
+  protected: [118,206,308,396].map((y,i) => points([375,y-10,i%2 ? 405 : 450,y+5])),
+  text: [[50,92,540,109],[50,109,180,125],[50,180,540,197],[50,197,180,213],
+    [50,268,540,285],[50,285,230,315],[50,356,540,373],[50,373,230,404],
+    [50,665,270,718],[320,665,540,718]].map(points),
+};
+
+// Simulate a previously grouped paragraph with a narrow limit on just its
+// last row. Test the painter independently of the new worker's veto.
+function joinedTails(blocks) {
+  const result = [];
+  for (const block of blocks) {
+    if (block.source !== "independent generation.") {
+      result.push(block);
+      continue;
+    }
+    const prev = result.at(-1);
+    prev.source += " " + block.source;
+    prev.lines.push(...block.lines);
+    prev.limits.push(...block.limits);
+    prev.bbox = prev.bbox.map((x,i) => (i < 2 ? Math.min : Math.max)(x,block.bbox[i]));
+  }
+  return result;
+}
+
 function checkPages(fixture, test, variable) {
   return withFixture(async (dir,page) => {
     const exported = process.env.PDFX_RASTER_DIR;
@@ -953,17 +986,34 @@ function checkPages(fixture, test, variable) {
       test,"--","--nocapture"], { env:{...process.env,[variable]:join(root,fixture)} });
     const gutter = fixture === "gutter";
     const review = { review:true, text:[[120,45,470,74],[120,265,470,283],[520,265,880,283]] };
-    const samples = gutter ? { tight0:review, tight1:review, wide0:review, wide1:review }
+    const samples = fixture === "tail" ? {tail:tailRegions,tailLimits:tailRegions}
+      : gutter ? { tight0:review, tight1:review, wide0:review, wide1:review }
       : fixture === "continued" ? { opening: ruledPages.opening, longOpening: ruledPages.longOpening, continued: ruledPages.continued }
       : ruledPages[fixture] ? { [fixture]:ruledPages[fixture] }
       : exported ? regions : { mixed:regions.mixed };
     for (const [sample, areas] of Object.entries(samples)) {
-      const source=join(root, gutter || fixture === "continued" ? fixture : sample);
+      const source=join(root, gutter || fixture === "continued" || fixture === "tail" ? fixture : sample);
       await withPointerPage(dir,page,async ({evaluate,resize,pointer,screenshot}) => {
         let stamp=0;
         for (let turn=0;turn<(gutter ? 1 : 4);turn++) {
           const file = gutter ? sample : fixture === "continued" ? sample+"-"+turn : turn;
           const metadata = JSON.parse(await readFile(join(source,file+".json"),"utf8"));
+          if (sample === "tailLimits") {
+            metadata.blocks = joinedTails(metadata.blocks);
+            expect(metadata.blocks.slice(0,4).map(b => b.lines.length)).toEqual([2,2,3,3]);
+            const right = rect => [rect[2],rect[3],1-rect[0],1-rect[1]][turn];
+            for (const block of metadata.blocks.slice(0,4)) {
+              // Remove every other restriction, so only the tail's right
+              // limit can stop an otherwise uniform full-width eraser.
+              const edge = right(block.limits.at(-1));
+              block.limits = block.lines.map(() => [0,0,1,1]);
+              block.limits[block.lines.length-1] = [
+                [0,0,edge,1], [0,0,1,edge], [1-edge,0,1,1], [0,1-edge,1,1],
+              ][turn];
+              expect(right(block.limits.at(-1))).toBeLessThan(right(block.lines[0]));
+              expect(right(block.limits.at(-1))).toBeGreaterThan(right(block.lines.at(-1)));
+            }
+          }
           const rgba = (await readFile(join(source,file+".rgba"))).toString("base64");
           const letterSize=sample!=="mixed";
           let width=letterSize ? (turn%2 ? 1261 : 1073) : (turn%2 ? 1139 : 989);
@@ -1009,6 +1059,12 @@ function checkPages(fixture, test, variable) {
             console.log(name, JSON.stringify(metrics));
             if (exported) await writeFile(join(root,name+".json"), JSON.stringify(metrics));
             expect.soft(metrics,name).toMatchObject({visible:true,angle:turn*90,chartInk:0,chartMasks:0,changed:0,clipped:0,unstable:0,ruleDamage:0,residual:0,orphan:0});
+            if (fixture === "tail") {
+              expect.soft(metrics.protectedInk.every(n => n>10),name).toBe(true);
+              expect.soft(metrics.damage,name).toEqual([0,0,0,0]);
+              expect.soft(metrics.completeText,name).toBe(true);
+              expect.soft(metrics.textInk.every(n => n>0),name).toBe(true);
+            }
             if (gutter) {
               expect.soft(metrics.review,name).toMatchObject({covered:50,changed:0,changed026:0});
               expect.soft(metrics.review.ink026,name).toBeGreaterThan(0);

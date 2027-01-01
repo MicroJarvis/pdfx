@@ -51,6 +51,7 @@ struct Run {
     turn: u8,
     baseline: f64,
     em: f64,
+    local_em: f64,
     left: f64,
     width: f64,
     heading: bool,
@@ -129,14 +130,18 @@ pub(super) fn separated<'a>(
     prev: Box4,
     next: Box4,
     turn: u8,
+    span_right: Option<f64>,
     mut guards: impl Iterator<Item = &'a Box4>,
 ) -> bool {
     let [left, _, right, _] = local(union(prev, next), turn);
     let bottom = local(prev, turn)[3];
-    let top = local(next, turn)[1];
+    let [_, top, end, base] = local(next, turn);
     guards.any(|&rect| {
         let [l, t, r, b] = local(rect, turn);
+        // A flow rectangle also covers the blank area beside a short tail.
+        // Keep the original span for a second tail after a short first one.
         l < right && r > left && t >= bottom && b <= top
+            || span_right.is_some_and(|edge| l < edge && r > end && t < base && b > top)
     })
 }
 
@@ -301,6 +306,7 @@ impl PageText {
                     turn,
                     baseline: first.baseline,
                     em,
+                    local_em: first.em,
                     left: l * scale,
                     width: (r - l) * scale,
                     heading,
@@ -326,10 +332,17 @@ impl PageText {
             let mut lines = vec![bbox];
             i += 1;
             let scale = size[1 - first.turn as usize % 2];
-            let overlap_tolerance = 0.18 * first.em / scale;
             while let Some(Some(next)) = runs.get(i) {
-                let dy = (next.baseline - prev.baseline) / first.em;
-                let indent = (next.left - prev.left) / first.em;
+                // Use the same adjacent main glyphs as Layout::spanning_tail.
+                // Keep the small-cap floor for ordinary column paragraphs.
+                let (em, next_em) = if first.column_id == 255 {
+                    (prev.local_em, next.local_em)
+                } else {
+                    (first.em, next.em)
+                };
+                let overlap_tolerance = 0.18 * em / scale;
+                let dy = (next.baseline - prev.baseline) / em;
+                let indent = (next.left - prev.left) / em;
                 let previous_text = &self.text[prev.bytes.clone()];
                 let next_text = &self.text[next.bytes.clone()];
                 let new_section = next.numbered
@@ -337,6 +350,9 @@ impl PageText {
                         .split_whitespace()
                         .nth(1)
                         .is_some_and(|word| word.starts_with(char::is_uppercase));
+                let span_right = next
+                    .spanning_tail
+                    .then(|| next.column_interval[1].max(local(bbox, first.turn)[2]));
                 if next.turn != first.turn
                     || next.column_id != first.column_id
                     || next.column_interval[0] < first.column_interval[0] - 0.02
@@ -348,7 +364,7 @@ impl PageText {
                     || new_section
                     || starts_caption(next_text)
                     || !continues(
-                        dy, next.em / first.em, indent, prev.width, next.width, previous_text,
+                        dy, next_em / em, indent, prev.width, next.width, previous_text,
                     )
                     || next.bytes.end - first.bytes.start > 4096
                     || lines.len() >= 24
@@ -358,6 +374,7 @@ impl PageText {
                     // thus no None run). Never flow through its ink either.
                     || separated(
                         prev.ink, next.ink, first.turn,
+                        span_right,
                         self.diagnostic.corrupted.iter().chain(graphics),
                     )
                 {
