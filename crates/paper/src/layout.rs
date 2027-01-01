@@ -545,7 +545,12 @@ fn numeric_label_boundary(row: &[Glyph], end: usize, size: [f64; 2], em: f64) ->
 // is accepted only after paired body evidence has been seen on independent
 // baselines. Explicit space glyphs are excluded because they are the normal
 // representation of justified word gaps.
-fn gutter_bins(rows: &[Vec<Glyph>], size: [f64; 2], em: f64) -> Vec<GutterBin> {
+fn gutter_bins(
+    rows: &[Vec<Glyph>],
+    size: [f64; 2],
+    em: f64,
+    excluded_rows: &[bool],
+) -> Vec<GutterBin> {
     use std::collections::{BTreeMap, BTreeSet};
     #[derive(Default)]
     struct Acc {
@@ -558,7 +563,10 @@ fn gutter_bins(rows: &[Vec<Glyph>], size: [f64; 2], em: f64) -> Vec<GutterBin> {
         body_max: f64,
     }
     let mut body_bounds = [(f64::INFINITY, f64::NEG_INFINITY); 4];
-    for row in rows {
+    for (row_index, row) in rows.iter().enumerate() {
+        if excluded_rows.get(row_index).copied().unwrap_or(false) {
+            continue;
+        }
         if row.is_empty() || !body_side(row) {
             continue;
         }
@@ -569,7 +577,7 @@ fn gutter_bins(rows: &[Vec<Glyph>], size: [f64; 2], em: f64) -> Vec<GutterBin> {
     }
     let mut counts = BTreeMap::<(u8, i32), Acc>::new();
     for (row_index, row) in rows.iter().enumerate() {
-        if row.len() < 2 {
+        if excluded_rows.get(row_index).copied().unwrap_or(false) || row.len() < 2 {
             continue;
         }
         let turn = row[0].turn;
@@ -628,6 +636,294 @@ fn gutter_bins(rows: &[Vec<Glyph>], size: [f64; 2], em: f64) -> Vec<GutterBin> {
             })
         })
         .collect()
+}
+
+fn glyph_text(glyphs: &[Glyph]) -> String {
+    glyphs.iter().map(|glyph| glyph.ch).collect()
+}
+
+fn caption_split(row: &[Glyph], size: [f64; 2], em: f64) -> Option<f64> {
+    for split in 1..row.len() {
+        let Some(left_first) = row[..split]
+            .iter()
+            .position(|glyph| !glyph.ch.is_whitespace())
+        else {
+            continue;
+        };
+        let Some(right_offset) = row[split..]
+            .iter()
+            .position(|glyph| !glyph.ch.is_whitespace())
+        else {
+            continue;
+        };
+        let right_first = split + right_offset;
+        let left_text = glyph_text(&row[left_first..split]);
+        let right_text = glyph_text(&row[right_first..]);
+        if super::blocks::caption(left_text.trim()).is_none()
+            || super::blocks::caption(right_text.trim()).is_none()
+        {
+            continue;
+        }
+        let left_last = row[..split]
+            .iter()
+            .rposition(|glyph| !glyph.ch.is_whitespace())
+            .unwrap();
+        let gap = frame(&row[right_first], size)[0] - frame(&row[left_last], size)[1];
+        if gap >= 0.1 * em {
+            return Some(
+                (frame(&row[left_last], size)[1] + frame(&row[right_first], size)[0]) / 2.,
+            );
+        }
+    }
+    None
+}
+
+fn caption_row_sides(row: &[Glyph], size: [f64; 2], gutter: f64) -> Option<(bool, bool)> {
+    let mut left = false;
+    let mut right = false;
+    for glyph in row.iter().filter(|glyph| !glyph.ch.is_whitespace()) {
+        let [start, end, ..] = frame(glyph, size);
+        if end <= gutter {
+            left = true;
+        } else if start >= gutter {
+            right = true;
+        } else {
+            return None;
+        }
+    }
+    (left || right).then_some((left, right))
+}
+
+// Detect only a short, repeated pair of caption tracks. These rows are kept
+// out of page-wide gutter evidence, so a local figure pair cannot reclassify
+// the full-width prose above or below it as a two-column page.
+fn caption_band_rows(
+    rows: &[Vec<Glyph>],
+    size: [f64; 2],
+    em: f64,
+) -> (Vec<bool>, Vec<Option<f64>>) {
+    let mut marked = vec![false; rows.len()];
+    let mut gutters = vec![None; rows.len()];
+    let mut claimed = vec![false; rows.len()];
+    for seed in 0..rows.len() {
+        if claimed[seed] {
+            continue;
+        }
+        let Some(gutter) = caption_split(&rows[seed], size, em) else {
+            continue;
+        };
+        let turn = rows[seed].first().map_or(0, |glyph| glyph.turn);
+        let mut indices = vec![seed];
+        let mut sides = caption_row_sides(&rows[seed], size, gutter).unwrap_or((false, false));
+        let mut previous = rows[seed][0].baseline;
+        for (index, row) in rows.iter().enumerate().skip(seed + 1) {
+            if row.first().is_none_or(|glyph| glyph.turn != turn) {
+                continue;
+            }
+            let baseline = row[0].baseline;
+            if (baseline - previous).abs() > 3.5 * em {
+                break;
+            }
+            let Some((left, right)) = caption_row_sides(row, size, gutter) else {
+                break;
+            };
+            let text_len = row.iter().filter(|glyph| !glyph.ch.is_whitespace()).count();
+            if text_len == 0 || text_len > 180 {
+                break;
+            }
+            indices.push(index);
+            sides.0 |= left;
+            sides.1 |= right;
+            previous = baseline;
+        }
+        let left_rows = indices
+            .iter()
+            .filter(|&&index| caption_row_sides(&rows[index], size, gutter).is_some_and(|s| s.0))
+            .count();
+        let right_rows = indices
+            .iter()
+            .filter(|&&index| caption_row_sides(&rows[index], size, gutter).is_some_and(|s| s.1))
+            .count();
+        if sides.0 && sides.1 && indices.len() >= 3 && left_rows >= 2 && right_rows >= 2 {
+            for index in indices {
+                marked[index] = true;
+                gutters[index] = Some(gutter);
+                claimed[index] = true;
+            }
+        }
+    }
+    (marked, gutters)
+}
+
+fn caption_gap_at(row: &[Glyph], index: usize, size: [f64; 2], em: f64, gutter: f64) -> bool {
+    if index == 0 || index >= row.len() {
+        return false;
+    }
+    let Some(left) = row[..index]
+        .iter()
+        .rposition(|glyph| !glyph.ch.is_whitespace())
+    else {
+        return false;
+    };
+    let Some(right_offset) = row[index..]
+        .iter()
+        .position(|glyph| !glyph.ch.is_whitespace())
+    else {
+        return false;
+    };
+    let right = index + right_offset;
+    let left_end = frame(&row[left], size)[1];
+    let right_start = frame(&row[right], size)[0];
+    left_end <= gutter && right_start >= gutter && right_start - left_end >= 0.1 * em
+}
+
+#[derive(Clone, Copy)]
+struct LocalColumn {
+    id: u8,
+    interval: [f64; 2],
+}
+
+fn local_caption_columns(
+    lines: &[Segment],
+    size: [f64; 2],
+    em: f64,
+    caption_rows: &[bool],
+) -> Vec<Option<LocalColumn>> {
+    use std::collections::BTreeMap;
+    let mut groups = BTreeMap::<(u8, usize), Vec<usize>>::new();
+    for (index, line) in lines.iter().enumerate() {
+        if caption_rows.get(line.row).copied().unwrap_or(false) {
+            groups
+                .entry((line.glyphs[0].turn, line.row))
+                .or_default()
+                .push(index);
+        }
+    }
+    let mut result = vec![None; lines.len()];
+    let mut claimed = std::collections::BTreeSet::new();
+    for ((turn, row), seed_indices) in &groups {
+        if claimed.contains(&(*turn, *row)) {
+            continue;
+        }
+        let mut seed = seed_indices.clone();
+        seed.sort_by(|a, b| lines[*a].left.total_cmp(&lines[*b].left));
+        let Some((left, right)) = seed
+            .windows(2)
+            .find(|pair| {
+                (super::blocks::caption(&lines[pair[0]].text).is_some()
+                    || super::blocks::caption(&lines[pair[1]].text).is_some())
+                    && lines[pair[0]].right < lines[pair[1]].left
+            })
+            .map(|pair| (pair[0], pair[1]))
+        else {
+            continue;
+        };
+        let width = size[*turn as usize % 2];
+        let gutter = (lines[left].right + lines[right].left) / 2.;
+        let midpoint = (gutter / width).clamp(0.2, 0.8);
+        let mut local = Vec::new();
+        let mut left_rows = 0;
+        let mut right_rows = 0;
+        let mut previous_baseline = lines[seed[0]].y;
+        for ((group_turn, group_row), indices) in groups.range((*turn, *row)..) {
+            if *group_turn != *turn {
+                break;
+            }
+            let current_baseline = lines[indices[0]].y;
+            if *group_row != *row && (current_baseline - previous_baseline).abs() > 3.5 * em {
+                break;
+            }
+            let mut row_sides = [Vec::new(), Vec::new()];
+            for &index in indices {
+                let line = &lines[index];
+                if line.right <= gutter + 0.1 * em {
+                    row_sides[0].push(index);
+                } else if line.left >= gutter - 0.1 * em {
+                    row_sides[1].push(index);
+                } else {
+                    row_sides = [Vec::new(), Vec::new()];
+                    break;
+                }
+            }
+            if row_sides.iter().all(Vec::is_empty) {
+                break;
+            }
+            if !row_sides[0].is_empty() {
+                left_rows += 1;
+            }
+            if !row_sides[1].is_empty() {
+                right_rows += 1;
+            }
+            let [left_lines, right_lines] = row_sides;
+            local.extend(left_lines.into_iter().map(|index| {
+                (
+                    index,
+                    LocalColumn {
+                        id: 0,
+                        interval: [0., midpoint],
+                    },
+                )
+            }));
+            local.extend(right_lines.into_iter().map(|index| {
+                (
+                    index,
+                    LocalColumn {
+                        id: 1,
+                        interval: [midpoint, 1.],
+                    },
+                )
+            }));
+            claimed.insert((*group_turn, *group_row));
+            previous_baseline = current_baseline;
+        }
+        if left_rows >= 2 && right_rows >= 2 {
+            for (index, column) in local {
+                result[index] = Some(column);
+            }
+        }
+    }
+    result
+}
+
+fn merge_local_caption_runs(lines: &mut Vec<Segment>, em: f64) {
+    let mut i = 0;
+    while i + 1 < lines.len() {
+        let (left, right) = (&lines[i], &lines[i + 1]);
+        let same_column = left.column_id == right.column_id
+            && left.column_interval == right.column_interval
+            && left.column_interval != [0., 1.];
+        let same_row = left.row == right.row && left.glyphs[0].turn == right.glyphs[0].turn;
+        let gap = right.left - left.right;
+        if !same_column
+            || !same_row
+            || left.artifact
+            || right.artifact
+            || !(0.1 * em..=4.5 * em).contains(&gap)
+        {
+            i += 1;
+            continue;
+        }
+        let mut merged = lines.remove(i);
+        let next = lines.remove(i);
+        if !merged.text.ends_with(char::is_whitespace)
+            && !next.text.starts_with(char::is_whitespace)
+        {
+            merged.text.push(' ');
+            merged.source.push(None);
+        }
+        let offset = merged.glyphs.len() as u32;
+        merged.text.push_str(&next.text);
+        merged.source.extend(
+            next.source
+                .into_iter()
+                .map(|index| index.map(|index| index + offset)),
+        );
+        merged.glyphs.extend(next.glyphs);
+        merged.right = merged.right.max(next.right);
+        merged.solo = false;
+        merged.overlaps_graphic |= next.overlaps_graphic;
+        lines.insert(i, merged);
+    }
 }
 
 fn confirmed_gutter(gutters: &[GutterBin], turn: u8, center: f64, em: f64) -> bool {
@@ -713,7 +1009,7 @@ fn display_formula(line: &Segment, em: f64) -> bool {
         .glyphs
         .iter()
         .filter(|g| !g.ch.is_whitespace())
-        .filter(|g| g.math || g.italic || "=∑∫√≤≥±×≈∂∏∞∇^_→\\".contains(g.ch))
+        .filter(|g| g.math || "=∑∫√≤≥±×≈∂∏∞∇^_→\\".contains(g.ch))
         .count();
     let commands = [
         r"\vspace", r"\label", r"\prod", r"\sum", r"\frac", r"\mid", r"\vb", r"\mathbb",
@@ -724,9 +1020,32 @@ fn display_formula(line: &Segment, em: f64) -> bool {
     .count();
     let span = line.right - line.left;
     let collapsed = non_space >= 8 && span < em * (1.5 + 0.18 * non_space as f64);
+    let words = text.split_whitespace().count();
+    let letters = text.chars().filter(|c| c.is_alphabetic()).count();
+    let styled_math = line
+        .glyphs
+        .iter()
+        .filter(|g| !g.ch.is_whitespace())
+        .all(|g| g.italic || g.math);
+    let isolated_formula = non_space <= 12
+        && styled_math
+        && (text.chars().any(|c| "=+−-*/<>≤≥±×≈^_".contains(c)) || non_space == 1);
+    // Italic body glyphs and a couple of superscript symbols occur in normal
+    // figure captions. Keep a prose sentence available for translation unless
+    // it is overwhelmingly mathematical or explicitly delimited.
+    let prose_sentence = words >= 4 && letters >= 12 && !text.contains(['$', '\\']);
+    if prose_sentence
+        && !collapsed
+        && !delimited
+        && commands == 0
+        && math_like * 100 < non_space * 75
+    {
+        return false;
+    }
     delimited
         || collapsed
         || math_like * 100 >= non_space * 60
+        || isolated_formula
         || commands >= 2
         || commands == 1
             && (math_like * 100 >= non_space * 40 || !text.contains(char::is_alphabetic))
@@ -1002,7 +1321,8 @@ impl Layout {
             });
             rows.push(row.to_vec());
         }
-        let gutters = gutter_bins(&rows, size, em);
+        let (caption_rows, caption_gutters) = caption_band_rows(&rows, size, em);
+        let gutters = gutter_bins(&rows, size, em, &caption_rows);
         attach_scripts(&mut rows, size);
         let mut lines = Vec::new();
         for (row_id, row) in rows.iter_mut().filter(|r| !r.is_empty()).enumerate() {
@@ -1026,6 +1346,10 @@ impl Layout {
                     let object_boundary = i == 0 || !row[i - 1].ch.is_whitespace();
                     detached_numeric_label(row, i, size, em)
                         || numeric_label_boundary(row, i, size, em)
+                        || caption_rows[row_id]
+                            && caption_gutters[row_id].is_some_and(|gutter| {
+                                caption_gap_at(row, i, size, local_em, gutter)
+                            })
                         || gap > WORD_GAP * local_em && object_boundary
                         || gap >= 1.5 * local_em
                             && local_em <= 1.15 * em
@@ -1068,6 +1392,14 @@ impl Layout {
         mark_numbers(&mut lines, size, em, false);
         mark_numbers(&mut lines, size, em, true);
         assign_columns(&mut lines, size, em, &gutters);
+        let local_columns = local_caption_columns(&lines, size, em, &caption_rows);
+        for (line, local) in lines.iter_mut().zip(local_columns) {
+            if let Some(local) = local {
+                line.column_id = local.id;
+                line.column_interval = local.interval;
+            }
+        }
+        merge_local_caption_runs(&mut lines, em);
         // LaTeX commonly emits a bold paragraph head and the first body run
         // as separate same-baseline text objects. Rejoin only that local pair
         // before reading order and paragraph construction, preserving glyph

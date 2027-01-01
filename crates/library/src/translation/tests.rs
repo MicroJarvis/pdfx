@@ -231,6 +231,7 @@ fn flow_markup_accepts_inline_math_rejects_layout_and_balances_html() {
         "\\(\\sum_i x_i\\) \\(\\prod_j y_j\\) \\(\\left|x\\right|\\)"
     ));
     assert!(invalid_flow_translation("<strong>漏闭"));
+    assert!(invalid_flow_translation("<strong><em>交叉</strong></em>"));
     assert!(invalid_flow_translation("<script>alert(1)</script>"));
     assert!(invalid_flow_translation("\\vspace{1em}"));
     assert_eq!(
@@ -252,7 +253,7 @@ fn style_signature_rejects_lost_source_emphasis_and_normalizes_tags() {
     );
     let f = Fixture::new("style-signature");
     let mut b = block("styled", source);
-    b.model_key = r#"["translation-v6-flow",{"modelId":"new"}]"#.into();
+    b.model_key = r#"["translation-v7-flow",{"modelId":"new"}]"#.into();
     let lookup = lib_lookup(&f, &b);
     assert_eq!(
         f.library().store_translation(&b, &lookup, "粗和斜"),
@@ -267,16 +268,48 @@ fn style_signature_rejects_lost_source_emphasis_and_normalizes_tags() {
     );
 }
 
+#[test]
+fn style_validation_allows_reordered_merged_split_and_nested_emphasis() {
+    let source = "<b>Bold result</b> with <i>italic context</i>";
+    assert!(preserves_source_style(
+        source,
+        "<em>斜译</em>，<strong>粗译</strong>结果"
+    ));
+    assert!(preserves_source_style(
+        source,
+        "<strong>粗</strong><strong>译文</strong>和<em>斜</em>语境"
+    ));
+    assert!(preserves_source_style(
+        "<b><i>vector</i></b>",
+        "<em><strong>向量</strong></em>"
+    ));
+    assert!(!preserves_source_style(source, "粗译结果和斜译语境"));
+    assert!(!preserves_source_style(
+        source,
+        "<strong>粗译</strong>和<em>斜译</em><u>额外</u>"
+    ));
+}
+
+#[test]
+fn isolated_math_emphasis_does_not_require_tag_order_or_count() {
+    let source = "<b>p</b>/<b>d</b>/<b>q</b> and <i>S</i> in arg min [83]";
+    assert!(preserves_source_style(source, "p/d/q 与 S 的 arg min [83]"));
+    assert!(preserves_source_style(
+        "<b>Bold result</b> with <i>S</i> in arg min [83]",
+        "<strong>粗译结果</strong>，S 的 arg min [83]"
+    ));
+}
+
 fn lib_lookup(f: &Fixture, b: &Block<'_>) -> Lookup {
     f.library().lookup(b, false).unwrap()
 }
 
 #[test]
-fn flow_v6_rejects_pollution_and_never_falls_back_to_legacy() {
+fn flow_v7_rejects_pollution_and_never_falls_back_to_legacy() {
     let f = Fixture::new("flow-v5-validation");
     let lib = f.library();
     let mut current = block("flow-hash", "A stable paragraph.");
-    current.model_key = r#"["translation-v6-flow",{"modelId":"new"}]"#.into();
+    current.model_key = r#"["translation-v7-flow",{"modelId":"new"}]"#.into();
     let lookup = lib.lookup(&current, false).unwrap();
     lib.store_translation(&current, &lookup, "旧有效译文")
         .unwrap();
@@ -298,7 +331,7 @@ fn flow_v6_rejects_pollution_and_never_falls_back_to_legacy() {
         Some("旧有效译文")
     );
     let mut legacy = block("legacy-flow-hash", "A stable paragraph.");
-    legacy.model_key = r#"["translation-v6-flow",{"modelId":"new"}]"#.into();
+    legacy.model_key = r#"["translation-v7-flow",{"modelId":"new"}]"#.into();
     let mut old = block("legacy-flow-hash", "A stable paragraph.");
     old.model_key = r#"["translation-v5-flow",{"modelId":"old"}]"#.into();
     let old_lookup = lib.lookup(&old, false).unwrap();

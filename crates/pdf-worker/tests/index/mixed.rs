@@ -233,7 +233,7 @@ async fn mixed_page_graphics() {
         (12, "/paper-13/mask-9/"),
     ] {
         for table in ["text_page", "academic_index", "index_summary"] {
-            let current = "/paper-17/mask-10/";
+            let current = "/paper-18/mask-10/";
             let moved = db
                 .execute(
                     &format!("UPDATE {table} SET cache_key=replace(cache_key,?1,?2) WHERE instr(cache_key,?1)>0"),
@@ -374,6 +374,66 @@ async fn spanning_tail_protected_pixels() {
     }
     h.reset();
     assert_eq!(observed, vec![vec![(0, 1); 4]; 4]);
+}
+
+#[tokio::test]
+async fn local_side_by_side_captions_keep_four_and_five_rows_across_rotations() {
+    let (h, dir) = host();
+    let path = dir.with_extension("local-captions.pdf");
+    let mut content = String::new();
+    content.push_str(
+        "BT /F 11 Tf 55 700 Td (The full width introduction remains one paragraph above.) Tj ET\n",
+    );
+    for (left, right, y) in [
+        (
+            "Figure 2. Left caption line one",
+            "Figure 3. Right caption line one",
+            520,
+        ),
+        ("Left caption line two", "Right caption line two", 506),
+        ("Left caption line three", "Right caption line three", 492),
+        ("Left caption line four", "Right caption line four", 478),
+    ] {
+        content.push_str(&format!(
+            "BT /F 10 Tf 55 {y} Td ({left}) Tj ET\nBT /F 10 Tf 325 {y} Td ({right}) Tj ET\n"
+        ));
+    }
+    content.push_str("BT /F 10 Tf 325 464 Td (Right caption line five.) Tj ET\n");
+    content.push_str(
+        "BT /F 11 Tf 55 250 Td (The full width conclusion remains one paragraph below.) Tj ET\n",
+    );
+    fs::write(&path, rotated_pdf(&content, "/MediaBox [0 0 612 792]")).unwrap();
+    let doc = open(&h, 1, path).await.unwrap();
+    for turn in 0..4 {
+        wait(&h, &doc, turn + 1, turn, true).await;
+        let blocks = h
+            .translation_blocks(1, &doc.doc_handle, doc.doc_id.as_str(), turn)
+            .unwrap();
+        let left = blocks
+            .iter()
+            .find(|block| block.source.starts_with("Figure 2."))
+            .unwrap();
+        let right = blocks
+            .iter()
+            .find(|block| block.source.starts_with("Figure 3."))
+            .unwrap();
+        assert_eq!(left.lines.len(), 4, "turn={turn} {left:?}");
+        assert_eq!(right.lines.len(), 5, "turn={turn} {right:?}");
+        assert_eq!(left.column_id, 0, "turn={turn}");
+        assert_eq!(right.column_id, 1, "turn={turn}");
+        assert!(left.column_interval[1] < 0.8, "turn={turn}");
+        assert!(right.column_interval[0] > 0.2, "turn={turn}");
+        assert!(!left.source.contains("Figure 3."), "turn={turn}");
+        assert!(!right.source.contains("Figure 2."), "turn={turn}");
+        for block in blocks.iter().filter(|block| {
+            block.source.starts_with("The full width introduction")
+                || block.source.starts_with("The full width conclusion")
+        }) {
+            assert_eq!(block.column_id, 0, "turn={turn}");
+            assert_eq!(block.column_interval, [0., 1.], "turn={turn}");
+        }
+    }
+    h.reset();
 }
 
 #[tokio::test]
@@ -631,8 +691,8 @@ async fn paper_15_spanning_tail_is_reindexed_and_reused_as_one_caption() {
     let current: String = db
         .query_row("SELECT cache_key FROM index_summary", [], |r| r.get(0))
         .unwrap();
-    assert!(current.contains("/paper-17/"));
-    let old = current.replace("/paper-17/", "/paper-15/");
+    assert!(current.contains("/paper-18/"));
+    let old = current.replace("/paper-18/", "/paper-15/");
     for turn in 0_u32..4 {
         let blob: Vec<u8> = db
             .query_row(

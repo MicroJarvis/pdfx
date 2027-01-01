@@ -18,7 +18,9 @@ use pdfx_assistant::{
 };
 use pdfx_library::{
     PaperLibrary,
-    translation::{Block, Edit, Glossary, normalize, style_signature},
+    translation::{
+        Block, Edit, Glossary, normalize, preserves_source_style as preserves_markup_style,
+    },
 };
 use pdfx_pdf_worker::sha256;
 use serde::{Deserialize, Serialize};
@@ -382,7 +384,7 @@ fn cache_block<'a>(
             Target::English => "en",
         },
         model_key: route
-            .map(|route| json!(["translation-v6-flow", route]).to_string())
+            .map(|route| json!(["translation-v7-flow", route]).to_string())
             .unwrap_or_default(),
         hash: shield.block_hash(),
         source: normalize(source),
@@ -390,8 +392,7 @@ fn cache_block<'a>(
 }
 
 fn preserves_source_style(source: &str, translation: &str) -> bool {
-    let expected = style_signature(source);
-    expected.is_empty() || style_signature(translation) == expected
+    preserves_markup_style(source, translation)
 }
 
 // All outcomes, including preflight errors, converge on one terminal publication.

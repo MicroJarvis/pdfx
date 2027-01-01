@@ -164,8 +164,105 @@ pub fn style_signature(text: &str) -> Vec<(u8, bool)> {
 }
 
 fn style_mismatch(source: &str, translation: &str) -> bool {
-    let expected = style_signature(source);
-    !expected.is_empty() && style_signature(translation) != expected
+    let expected = style_profile(source);
+    let actual = style_profile(translation);
+    (expected.bold || expected.italic) && expected != actual
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct StyleProfile {
+    bold: bool,
+    italic: bool,
+}
+
+impl StyleProfile {
+    fn add(&mut self, kind: u8) {
+        match kind {
+            1 => self.bold = true,
+            2 => self.italic = true,
+            _ => {}
+        }
+    }
+}
+
+fn style_profile(text: &str) -> StyleProfile {
+    let mut profile = StyleProfile::default();
+    let mut stack = Vec::new();
+    let mut cursor = 0;
+    while let Some(relative) = text[cursor..].find('<') {
+        let start = cursor + relative;
+        if !stack.is_empty() && !isolated_math_fragment(text, cursor, start) {
+            for &kind in &stack {
+                profile.add(kind);
+            }
+        }
+        let Some(relative_end) = text[start..].find('>') else {
+            break;
+        };
+        let end = start + relative_end + 1;
+        let tag = text[start..end].to_ascii_lowercase();
+        match tag.as_str() {
+            "<b>" | "<strong>" => stack.push(1),
+            "<i>" | "<em>" => stack.push(2),
+            "</b>" | "</strong>" => remove_style(&mut stack, 1),
+            "</i>" | "</em>" => remove_style(&mut stack, 2),
+            _ => {}
+        }
+        cursor = end;
+    }
+    if !stack.is_empty() && !isolated_math_fragment(text, cursor, text.len()) {
+        for &kind in &stack {
+            profile.add(kind);
+        }
+    }
+    profile
+}
+
+fn remove_style(stack: &mut Vec<u8>, kind: u8) {
+    if let Some(position) = stack.iter().rposition(|&value| value == kind) {
+        stack.remove(position);
+    }
+}
+
+// A one-letter style run surrounded by mathematical context is a notation
+// atom. It must not make a translated paragraph fail merely because the model
+// moved or combined emphasis tags around ordinary prose.
+fn isolated_math_fragment(text: &str, start: usize, end: usize) -> bool {
+    let fragment = text[start..end].trim();
+    let count = fragment.chars().count();
+    if !(1..=3).contains(&count)
+        || !fragment
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || "′'⊤⊥".contains(ch))
+    {
+        return false;
+    }
+    let context = strip_inline_tags(text).to_ascii_lowercase();
+    context.contains("arg min")
+        || context.contains("argmin")
+        || context
+            .chars()
+            .any(|ch| "=+-*/^_[](){}∈≤≥±×÷·".contains(ch))
+}
+
+fn strip_inline_tags(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut in_tag = false;
+    for ch in text.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => output.push(ch),
+            _ => {}
+        }
+    }
+    output
+}
+
+/// Preserve emphasis semantics while allowing a translation to reorder,
+/// merge, split, or nest equivalent style fragments.
+pub fn preserves_source_style(source: &str, translation: &str) -> bool {
+    !invalid_flow_translation(translation) && !style_mismatch(source, translation)
 }
 
 fn has_inline_marker(text: &str) -> bool {
@@ -177,7 +274,7 @@ fn has_inline_marker(text: &str) -> bool {
 }
 
 fn strict_flow_key(model_key: &str) -> bool {
-    model_key.contains("translation-v6-flow")
+    model_key.contains("translation-v7-flow")
 }
 
 fn has_raw_layout_command(text: &str) -> bool {
@@ -207,8 +304,7 @@ fn invalid_flow_translation(text: &str) -> bool {
     {
         return true;
     }
-    let mut strong = 0_i32;
-    let mut italic = 0_i32;
+    let mut stack = Vec::new();
     let mut rest = text.as_str();
     while let Some(start) = rest.find('<') {
         let after = &rest[start + 1..];
@@ -226,20 +322,25 @@ fn invalid_flow_translation(text: &str) -> bool {
         };
         let tag = &rest[start..start + end + 1];
         match tag {
-            "<strong>" => strong += 1,
-            "</strong>" => strong -= 1,
-            "<em>" => italic += 1,
-            "</em>" => italic -= 1,
+            "<strong>" => stack.push(1),
+            "</strong>" => {
+                if stack.pop() != Some(1) {
+                    return true;
+                }
+            }
+            "<em>" => stack.push(2),
+            "</em>" => {
+                if stack.pop() != Some(2) {
+                    return true;
+                }
+            }
             "<script>" | "</script>" | "<img>" | "</img>" | "<iframe>" | "</iframe>" | "<svg>"
             | "</svg>" => return true,
             _ => return true,
         }
-        if strong < 0 || italic < 0 {
-            return true;
-        }
         rest = &rest[start + end + 1..];
     }
-    strong != 0 || italic != 0
+    !stack.is_empty()
 }
 
 impl Rule {

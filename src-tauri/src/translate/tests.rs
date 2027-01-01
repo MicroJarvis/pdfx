@@ -472,6 +472,23 @@ fn source_style_signature_is_required_before_completed_publication() {
 }
 
 #[test]
+fn source_style_survives_natural_chinese_reordering_and_math_atoms() {
+    let source = "<b>Bold result</b> with <i>italic context</i> and <b>p</b>/<b>d</b>/<b>q</b> <i>S</i> arg min [83]";
+    assert!(preserves_source_style(
+        source,
+        "<em>斜译语境</em>，<strong>粗译结果</strong>，p/d/q 与 S 的 arg min [83]"
+    ));
+    assert!(preserves_source_style(
+        "<b>p</b>/<b>d</b>/<b>q</b> and <i>S</i> arg min [83]",
+        "p/d/q 与 S 的 arg min [83]"
+    ));
+    assert!(!preserves_source_style(
+        "<b>Bold result</b> with <i>italic context</i>",
+        "粗译结果和斜译语境"
+    ));
+}
+
+#[test]
 fn persistent_hits_and_unrelated_edits_skip_every_http_request() {
     use pdfx_library::translation::Rule;
     let protocol = Protocol::OpenAiResponses;

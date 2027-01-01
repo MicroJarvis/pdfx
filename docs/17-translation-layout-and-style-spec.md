@@ -1,4 +1,4 @@
-# PDFX 翻译布局与样式规范 v1.1
+# PDFX 翻译布局与样式规范 v1.2
 
 本文件把翻译覆盖层的几何、缓存和样式行为固定为可执行契约。每条规则都对应实现中的断言或回归测试。没有证据时系统保守地保留原文区域。
 
@@ -15,6 +15,8 @@
 - 真实 gutter 必须有连续空白宽度至少 `1.5em`，候选两侧各至少三条配对正文基线，并且至少四条独立基线，或覆盖正文基线高度的 60%。显式空格 glyph 和单行 justified word gap 不计入 gutter。
 - 候选同票按总证据降序、到页面中轴距离升序、bin 升序排序。排序不得依赖 `HashMap` 迭代顺序。
 - 证据不足时每条行都写入 `column_id = 0`、`column_interval = [0, 1]`。确认的双栏保持左列 0、右列 1，跨栏行使用 255。
+- 单栏页面中，连续的并排图注是局部 band。只有 band 内重复的左右 caption 行可以使用独立 `column_id` 和 `column_interval`。左右图注先各自聚合完整行列，再回到下方正文的全宽区间。局部 band 的少量中缝证据不得提升上下正文为整页双栏。
+- 局部 band 允许显式空格 glyph 和小于一个 `em` 的窄中缝。band 至少保留两条左右对应行，较长一侧的第 4、5 行仍归属于原侧，不能被拆成孤立块或横向串行。
 - `justified_single_column_line_keeps_stretched_word_gaps`、`synthetic_two_column_page_assigns_columns_and_keeps_blocks_isolated` 和 PDFium 双栏回归覆盖这组不变量。新增单栏假中缝 fixture 必须证明零假 gutter、单块全宽。
 
 ## 3. 行、段、标题和首行缩进
@@ -47,9 +49,11 @@
 
 - `trunk's`、`trunk’s`、`models'`、`models’`、`don't`、`don’t`、`doesn't`、`we're`、`they've` 和 `James’s` 属于普通英文，必须完整送入模型且不得生成 PX 占位符。
 - `f'(x)`、`x'` 和其他数学 prime 继续整体保护。公式、引用、LaTeX 命令和受保护标记仍按原顺序一次消费。
-- 源 `<b>`、`<strong>`、`<i>`、`<em>` 事件形成有序样式签名。回包若完全丢失或改变源签名，不得进入 READY 或替换有效缓存。规范化标签统一入库为 `<strong>` 和 `<em>`。
+- 正文强调与数学内样式分级校验。正文中有意义的 `<b>`、`<strong>`、`<i>`、`<em>` 片段按粗体、斜体两个语义级别校验，允许中译文自然语序重排、合理合并拆分和嵌套顺序变化。对应语义级别完全丢失、未闭合或被替换为未知标签时，不得进入 READY 或替换有效缓存。规范化标签统一入库为 `<strong>` 和 `<em>`。
+- 数学内孤立粗斜体符号按 atom 处理。`p`、`d`、`q`、`S` 等处在 `arg min`、运算符、上下标、引用号或向量表达式上下文时，不要求译文复刻正文标签数量和顺序。正文整段强调仍必须保留，不能用数学 atom 规则放宽所有样式。
+- Shield 复制完整的 b/i 标签后再扫描数学 atom，不得吞掉半个标签。`apostrophe_word` 逻辑保持不变，英文撇号词不产生 PX 占位符，数学 prime 继续整体保护。
 - 嵌入字体子集、Bold、SemiBold、Medium、Italic 和 Oblique 必须稳定映射到 Glyph 样式。数学 Glyph 不得被普通正文规则吞并。
-- shield 单测、样式签名缓存单测、局部粗体丢签名拒绝测试和保留签名渲染测试是门禁。
+- shield 单测、数学内粗斜体和正文强调分级单测、样式缓存单测、局部粗体丢签名拒绝测试和保留签名渲染测试是门禁。Figure 3 行 `(0, 1)^⊤ and approaches the free-space pole (0, -1)^⊤` 应进入图注翻译，不得被 `display_formula` 误杀。
 
 ## 8. 视图交互
 
@@ -59,7 +63,7 @@
 
 ## 9. 缓存版本与验证门禁
 
-- 文字缓存版本为 `paper-17/mask-10`，流式翻译路由为 `translation-v6-flow`。旧版本、旧半宽、无样式和撇号污染缓存必须自动失效并重算。
+- 文字缓存版本为 `paper-18/mask-10`，流式翻译路由为 `translation-v7-flow`。旧版本、旧半宽、无样式和撇号污染缓存必须自动失效并重算。
 - 版本变化不得修改真实 PDF、跟踪 PDF 或真实 `papers.sqlite`。验证只能使用独立空库和脱敏副本。
 - Atlas 脱敏 2612.12474v1 的 73 页必须在两个独立空库各冷建两次，逐字段比较索引、页面行、块、区间和角色序列，70、73 页不得波动。
 - 交付门禁按默认 zsh、Homebrew Node v25 和 npm11 串行执行 11 项命令。门禁报告必须逐项记录结果、63/63 PDF SHA 与字节、31/31 纳秒 mtime、锁文件、SBOM/audit、`git diff --check` 和洁净树状态。

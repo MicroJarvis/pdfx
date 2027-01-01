@@ -256,4 +256,65 @@ mod tests {
         assert!(source.ends_with(" ,"));
         assert!(!source.contains("PDFX_BOLD") && !source.contains("PDFX_ITALIC"));
     }
+
+    #[test]
+    fn marked_source_distinguishes_prose_emphasis_from_math_atoms_and_captions() {
+        let paragraph = Paragraph {
+            source:
+                "Bold p d q S arg min [83] (0, 1)^⊤ and approaches the free-space pole (0, -1)^⊤"
+                    .into(),
+            context: String::new(),
+            bbox: [0., 0., 1., 1.],
+            lines: vec![[0., 0., 1., 0.1]],
+            limits: vec![],
+            turn: 0,
+            column_id: 0,
+            column_interval: [0., 1.],
+            heading: false,
+            styles: vec![
+                pdfx_pdf_worker::InlineStyle {
+                    start: 0,
+                    end: 4,
+                    bold: true,
+                    italic: false,
+                    math: false,
+                },
+                pdfx_pdf_worker::InlineStyle {
+                    start: 5,
+                    end: 6,
+                    bold: true,
+                    italic: true,
+                    math: true,
+                },
+                pdfx_pdf_worker::InlineStyle {
+                    start: 7,
+                    end: 8,
+                    bold: true,
+                    italic: true,
+                    math: true,
+                },
+                pdfx_pdf_worker::InlineStyle {
+                    start: 9,
+                    end: 10,
+                    bold: true,
+                    italic: true,
+                    math: true,
+                },
+                pdfx_pdf_worker::InlineStyle {
+                    start: 11,
+                    end: 12,
+                    bold: false,
+                    italic: true,
+                    math: true,
+                },
+            ],
+        };
+        let source = marked_source(&paragraph);
+        assert!(source.starts_with("<b>Bold</b> \\(p\\) \\(d\\) \\(q\\) \\(S\\) arg min [83]"));
+        assert!(source.contains("and approaches the free-space pole"));
+        assert!(!source.contains("<b>p</b>") && !source.contains("<i>S</i>"));
+        let shield = Shield::new(&source, "PX");
+        assert!(shield.masked.contains("<b>Bold</b>"));
+        assert!(!shield.masked.contains("<b>⟦PX"));
+    }
 }

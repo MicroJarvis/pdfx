@@ -13,7 +13,7 @@ pub use layout::Layout;
 
 /// Keep the worker writer and library search reader in sync. Earlier indexes
 /// can strand a short spanning tail in the left column.
-pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-17/mask-10";
+pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-18/mask-10";
 
 pub const MAX_CHARS: usize = 64_000;
 pub const MAX_BYTES: usize = 16 << 20;
@@ -722,6 +722,76 @@ mod tests {
         let blocks = page.translation_blocks([600., 800.]);
         assert_eq!(blocks.len(), 1);
         assert!(blocks[0].source.contains("\\tilde{b}"));
+    }
+
+    #[test]
+    fn local_side_by_side_figure_captions_keep_four_and_five_rows_separate() {
+        let rows = vec![
+            (
+                "The full width introduction remains one paragraph above.",
+                40,
+                70,
+            ),
+            ("Figure 2. Left caption line one", 40, 150),
+            ("Figure 3. Right caption line one", 320, 150),
+            ("Left caption line two", 40, 162),
+            ("Right caption line two", 320, 162),
+            ("Left caption line three", 40, 174),
+            ("Right caption line three", 320, 174),
+            ("Left caption line four", 40, 186),
+            ("Right caption line four", 320, 186),
+            ("Right caption line five.", 320, 198),
+            (
+                "The full width conclusion remains one paragraph below.",
+                40,
+                240,
+            ),
+        ];
+        let page = layout(&rows).finish(&Context::default());
+        page.validate(0).unwrap();
+        let blocks = page.translation_blocks([600., 800.]);
+        let left = blocks
+            .iter()
+            .find(|block| block.source.starts_with("Figure 2."))
+            .unwrap();
+        let right = blocks
+            .iter()
+            .find(|block| block.source.starts_with("Figure 3."))
+            .unwrap();
+        assert_eq!(left.lines.len(), 4, "{left:?}");
+        assert_eq!(right.lines.len(), 5, "{right:?}");
+        assert_eq!(left.column_id, 0);
+        assert_eq!(right.column_id, 1);
+        assert!(left.column_interval[0] == 0. && left.column_interval[1] > 0.2);
+        assert!(right.column_interval[0] < 0.8 && right.column_interval[1] == 1.);
+        assert!(!left.source.contains("Figure 3."));
+        assert!(!right.source.contains("Figure 2."));
+        for block in blocks
+            .iter()
+            .filter(|block| block.source.starts_with("The full width"))
+        {
+            assert_eq!(block.column_id, 0);
+            assert_eq!(block.column_interval, [0., 1.]);
+        }
+    }
+
+    #[test]
+    fn figure_caption_math_sentence_is_not_quarantined_as_display_formula() {
+        let text = "(0, 1)^⊤ and approaches the free-space pole (0, -1)^⊤";
+        let mut glyphs = layout(&[(text, 40, 120)])
+            .finish(&Context::default())
+            .glyphs;
+        for glyph in &mut glyphs {
+            glyph.italic = true;
+            glyph.math = matches!(glyph.ch, '^' | '⊤' | '-');
+        }
+        let page = Layout::new(0, glyphs, [600., 800.]).diagnose(Diagnostic::default(), false);
+        assert!(page.diagnostic.corrupted.is_empty());
+        assert!(
+            page.finish(&Context::default())
+                .text
+                .contains("free-space pole")
+        );
     }
 
     #[test]

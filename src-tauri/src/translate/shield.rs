@@ -14,16 +14,25 @@ impl Shield {
             let preceding = &source[..source.len() - rest.len()];
             let previous = preceding.chars().next_back();
             let boundary = previous.is_none_or(|ch| !ch.is_ascii_alphanumeric());
-            let protected = formula(rest)
+            let inline_tag = inline_tag(rest);
+            let protected = inline_tag
+                .or_else(|| formula(rest))
                 .or_else(|| latex_command(rest))
                 .or_else(|| reference(rest, boundary))
                 .or_else(|| expression(rest, boundary, preceding))
                 .or_else(|| "⟦⟧".contains(c).then_some(c.len_utf8()));
             let length = if let Some(n) = protected {
-                result
-                    .masked
-                    .push_str(&format!("⟦{prefix}{}⟧", result.values.len()));
-                result.values.push(rest[..n].to_owned());
+                if inline_tag.is_some() {
+                    // The source formatter emits live b/i tags. Copy each
+                    // complete tag as one unit so the atom scanner cannot
+                    // consume the tag name as a mathematical variable.
+                    result.masked.push_str(&rest[..n]);
+                } else {
+                    result
+                        .masked
+                        .push_str(&format!("⟦{prefix}{}⟧", result.values.len()));
+                    result.values.push(rest[..n].to_owned());
+                }
                 n
             } else {
                 result.masked.push(c);
@@ -52,6 +61,21 @@ impl Shield {
             pending: String::new(),
         }
     }
+}
+
+fn inline_tag(s: &str) -> Option<usize> {
+    [
+        "<b>",
+        "</b>",
+        "<i>",
+        "</i>",
+        "<strong>",
+        "</strong>",
+        "<em>",
+        "</em>",
+    ]
+    .into_iter()
+    .find_map(|tag| s.strip_prefix(tag).map(|_| tag.len()))
 }
 
 pub(super) struct Decoder<'a> {
@@ -568,6 +592,18 @@ mod tests {
         }));
         assert!(shield.values.iter().any(|value| value == "f'(x)"));
         assert!(shield.values.iter().any(|value| value == "x'"));
+        let mut decoder = shield.decoder();
+        assert_eq!(decoder.push(&shield.masked).unwrap(), source);
+        assert!(decoder.complete());
+    }
+
+    #[test]
+    fn inline_style_tags_are_copied_without_consuming_their_names() {
+        let source = "<b><i>p</i></b> / <b>d</b> and <i>S</i>";
+        let shield = Shield::new(source, "PX");
+        assert!(shield.masked.starts_with("<b><i>⟦PX0⟧</i></b>"));
+        assert!(shield.masked.contains("<b>⟦PX1⟧</b>"));
+        assert!(shield.masked.contains("<i>⟦PX2⟧</i>"));
         let mut decoder = shield.decoder();
         assert_eq!(decoder.push(&shield.masked).unwrap(), source);
         assert!(decoder.complete());
