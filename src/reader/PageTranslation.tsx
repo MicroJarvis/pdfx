@@ -448,13 +448,95 @@ function spanGuard(block: Block, rows: Block["lines"][], index: number, turn: nu
   return guard;
 }
 
+type PixelAvoidance = Ink[];
+
+// Read the original PDFium pixels only where a neighbouring row intersects
+// the current eraser. This keeps antialiased glyph edges and leaves empty
+// overlap alone. The geometry path remains the fallback while tiles are still
+// pending or a surface cannot be read.
+function adjacentInkPixels(page: HTMLElement, line: Ink, adjacent: Block["lines"], width: number, height: number, backgroundHint?: string): PixelAvoidance | undefined {
+  if (!adjacent.length) return [];
+  const origin = page.getBoundingClientRect();
+  const tiles = Array.from(page.querySelectorAll<HTMLCanvasElement>("canvas[data-view]"), tile => {
+    const box = tile.getBoundingClientRect();
+    return { tile, x: box.left - origin.left, y: box.top - origin.top,
+      sx: tile.width / box.width, sy: tile.height / box.height };
+  }).filter(item => item.tile.width && item.tile.height && item.sx > 0 && item.sy > 0);
+  if (!tiles.length) return undefined;
+  const region = (row: Block["lines"][number]) => {
+    const [l,t,r,b] = row;
+    return { left: Math.max(line.x, l*width), top: Math.max(line.y, t*height),
+      right: Math.min(line.x+line.w, r*width), bottom: Math.min(line.y+line.h, b*height) };
+  };
+  const rows = adjacent.map(row => region(row)).filter(({left,top,right,bottom}) => right > left && bottom > top);
+  if (!rows.length) return [];
+  const colors = new Map<number,number>();
+  const sample = (tile: typeof tiles[number], area: ReturnType<typeof region>, collect: boolean, visit?: (x: number, y: number, pixel: number) => void) => {
+    const {tile: canvas,x,y,sx,sy} = tile;
+    const left = Math.max(0, Math.floor((area.left-x)*sx));
+    const top = Math.max(0, Math.floor((area.top-y)*sy));
+    const right = Math.min(canvas.width, Math.ceil((area.right-x)*sx));
+    const bottom = Math.min(canvas.height, Math.ceil((area.bottom-y)*sy));
+    if (left >= right || top >= bottom) return;
+    let data: Uint8ClampedArray;
+    try { data = canvas.getContext("2d", { willReadFrequently: true })!.getImageData(left, top, right-left, bottom-top).data; }
+    catch { return; }
+    for (let py=top; py<bottom; py++) for (let px=left; px<right; px++) {
+      const n=((py-top)*(right-left)+(px-left))*4;
+      const pixel=data[n]! | (data[n+1]!<<8) | (data[n+2]!<<16);
+      if (collect) colors.set(pixel,(colors.get(pixel)??0)+1);
+      else visit?.(x+px/sx,y+py/sy,pixel);
+    }
+  };
+  for (const tile of tiles) for (const area of rows) sample(tile, area, true);
+  if (!colors.size) return undefined;
+  let paper = 0, peak = 0;
+  for (const [pixel,count] of colors) if (count > peak) { paper = pixel; peak = count; }
+  const hinted = backgroundHint?.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
+  const background = hinted ? hinted.slice(1).map(Number) : [paper&255,(paper>>>8)&255,(paper>>>16)&255];
+  const runs: { x: number; y: number; w: number; h: number }[] = [];
+  for (const tile of tiles) for (const area of rows) {
+    const lineRuns = new Map<number, { start: number; end: number }[]>();
+    sample(tile, area, false, (x,y,pixel) => {
+      const rgb = [pixel&255,(pixel>>>8)&255,(pixel>>>16)&255];
+      if (rgb.every((value,i) => value === background[i])) return;
+      const key = y;
+      const current = lineRuns.get(key) ?? [];
+      const px = x, end = x + 1/tile.sx;
+      const last = current.at(-1);
+      if (last && px <= last.end + .01) last.end = Math.max(last.end,end);
+      else current.push({start:px,end});
+      lineRuns.set(key,current);
+    });
+    for (const [y,current] of lineRuns) for (const run of current) {
+      const last = runs.at(-1);
+      if (last && Math.abs(last.x-run.start)<.01 && Math.abs(last.w-(run.end-run.start))<.01 && Math.abs(last.y+last.h-y)<.01) last.h += 1/tile.sy;
+      else runs.push({x:run.start,y,w:run.end-run.start,h:1/tile.sy});
+    }
+  }
+  return runs;
+}
+
 // A descender at the left can extend below the first pixels of the next
-// column on the right. Keep the full eraser outside the shared x range.
-function rowMasks(line: Ink, adjacent: Block["lines"], width: number, height: number) {
+// column on the right. Keep the full eraser outside the shared x range until
+// the source raster is available, then cut only the neighbouring glyph pixels.
+function rowMasks(line: Ink, adjacent: Block["lines"], width: number, height: number, pixels?: PixelAvoidance, sourceInk = line) {
   let parts = [line];
-  for (const [l,t,r,b] of adjacent) {
-    const left = Math.floor(l*width-1), right = Math.ceil(r*width+1);
-    const top = Math.floor(t*height-.5), bottom = Math.ceil(b*height+.5);
+  const geometry = adjacent.map(([l,t,r,b]) => ({
+    left: Math.floor(l*width-1), right: Math.ceil(r*width+1),
+    top: Math.floor(t*height-.5), bottom: Math.ceil(b*height+.5),
+  }));
+  const cuts = pixels === undefined ? geometry : geometry.flatMap(area => {
+    const overlapX = Math.min(sourceInk.x+sourceInk.w, area.right) - Math.max(sourceInk.x, area.left);
+    const overlapY = Math.min(sourceInk.y+sourceInk.h, area.bottom) - Math.max(sourceInk.y, area.top);
+    // A subpixel seam has too little raster evidence after PDFium rounding.
+    // Keep the established geometric guard there and use pixel cuts only when
+    // the source glyph overlap spans several backing pixels.
+    if (overlapX < 5 || overlapY < 5) return [area];
+    const local = pixels.filter(({x,y,w,h}) => x < area.right && x+w > area.left && y < area.bottom && y+h > area.top);
+    return local.length ? local.map(({x,y,w,h}) => ({left:Math.floor(x),right:Math.ceil(x+w),top:Math.floor(y),bottom:Math.ceil(y+h)})) : [area];
+  });
+  for (const {left,right,top,bottom} of cuts) {
     if (left >= line.x+line.w || right <= line.x || top >= line.y+line.h || bottom <= line.y) continue;
     parts = parts.flatMap(({x,y,w,h}) => {
       const start = Math.max(x,left), end = Math.min(x+w,right);
@@ -513,6 +595,7 @@ const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, hei
   const root = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const [paper, setPaper] = useState<ReturnType<typeof paperColors>>([]);
+  const [pixelAvoidance, setPixelAvoidance] = useState<PixelAvoidance | undefined>();
   const horizontalFlow = flowTurn !== null;
   const turn = flowTurn ?? 0;
   const width = turn % 2 ? pageHeight : pageWidth;
@@ -550,9 +633,9 @@ const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, hei
     const length = advance < 2.5*size ? Math.max(advance, Math.min(advance+1, (vertical ? h : w)-2)) : advance;
     const low = vertical ? left*width : top*height;
     const high = vertical ? right*width : bottom*height;
-    const parts = rowMasks({x,y,w,h}, adjacent, width, height);
+    const parts = rowMasks({x,y,w,h}, adjacent, width, height, pixelAvoidance, ink);
     return { x, y, w, h, length, size, ink, parts, room: vertical ? w : h, low, high };
-  }), [block, width, height, vertical, above, below, adjacent]);
+  }), [block, width, height, vertical, above, below, adjacent, pixelAvoidance]);
   useLayoutEffect(() => {
     const page = root.current!.parentElement!;
     // Tile sampling always uses the original visual page, before any CSS turn.
@@ -562,6 +645,16 @@ const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, hei
     const sample = () => {
       const next = paperColors(page, ink, source.turn % 2 !== 0);
       setPaper(previous => samePaperColors(previous, next) ? previous : next);
+      const scanned = lines.map((line, i) => adjacentInkPixels(page, line, adjacent, width, height, next[i]?.background));
+      const avoidance = scanned.some(value => value === undefined) ? undefined : scanned.flatMap(value => value ?? []);
+      setPixelAvoidance(previous => {
+        if (previous?.length === avoidance?.length && previous?.every((item, i) => {
+          const nextItem = avoidance?.[i];
+          return nextItem && Math.abs(item.x-nextItem.x)<.01 && Math.abs(item.y-nextItem.y)<.01 &&
+            Math.abs(item.w-nextItem.w)<.01 && Math.abs(item.h-nextItem.h)<.01;
+        })) return previous;
+        return avoidance;
+      });
     };
     sample();
     const observer = new MutationObserver(sample);
@@ -569,7 +662,7 @@ const Paragraph = memo(function Paragraph({ block: source, width: pageWidth, hei
     const resize = new ResizeObserver(sample);
     resize.observe(page);
     return () => { observer.disconnect(); resize.disconnect(); };
-  }, [source, pageWidth, pageHeight]);
+  }, [source, pageWidth, pageHeight, adjacent, width, height, lines]);
   const weight = block.heading ? 600 : 400;
   const figureCaption = caption.test(text);
   // Full-width titles and one-line labels keep their original alignment. Only

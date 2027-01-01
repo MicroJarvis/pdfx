@@ -1207,6 +1207,19 @@ it.runIf(chrome)("uses the full Atlas ink width across a short row with a narrow
     }
   }), "tests/fontfit-browser.jsx"), 30000);
 
+it.runIf(chrome)("clips row masks to real neighboring glyph pixels in both Elon layouts", () =>
+  withFixture((dir,page) => withPointerPage(dir,page,async ({evaluate,resize,screenshot}) => {
+    await resize(1600,1000);
+    for (const rightStart of [340,343]) for (const mode of ["inplace","dual"]) for (const turn of [0,1,2,3]) {
+      const probe=await evaluate('elonRowMaskProbe('+JSON.stringify(mode)+','+turn+','+rightStart+')');
+      const pixels=await evaluate('elonRowMaskPixels('+JSON.stringify(await screenshot(`elon-${rightStart}-${mode}-${turn}`))+','+JSON.stringify(probe)+')');
+      const name=`elon-${rightStart}-${mode}-${turn}`;
+      console.log(name,JSON.stringify(pixels));
+      expect(pixels,name).toMatchObject({upperBlue:false,rightRed:true,visible:true});
+      expect(pixels.maskCount,name).toBeGreaterThan(0);
+    }
+  }), "tests/fontfit-browser.jsx"), 120000);
+
 nativeBrowser("preserves every pending right glyph beside a close spanning row and its tail", () =>
   withFixture(async (dir,page) => {
     const out = join(dir,"peers");

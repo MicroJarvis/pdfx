@@ -450,6 +450,43 @@ window.peerPage = async ({blocks,raster:[width,height]}, compressed, mode) => {
   return section.querySelectorAll(".page-ink").length;
 };
 
+window.elonRowMaskProbe = async (mode, turn, rightStart = 340) => {
+  const base = { upper:[55/612,538/792,560/612,550/792], right:[rightStart/612,542.95/792,(rightStart+160)/612,552.95/792] };
+  const rotate = (rect,n) => { for (let i=0;i<n;i++) rect=[rect[1],1-rect[2],rect[3],1-rect[0]]; return rect; };
+  const visual = turn%2 ? [792,612] : [612,792];
+  const upper = rotate(base.upper,turn), right = rotate(base.right,turn);
+  const width=visual[0],height=visual[1];
+  const paint = (canvas, rect, color) => { const ctx=canvas.getContext('2d'); ctx.fillStyle=color;
+    ctx.fillRect(rect[0]*width,rect[1]*height,(rect[2]-rect[0])*width,(rect[3]-rect[1])*height); };
+  const tile = <canvas width={width} height={height} data-view="1" ref={canvas => { if (canvas) {
+    const ctx=canvas.getContext('2d'); ctx.fillStyle='#fff'; ctx.fillRect(0,0,width,height);
+    paint(canvas,rotate([(rightStart-1)/612,545/792,rightStart/612,548/792],turn),'#0066ff');
+    paint(canvas,rotate([rightStart/612,545/792,(rightStart+4)/612,549/792],turn),'#cc0000');
+  } }} />;
+  const make = (rect, columnId, state, source) => ({ block:{ turn:0, columnId, columnInterval:[0,1], heading:false,
+    lines:[rect], bbox:rect, limits:[rect], source }, state });
+  const queue={entries:()=>[make(upper,0,{phase:'completed',text:'UPPER TRANSLATED'},'UPPER'),
+    make(right,1,{phase:'queued'},'RIGHT')]};
+  flushSync(()=>root.render(<div className={mode==='dual'?'page-pair':'page-single'}>{mode==='dual'&&<main className="viewport"><canvas width={width} height={height} data-view="1" /></main>}
+    <div className="viewport"><section style={{position:'fixed',left:0,top:0,width,height}}>{tile}<PageTranslation queue={queue} width={width} height={height} pdfRotate={0} pageIndex={0}/></section></div></div>));
+  await document.fonts.ready; for(let i=0;i<5;i++) await frame();
+  const section=document.querySelector('section'), page=section.getBoundingClientRect();
+  return {width,height, page:[page.left,page.top], upper:rotate([(rightStart-1)/612,545/792,rightStart/612,548/792],turn).map((v,i)=>v*(i%2?height:width)),
+    right:rotate([rightStart/612,545/792,(rightStart+4)/612,549/792],turn).map((v,i)=>v*(i%2?height:width)),
+    visible:!!section.querySelector('.page-ink'), masks:section.querySelectorAll('.page-mask').length,
+    maskRects:[...section.querySelectorAll('.page-mask')].map(n=>{const r=n.getBoundingClientRect();return [r.left-page.left,r.top-page.top,r.right-page.left,r.bottom-page.top]})};
+};
+
+window.elonRowMaskPixels = async (png, probe) => {
+  const img=new Image(); img.src='data:image/png;base64,'+png; await img.decode();
+  const c=document.createElement('canvas'); c.width=img.width; c.height=img.height; const g=c.getContext('2d'); g.drawImage(img,0,0);
+  const data=g.getImageData(0,0,c.width,c.height).data;
+  const at=([l,t])=>{const x=Math.max(0,Math.min(c.width-1,Math.round(probe.page[0]+l))); const y=Math.max(0,Math.min(c.height-1,Math.round(probe.page[1]+t))); const i=(y*c.width+x)*4; return [...data.slice(i,i+4)];};
+  const [ul,ut]=probe.upper, [rl,rt]=probe.right;
+  const upper=at([ul,ut]), right=at([rl,rt]);
+  return {upper,right,upperBlue:upper[2]>180&&upper[0]<80,rightRed:right[0]>150&&right[1]<100,visible:probe.visible,maskCount:probe.masks};
+};
+
 window.peerPixels = async (masked, painted, turn) => {
   const section = document.querySelector("section");
   const {left,width,height} = section.getBoundingClientRect();

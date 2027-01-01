@@ -376,6 +376,62 @@ async fn spanning_tail_protected_pixels() {
     assert_eq!(observed, vec![vec![(0, 1); 4]; 4]);
 }
 
+#[tokio::test]
+async fn elon_row_mask_pdfium_samples_keep_right_rows_independent() {
+    for (sample, right, text) in [
+        ("340", 340., "RIGHT SIDE STARTS HERE"),
+        ("343", 343., "I see more new scenes."),
+    ] {
+        let (h, dir) = host();
+        let path = dir.with_extension(format!("elon-{sample}.pdf"));
+        let mut content = format!(
+            "BT /F 11 Tf 55 550 Td (A COMMON LONG UPPER ROW ACROSS THE PAGE) Tj ET\n\
+BT /F 11 Tf 55 538 Td (WITH EXTRA DATA) Tj ET\n\
+BT /F 11 Tf {right:.2} 542.95 Td ({text}) Tj ET\n0 g\n"
+        );
+        for i in 0..10 {
+            let y = 400 - i * 12;
+            content.push_str(&format!(
+                "BT /F 10 Tf 55 {y} Td (LEFT COLUMN EVIDENCE TEXT) Tj ET\n"
+            ));
+            content.push_str(&format!(
+                "BT /F 10 Tf 340 {y} Td (RIGHT COLUMN EVIDENCE TEXT) Tj ET\n"
+            ));
+        }
+        fs::write(&path, rotated_pdf(&content, "/MediaBox [0 0 612 792]")).unwrap();
+        let doc = open(&h, 1, path).await.unwrap();
+        assert_eq!(doc.page_count, 4);
+        for turn in 0..4 {
+            wait(&h, &doc, turn + 1, turn, true).await;
+            let blocks = h
+                .translation_blocks(1, &doc.doc_handle, doc.doc_id.as_str(), turn)
+                .unwrap();
+            let right_block = blocks.iter().find(|b| b.source == text).unwrap();
+            let left = blocks
+                .iter()
+                .find(|b| b.source.starts_with("A COMMON LONG"))
+                .unwrap();
+            assert_ne!(right_block.bbox, left.bbox, "sample={sample} turn={turn}");
+            let tail = blocks
+                .iter()
+                .find(|b| b.source == "WITH EXTRA DATA")
+                .unwrap();
+            assert!(!left.lines.is_empty());
+            assert_ne!(left.column_id, 1, "sample={sample} turn={turn}");
+            assert_ne!(tail.column_id, 1, "sample={sample} turn={turn}");
+            assert_ne!(left.source, right_block.source);
+            assert_ne!(tail.source, right_block.source);
+            println!(
+                "elon sample={sample} turn={turn} left={} right={} rows={}",
+                left.column_id,
+                right_block.column_id,
+                left.lines.len() + tail.lines.len() + right_block.lines.len()
+            );
+        }
+        h.reset();
+    }
+}
+
 // Distinct ink colors let the browser identify every antialiased source
 // pixel without trusting the paragraph geometry under test.
 #[tokio::test]
