@@ -499,6 +499,47 @@ fn body_side(glyphs: &[Glyph]) -> bool {
         && !glyphs.iter().all(|g| g.bold)
 }
 
+fn detached_numeric_label(row: &[Glyph], split: usize, size: [f64; 2], em: f64) -> bool {
+    if split >= row.len()
+        || !row[split].ch.is_ascii_digit()
+        || split > 0 && row[split - 1].ch.is_ascii_digit()
+    {
+        return false;
+    }
+    let mut end = split;
+    while end < row.len() && row[end].ch.is_ascii_digit() {
+        end += 1;
+    }
+    let count = end.saturating_sub(split);
+    let value = row[split..end].iter().fold(0, |value, glyph| {
+        value * 10 + u32::from(glyph.ch as u8 - b'0')
+    });
+    count == 3
+        && value <= 50
+        && row[split].em <= 1.15 * em
+        && end < row.len()
+        && row[end].ch.is_alphabetic()
+        && frame(&row[end], size)[0] - frame(&row[end - 1], size)[1] > 1.25 * em
+}
+
+fn numeric_label_boundary(row: &[Glyph], end: usize, size: [f64; 2], em: f64) -> bool {
+    if end == 0
+        || end >= row.len()
+        || !row[end - 1].ch.is_ascii_digit()
+        || row[end].ch.is_ascii_digit()
+    {
+        return false;
+    }
+    let mut start = end - 1;
+    while start > 0 && row[start - 1].ch.is_ascii_digit() {
+        start -= 1;
+    }
+    let count = end - start;
+    count == 3
+        && row[start].em <= 1.15 * em
+        && frame(&row[end], size)[0] - frame(&row[end - 1], size)[1] > 1.25 * em
+}
+
 // A persistent vertical strip of whitespace distinguishes a narrow column
 // gutter from occasional large word advances in justified text. A candidate
 // is accepted only after paired body evidence has been seen on independent
@@ -560,7 +601,7 @@ fn gutter_bins(rows: &[Vec<Glyph>], size: [f64; 2], em: f64) -> Vec<GutterBin> {
             });
             entry.centers.push(center);
             entry.baselines.insert(row_index);
-            if left_body && right_body {
+            if left_body && right_body && !detached_numeric_label(row, split, size, em) {
                 entry.body_pairs += 1;
             }
             entry.body_min = entry.body_min.min(row[0].baseline);
@@ -983,7 +1024,9 @@ impl Layout {
                     // into a synthetic column break.
                     let local_em = row[i].em.max(row[i.saturating_sub(1)].em).max(em);
                     let object_boundary = i == 0 || !row[i - 1].ch.is_whitespace();
-                    gap > WORD_GAP * local_em && object_boundary
+                    detached_numeric_label(row, i, size, em)
+                        || numeric_label_boundary(row, i, size, em)
+                        || gap > WORD_GAP * local_em && object_boundary
                         || gap >= 1.5 * local_em
                             && local_em <= 1.15 * em
                             && confirmed_gutter(&gutters, row[i].turn, (left + right) / 2., em)
