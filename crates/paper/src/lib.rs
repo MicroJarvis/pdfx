@@ -438,6 +438,25 @@ mod tests {
     }
 
     #[test]
+    fn a_promoted_tail_cannot_bridge_two_full_width_paragraphs() {
+        let page = with_columns(vec![
+            (
+                "This paragraph crosses the gutter by several words",
+                40,
+                100,
+            ),
+            ("and ends before the following paragraph.", 40, 112),
+            ("New topic. Another paragraph crosses the gutter.", 40, 128),
+        ])
+        .finish(&Context::default());
+        let blocks = page.translation_blocks([600., 800.]);
+        assert_eq!(blocks[0].lines.len(), 2);
+        assert_eq!(blocks[1].lines.len(), 1);
+        assert!(blocks[1].source.starts_with("New topic."));
+        assert_eq!([blocks[0].column_id, blocks[1].column_id], [255, 255]);
+    }
+
+    #[test]
     fn internal_table_gutter_must_not_reorder_two_columns_around_a_tail() {
         let mut rows = vec![
             ("Right column paragraph appears later.", 325, 90),

@@ -55,6 +55,7 @@ struct Run {
     width: f64,
     heading: bool,
     numbered: bool,
+    spanning_tail: bool,
     column_id: u8,
     column_interval: [f64; 2],
 }
@@ -304,6 +305,9 @@ impl PageText {
                     width: (r - l) * scale,
                     heading,
                     numbered,
+                    // A geometric span owns its ink interval. Only a short
+                    // tail inherits a right edge beyond its own ink.
+                    spanning_tail: line.column_id == 255 && r + 1e-6 < line.column_interval[1],
                     column_id: line.column_id,
                     column_interval: line.column_interval,
                 })
@@ -337,6 +341,9 @@ impl PageText {
                     || next.column_id != first.column_id
                     || next.column_interval[0] < first.column_interval[0] - 0.02
                     || next.column_interval[1] > first.column_interval[1] + 0.02
+                    // A second verified tail may follow a first, but a new
+                    // full-width row begins a fresh paragraph.
+                    || prev.spanning_tail && !next.spanning_tail
                     || next.heading != first.heading
                     || new_section
                     || starts_caption(next_text)
