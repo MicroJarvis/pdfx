@@ -438,6 +438,29 @@ mod tests {
     }
 
     #[test]
+    fn internal_table_gutter_must_not_reorder_two_columns_around_a_tail() {
+        let mut rows = vec![
+            ("Right column paragraph appears later.", 325, 90),
+            ("This first line belongs to the left side", 40, 180),
+            ("and continues in the same paragraph", 40, 192),
+            ("to its end.", 40, 204),
+        ];
+        for y in [110, 122, 134] {
+            rows.push(("First table value", 40, y));
+            rows.push(("Other tabulated data", 170, y));
+        }
+        let page = layout(&rows)
+            .with_graphics(&[[0.05, 0.12, 0.49, 0.18]])
+            .finish(&Context::default());
+        let blocks = page.translation_blocks([600., 800.]);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].lines.len(), 3);
+        assert_eq!(blocks[0].column_id, 255);
+        assert!(blocks[0].source.ends_with("to its end."));
+        assert!(blocks[1].source.starts_with("Right column"));
+    }
+
+    #[test]
     fn right_peer_even_on_a_nearby_baseline_blocks_tail_promotion() {
         for dy in [0, 4] {
             let page = with_columns(vec![

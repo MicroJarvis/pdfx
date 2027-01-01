@@ -1261,8 +1261,8 @@ impl Layout {
         self.lines.iter().map(|line| line.glyphs.len()).sum()
     }
 
-    // Called on adjacent body lines in visual order, before column sorting
-    // moves the right half of a paired row away from its left half.
+    // Reading order can move the right half of a paired row far away.
+    // Check the original page, including peers outside this column band.
     fn spanning_tail(&self, prev: &Segment, next: &Segment, body_em: f64) -> bool {
         let turn = prev.glyphs[0].turn;
         if next.column_id != 0
@@ -1313,26 +1313,6 @@ impl Layout {
             .iter()
             .partition(|l| !l.artifact && !ctx.repeated(l, self.page_index));
         body.sort_by(|a, b| a.order(b));
-        // Resolve at most two tails from a real span. Flush these rows as
-        // band boundaries so their visual indices also index the output.
-        let mut tails = vec![None; body.len()];
-        if body.len() <= 2048 && body.iter().any(|l| l.column_id == 255) {
-            let body_em = super::blocks::body_em(
-                body.iter()
-                    .filter(|l| !l.overlaps_graphic)
-                    .flat_map(|l| &l.glyphs),
-            )
-            .unwrap_or(self.em);
-            for (i, pair) in body.windows(2).enumerate() {
-                let prev = pair[0];
-                let span = if prev.column_id == 255 {
-                    Some(prev.column_interval)
-                } else {
-                    tails[i].filter(|_| i > 0 && body[i - 1].column_id == 255)
-                };
-                tails[i + 1] = span.filter(|_| self.spanning_tail(prev, pair[1], body_em));
-            }
-        }
         let mut ordered = Vec::new();
         let mut left = f64::INFINITY;
         let mut right = f64::NEG_INFINITY;
@@ -1360,11 +1340,9 @@ impl Layout {
                 && body
                     .get(i + 1)
                     .is_none_or(|next| next.y - l.y > 0.35 * self.em);
-            if tails[i].is_some()
-                || tails.get(i + 1).is_some_and(Option::is_some)
-                || l.left < mid
-                    && l.right > mid
-                    && (l.right - l.left > 0.62 * (right - left) || isolated || continuation)
+            if l.left < mid
+                && l.right > mid
+                && (l.right - l.left > 0.62 * (right - left) || isolated || continuation)
             {
                 columns(&mut body[start..i], self.em, &mut ordered);
                 ordered.push(l);
@@ -1372,6 +1350,28 @@ impl Layout {
             }
         }
         columns(&mut body[start..], self.em, &mut ordered);
+        // Resolve at most two tails after sorting. A gutter inside a table
+        // can make a single column look spanning. Never use that local
+        // classification to reorder the surrounding columns.
+        let mut tails = vec![None; ordered.len()];
+        if ordered.len() <= 2048 && ordered.iter().any(|l| l.column_id == 255) {
+            let body_em = super::blocks::body_em(
+                ordered
+                    .iter()
+                    .filter(|l| !l.overlaps_graphic)
+                    .flat_map(|l| &l.glyphs),
+            )
+            .unwrap_or(self.em);
+            for (i, pair) in ordered.windows(2).enumerate() {
+                let prev = pair[0];
+                let span = if prev.column_id == 255 {
+                    Some(prev.column_interval)
+                } else {
+                    tails[i].filter(|_| i > 0 && ordered[i - 1].column_id == 255)
+                };
+                tails[i + 1] = span.filter(|_| self.spanning_tail(prev, pair[1], body_em));
+            }
+        }
         let mut page = PageText {
             diagnostic: self.diagnostic.clone(),
             page_index: self.page_index,
