@@ -1,6 +1,8 @@
 use super::{Context, Edge, Glyph, Line, PageText, Role};
 use std::cmp::Ordering;
 
+mod rast;
+
 pub struct Layout {
     pub diagnostic: super::Diagnostic,
     pub(super) page_index: u32,
@@ -484,6 +486,7 @@ struct GutterBin {
     center: f64,
     total: usize,
     body_pairs: usize,
+    score: f64,
 }
 
 fn body_side(glyphs: &[Glyph]) -> bool {
@@ -731,6 +734,7 @@ fn gutter_bins(
                 center,
                 total: entry.centers.len(),
                 body_pairs,
+                score: 0.,
             })
         })
         .collect()
@@ -1036,7 +1040,7 @@ fn confirmed_gutter(gutters: &[GutterBin], turn: u8, center: f64, em: f64) -> bo
 }
 
 fn assign_columns(lines: &mut [Segment], size: [f64; 2], em: f64, gutters: &[GutterBin]) {
-    let mut split = [None, None, None, None];
+    let mut split = [Vec::<f64>::new(), Vec::new(), Vec::new(), Vec::new()];
     for turn in 0..4_u8 {
         let width = size[turn as usize % 2];
         let mut candidates: Vec<_> = gutters
@@ -1046,8 +1050,9 @@ fn assign_columns(lines: &mut [Segment], size: [f64; 2], em: f64, gutters: &[Gut
         // Stable tie-breaking is part of the index contract. Never depend on
         // hash iteration order when equal evidence appears in a page.
         candidates.sort_by(|a, b| {
-            b.total
-                .cmp(&a.total)
+            b.score
+                .total_cmp(&a.score)
+                .then(b.total.cmp(&a.total))
                 .then_with(|| {
                     (a.center - width / 2.)
                         .abs()
@@ -1055,9 +1060,18 @@ fn assign_columns(lines: &mut [Segment], size: [f64; 2], em: f64, gutters: &[Gut
                 })
                 .then(a.bin.cmp(&b.bin))
         });
-        if let Some(candidate) = candidates.first() {
-            split[turn as usize] = Some(candidate.center);
+        for candidate in candidates {
+            if split[turn as usize]
+                .iter()
+                .all(|center| (center - candidate.center).abs() > 1.25 * em)
+            {
+                split[turn as usize].push(candidate.center);
+            }
+            if split[turn as usize].len() == 31 {
+                break;
+            }
         }
+        split[turn as usize].sort_by(f64::total_cmp);
     }
     for line in lines {
         let turn = line.glyphs[0].turn;
@@ -1065,34 +1079,42 @@ fn assign_columns(lines: &mut [Segment], size: [f64; 2], em: f64, gutters: &[Gut
         // visual reading direction.  line.left/right and gutter are both in
         // this same page-frame coordinate system.
         let width = size[turn as usize % 2];
-        let Some(gutter) = split[turn as usize] else {
+        let gutters = &split[turn as usize];
+        if gutters.is_empty() {
             line.column_id = 0;
             line.column_interval = [0., 1.];
             continue;
-        };
+        }
         let left = (line.left / width).clamp(0., 1.);
         let right = (line.right / width).clamp(0., 1.);
-        let midpoint = gutter / width;
-        if line.right <= gutter {
-            line.column_id = 0;
-            line.column_interval = [0., midpoint];
-        } else if line.left >= gutter {
-            line.column_id = 1;
-            line.column_interval = [midpoint, 1.];
-        } else if line.left < gutter - em
-            && line.right > gutter + em
+        let crossing = gutters
+            .iter()
+            .copied()
+            .filter(|&gutter| line.left < gutter && line.right > gutter)
+            .collect::<Vec<_>>();
+        if !crossing.is_empty()
+            && (crossing.len() > 1 || line.left < crossing[0] - em || line.right > crossing[0] + em)
             && line.right - line.left >= 0.34 * width
         {
             // Only a geometric span can start a band. A short final row
             // needs role and graphic evidence available later in finish().
             line.column_id = 255;
             line.column_interval = [left, right];
-        } else if (line.left + line.right) * 0.5 < gutter {
-            line.column_id = 0;
-            line.column_interval = [0., midpoint];
         } else {
-            line.column_id = 1;
-            line.column_interval = [midpoint, 1.];
+            let center = (line.left + line.right) * 0.5;
+            let column = gutters.partition_point(|&gutter| gutter < center);
+            let start = if column == 0 {
+                0.
+            } else {
+                gutters[column - 1] / width
+            };
+            let end = if column == gutters.len() {
+                1.
+            } else {
+                gutters[column] / width
+            };
+            line.column_id = column.min(254) as u8;
+            line.column_interval = [start, end];
         }
     }
 }
@@ -1521,7 +1543,14 @@ impl Layout {
             rows.push(row.to_vec());
         }
         let (caption_rows, caption_gutters) = caption_band_rows(&rows, size, em);
-        let gutters = gutter_bins(&rows, size, em, &caption_rows);
+        let mut gutters = rast::detect_gutters(&rows, size, em, &caption_rows, &[]);
+        // A small synthetic or sparse page may not have enough vertical span
+        // for the strict Breuel aspect-ratio guard. Keep the prior geometry
+        // probe as a bounded compatibility fallback for those pages. It still
+        // requires paired body rows and a continuous non-crossing channel.
+        if gutters.is_empty() {
+            gutters = gutter_bins(&rows, size, em, &caption_rows);
+        }
         attach_scripts(&mut rows, size);
         let mut lines = Vec::new();
         for (row_id, row) in rows
@@ -1754,6 +1783,34 @@ impl Layout {
             return self;
         }
         self.graphics = graphics.to_vec();
+        let mut indexed_rows = std::collections::BTreeMap::<usize, Vec<Glyph>>::new();
+        for line in &self.lines {
+            indexed_rows
+                .entry(line.row)
+                .or_default()
+                .extend_from_slice(&line.glyphs);
+        }
+        let rast_rows = indexed_rows.into_values().collect::<Vec<_>>();
+        let (rast_excluded_rows, _) = caption_band_rows(&rast_rows, self.size, self.em);
+        let mut gutters = rast::detect_gutters(
+            &rast_rows,
+            self.size,
+            self.em,
+            &rast_excluded_rows,
+            graphics,
+        );
+        if gutters.is_empty() {
+            gutters = gutter_bins(&rast_rows, self.size, self.em, &rast_excluded_rows);
+        }
+        assign_columns(&mut self.lines, self.size, self.em, &gutters);
+        let local_columns =
+            local_caption_columns(&self.lines, self.size, self.em, &rast_excluded_rows);
+        for (line, local) in self.lines.iter_mut().zip(local_columns) {
+            if let Some(local) = local {
+                line.column_id = local.id;
+                line.column_interval = local.interval;
+            }
+        }
         // A ruled table can consist solely of three thin paths. Protect
         // the cells between aligned rules, even when they contain prose.
         for axis in 0..2 {
