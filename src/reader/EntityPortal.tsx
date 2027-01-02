@@ -8,12 +8,28 @@ export interface PortalTarget {
   subtitle?: string;
   image?: { bytes: Uint8Array; width: number; height: number; bbox: [number, number, number, number]; pageIndex: number };
   entity?: AcademicEntity;
+  error?: string;
 }
 
-export function EntityPortal({ target, onClose, onJump }: {
+export function EntityHotspot({ entity, onPreview, onLeave, onOpen }: {
+  entity: AcademicEntity;
+  onPreview: () => void;
+  onLeave: () => void;
+  onOpen: () => void;
+}) {
+  return <button type="button" className="entity-hotspot" aria-label={`固定 ${entity.label} ${entity.number}`}
+    title={`固定 ${entity.label} ${entity.number}`} onMouseEnter={onPreview} onMouseLeave={onLeave}
+    onFocus={onPreview} onBlur={onLeave} onClick={onOpen}
+    style={{ left: `${entity.bbox[0] * 100}%`, top: `${entity.bbox[1] * 100}%`, width: `${(entity.bbox[2] - entity.bbox[0]) * 100}%`, height: `${(entity.bbox[3] - entity.bbox[1]) * 100}%` }} />;
+}
+
+export function EntityPortal({ target, onClose, onJump, onKeepAlive, onScheduleClose, pinned = true }: {
   target: PortalTarget;
   onClose: () => void;
   onJump: (pageIndex: number, bbox: [number, number, number, number]) => void;
+  onKeepAlive?: () => void;
+  onScheduleClose?: () => void;
+  pinned?: boolean;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
@@ -38,8 +54,10 @@ export function EntityPortal({ target, onClose, onJump }: {
     });
   };
   const end = () => { drag.current = undefined; };
-  return <section ref={root} className="entity-portal" role="dialog" aria-label="固定图表或公式 Portal"
-    style={{ left: position.x, top: position.y }} onPointerMove={move} onPointerUp={end} onPointerCancel={end}>
+  return <section ref={root} className={`entity-portal${pinned ? " pinned" : " hover-preview"}`} role="dialog"
+    aria-label={pinned ? "固定图表或公式 Portal" : "图表或公式悬停预览"}
+    style={{ left: position.x, top: position.y }} onMouseEnter={onKeepAlive} onMouseLeave={onScheduleClose}
+    onPointerMove={move} onPointerUp={end} onPointerCancel={end}>
     <header onPointerDown={event => {
       if (event.button !== 0 || !root.current) return;
       const box = root.current.getBoundingClientRect();
@@ -47,7 +65,7 @@ export function EntityPortal({ target, onClose, onJump }: {
       event.currentTarget.setPointerCapture(event.pointerId);
     }}><div><strong>{target.title}</strong><small>{target.subtitle ?? `第 ${target.pageIndex + 1} 页`}</small></div><button type="button" aria-label="关闭固定 Portal" onClick={onClose}>×</button></header>
     <div className="entity-portal-body">
-      {url ? <div className="entity-portal-image-wrap"><img src={url} alt={`${target.title} 第 ${target.pageIndex + 1} 页裁区`} style={{ transform: `scale(${zoom})` }} /></div> : <p>正在读取高清裁区…</p>}
+      {url ? <div className="entity-portal-image-wrap"><img src={url} alt={`${target.title} 第 ${target.pageIndex + 1} 页裁区`} style={{ transform: `scale(${zoom})` }} /></div> : <p>{target.error ?? "正在读取高清裁区…"}</p>}
       {target.image && <small>{target.image.width} × {target.image.height} px · visual-normalized-v1</small>}
       <div className="entity-portal-actions">
         <button type="button" onClick={() => setZoom(value => Math.min(4, value * 1.25))}>放大</button>

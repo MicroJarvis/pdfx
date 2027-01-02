@@ -9,7 +9,7 @@ import { geometryVersion } from "../ipc/region";
 import { resolveAnchor, type GroundedCitation } from "../ipc/grounding";
 import { getDocumentOutline, type AcademicCitationMention, type AcademicEntity, type AcademicReference, type AcademicOutline } from "../ipc/academic";
 import { CitationHotspot, CitationPopover, citationCanJump } from "./CitationPopover";
-import { EntityPortal, type PortalTarget } from "./EntityPortal";
+import { EntityHotspot, EntityPortal, type PortalTarget } from "./EntityPortal";
 import { AgentSidebar, type PageBacklinks } from "./AgentSidebar";
 import { AnnotationLayer, AnnotationPanel } from "./annotations/Annotations";
 import { annotationPosition } from "./annotations/model";
@@ -361,11 +361,21 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const citationHoverGeneration = useRef(0);
   const citationHover = useRef<{ mentionId: string; docId: string; docHandle: string } | undefined>(undefined);
   const [portal, setPortal] = useState<PortalTarget | undefined>(initial?.portal);
+  const portalPinned = useRef(Boolean(initial?.portal));
   const [citationReturn, setCitationReturn] = useState<{ point: ReturnType<typeof readingPoint>; manual: number | null; top: number; left: number }>();
   const [agentReturn, setAgentReturn] = useState<typeof citationReturn>();
   const [citationRestore, setCitationRestore] = useState<{ point: ReturnType<typeof readingPoint>; manual: number | null; top: number; left: number }>();
   const portalRevision = useRef(0);
-  const reopened = useReopen(doc, initial, setManual, setPortal, setTranslationMode, portalRevision);
+  const portalAbort = useRef<AbortController | undefined>(undefined);
+  const portalCloseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const entityHoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const entityHoverGeneration = useRef(0);
+  const entityHover = useRef<{ id: string; docId: string; docHandle: string } | undefined>(undefined);
+  const restorePortal = useCallback((value: PortalTarget | undefined) => {
+    portalPinned.current = Boolean(value);
+    setPortal(value);
+  }, []);
+  const reopened = useReopen(doc, initial, setManual, restorePortal, setTranslationMode, portalRevision);
   const applied = useRef(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [preferredWidth, setPreferredWidth] = useState(() => loadAgentPaneWidth());
@@ -412,7 +422,8 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     const el = ref.current!;
     remember(bounds(el));
     const point = saved.current?.point ?? readingPoint(pages, box);
-    return { point, manual, mode, translationMode, sidebarMode, agentOpen, draft: draft.current, annotations: annotations.tab, ...(portal ? { portal: portalSource(portal) } : {}) };
+    return { point, manual, mode, translationMode, sidebarMode, agentOpen, draft: draft.current, annotations: annotations.tab,
+      ...(portal && portalPinned.current ? { portal: portalSource(portal) } : {}) };
   });
   const changeZoom = (value: React.SetStateAction<number | null>) => {
     // Include even a scroll that hasn't delivered its scroll event yet.
@@ -569,6 +580,7 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   }>();
   const jump = (i: number, instantOverride = false) => {
     cancelCitationHover();
+    cancelEntityHover();
     const el = ref.current!;
     // WebKit can abandon a smooth scroll anywhere on a compressed track,
     // even while visible. Commit the target now so later input always wins.
@@ -654,7 +666,8 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
     if (opening || !restored || !reopened) return;
     const save = () => {
       const point = saved.current?.point;
-      if (point) persistPosition(doc.docId, { point, manual, translationMode, ...(portal ? { portal } : {}) }, onLibraryError);
+      if (point) persistPosition(doc.docId, { point, manual, translationMode,
+        ...(portal && portalPinned.current ? { portal } : {}) }, onLibraryError);
     };
     const timer = window.setTimeout(save, 180);
     window.addEventListener("pagehide", save);
@@ -845,20 +858,102 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
   const keepCitation = () => clearCitationClose();
   const scheduleCitationClose = () => { clearCitationClose(); citationCloseTimer.current = setTimeout(() => { citationCloseTimer.current = undefined; setCitationPreview(undefined); }, 180); };
   const closeCitation = () => { cancelCitationHover(); clearCitationClose(); setCitationPreview(undefined); };
-  const pinCrop = useCallback(async (pageIndex: number, bbox: [number, number, number, number], title: string, subtitle?: string, entity?: AcademicEntity) => {
+  const clearPortalClose = useCallback(() => {
+    if (portalCloseTimer.current) clearTimeout(portalCloseTimer.current);
+    portalCloseTimer.current = undefined;
+  }, []);
+  const closePortal = useCallback(() => {
+    clearPortalClose();
+    entityHoverGeneration.current++;
+    if (entityHoverTimer.current) clearTimeout(entityHoverTimer.current);
+    entityHoverTimer.current = undefined;
+    entityHover.current = undefined;
+    portalAbort.current?.abort();
+    portalAbort.current = undefined;
+    portalRevision.current++;
+    portalPinned.current = false;
+    setPortal(undefined);
+  }, [clearPortalClose]);
+  const requestPortal = useCallback((target: PortalTarget, pinned: boolean) => {
+    clearPortalClose();
+    portalAbort.current?.abort();
     const revision = ++portalRevision.current;
-    try {
-      const image = await cropRegion(doc, pageIndex, bbox);
-      if (revision !== portalRevision.current) return;
-      setPortal({ pageIndex, bbox, title, ...(subtitle ? { subtitle } : {}), image, ...(entity ? { entity } : {}) });
-    } catch (reason) { fail(reason); }
-  }, [doc, fail]);
+    portalPinned.current = pinned;
+    setPortal(target);
+    const controller = new AbortController();
+    portalAbort.current = controller;
+    void cropRegion(doc, target.pageIndex, target.bbox, 288, controller.signal).then(image => {
+      if (controller.signal.aborted || revision !== portalRevision.current) return;
+      setPortal(current => {
+        if (!current || revision !== portalRevision.current) return current;
+        const { error: _error, ...rest } = current;
+        return { ...rest, image };
+      });
+    }).catch(reason => {
+      if (controller.signal.aborted || revision !== portalRevision.current) return;
+      setPortal(current => current && revision === portalRevision.current
+        ? { ...current, error: "高清裁区暂不可用，已保留标题与来源。" }
+        : current);
+      if (["PDF_LOCKED", "DENIED", "STALE_HANDLE"].includes(errorCode(reason))) fail(reason);
+    });
+  }, [clearPortalClose, doc, fail]);
+  const cancelEntityHover = useCallback(() => {
+    entityHoverGeneration.current++;
+    if (entityHoverTimer.current) clearTimeout(entityHoverTimer.current);
+    entityHoverTimer.current = undefined;
+    entityHover.current = undefined;
+    if (!portalPinned.current) closePortal();
+  }, [closePortal]);
+  const keepPortal = useCallback(() => clearPortalClose(), [clearPortalClose]);
+  const schedulePortalClose = useCallback(() => {
+    if (portalPinned.current) return;
+    clearPortalClose();
+    portalCloseTimer.current = setTimeout(() => {
+      portalCloseTimer.current = undefined;
+      closePortal();
+    }, 180);
+  }, [clearPortalClose, closePortal]);
+  const previewEntity = useCallback((entity: AcademicEntity) => {
+    if (portalPinned.current) return;
+    clearPortalClose();
+    const current = entityHover.current;
+    if (current?.id === entity.id && current.docId === doc.docId && current.docHandle === doc.docHandle && portal) return;
+    entityHoverGeneration.current++;
+    const generation = entityHoverGeneration.current;
+    if (entityHoverTimer.current) clearTimeout(entityHoverTimer.current);
+    entityHover.current = { id: entity.id, docId: doc.docId, docHandle: doc.docHandle };
+    entityHoverTimer.current = setTimeout(() => {
+      const active = entityHover.current;
+      if (!active || generation !== entityHoverGeneration.current || active.id !== entity.id || active.docId !== doc.docId || active.docHandle !== doc.docHandle || opening || portalPinned.current) return;
+      entityHoverTimer.current = undefined;
+      requestPortal({ pageIndex: entity.pageIndex, bbox: entity.bbox, title: `${entity.label} ${entity.number}`, subtitle: entity.caption, entity }, false);
+    }, 150);
+  }, [clearPortalClose, doc, opening, portal, requestPortal]);
+  const leaveEntity = useCallback((entityId: string) => {
+    if (portalPinned.current) return;
+    if (entityHover.current?.id !== entityId) return;
+    entityHoverGeneration.current++;
+    if (entityHoverTimer.current) clearTimeout(entityHoverTimer.current);
+    entityHoverTimer.current = undefined;
+    schedulePortalClose();
+  }, [schedulePortalClose]);
+  const pinCrop = useCallback((pageIndex: number, bbox: [number, number, number, number], title: string, subtitle?: string, entity?: AcademicEntity) => {
+    entityHoverGeneration.current++;
+    if (entityHoverTimer.current) clearTimeout(entityHoverTimer.current);
+    entityHoverTimer.current = undefined;
+    entityHover.current = undefined;
+    requestPortal({ pageIndex, bbox, title, ...(subtitle ? { subtitle } : {}), ...(entity ? { entity } : {}) }, true);
+  }, [requestPortal]);
   const pinEntity = useCallback((entity: AcademicEntity) => {
     void pinCrop(entity.pageIndex, entity.bbox, `${entity.label} ${entity.number}`, entity.caption, entity);
   }, [pinCrop]);
   const pinPill = useCallback((pill: EvidencePill) => {
     if (pill.image) void pinCrop(pill.pageIndex, pill.bbox, "框选区域", `第 ${pill.pageIndex + 1} 页`);
   }, [pinCrop]);
+  useEffect(() => {
+    if (opening) cancelEntityHover();
+    return () => cancelEntityHover();
+  }, [doc, opening, cancelEntityHover]);
   useLayoutEffect(() => {
     if (!citationRestore || !box.width || suspended.current) return;
     const el = ref.current!;
@@ -884,16 +979,15 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
           <AnnotationLayer state={annotations} page={page.pageIndex} />
           <SelectionOverlay doc={doc} pageIndex={page.pageIndex} pills={pills} onSelection={addSelection}
             interactive={!right && mode === "region"} />
-          {!right && mode === "browse" && academic?.mentions.filter(mention => mention.pageIndex === page.pageIndex).map(mention => {
+          {mode === "browse" && (!right || translated) && academic?.mentions.filter(mention => mention.pageIndex === page.pageIndex).map(mention => {
             const refs = academic.references.filter(reference => mention.referenceIds.includes(reference.id));
             const canJump = citationCanJump(mention, refs);
             return <CitationHotspot key={mention.id} mention={mention} canJump={canJump}
               onPreview={() => previewCitation(mention)} onCancelPreview={() => cancelCitationHover(mention.id)} onOpen={() => showCitation(mention)} />;
           })}
-          {!right && mode === "browse" && academic?.entities.filter(entity => entity.pageIndex === page.pageIndex && entity.confidence >= .75).map(entity =>
-            <button key={`entity-hotspot-${entity.id}`} type="button" className="entity-hotspot" aria-label={`固定 ${entity.label} ${entity.number}`}
-              title={`固定 ${entity.label} ${entity.number}`} onClick={() => pinEntity(entity)}
-              style={{ left: `${entity.bbox[0] * 100}%`, top: `${entity.bbox[1] * 100}%`, width: `${(entity.bbox[2] - entity.bbox[0]) * 100}%`, height: `${(entity.bbox[3] - entity.bbox[1]) * 100}%` }} />
+          {mode === "browse" && (!right || translated) && academic?.entities.filter(entity => entity.pageIndex === page.pageIndex && entity.confidence >= .75).map(entity =>
+            <EntityHotspot key={`entity-hotspot-${entity.id}`} entity={entity}
+              onPreview={() => previewEntity(entity)} onLeave={() => leaveEntity(entity.id)} onOpen={() => pinEntity(entity)} />
           )}
           {activeCitation?.snapshot?.pageIndex === page.pageIndex && <div
             className="grounding-highlight"
@@ -1000,7 +1094,8 @@ function Viewer({ doc, documentTitle, opening, revoke, onLibraryError, initial, 
               setCitationRestore(citationReturn);
               setManual(citationReturn.manual);
             } : undefined} />}
-          {portal && <EntityPortal target={portal} onClose={() => { portalRevision.current++; setPortal(undefined); }}
+          {portal && <EntityPortal target={portal} pinned={portalPinned.current} onClose={closePortal}
+            onKeepAlive={keepPortal} onScheduleClose={schedulePortalClose}
             onJump={(pageIndex, bbox) => jumpAcademic({ pageIndex, bbox })} />}
         </div>
         {!opening && translation && <TranslateBubble key={translation.pills[0]!.id + translation.preview}

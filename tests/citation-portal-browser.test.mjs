@@ -155,6 +155,65 @@ it.runIf(chrome)("keeps entity hotspots invisible and inside the page at 132 per
     await settle();
   })), 30000);
 
+it.runIf(chrome)("previews figure table and equation hotspots across all reading views", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ click, clickText, waitFor, move, evaluate, settle }) => {
+    const wait = milliseconds => evaluate(`new Promise(resolve => setTimeout(resolve, ${milliseconds}))`);
+    const closeHover = async () => {
+      await move(".pdf-pane", "r.width * .98");
+      await wait(240);
+      expect(await evaluate("document.querySelectorAll('.entity-portal').length")).toBe(0);
+    };
+    const hover = async selector => {
+      await evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
+      await settle();
+      await move(selector);
+      await wait(190);
+      await waitFor(".entity-portal img");
+      expect(await evaluate("document.querySelector('.entity-portal').getAttribute('aria-label')")).toBe("图表或公式悬停预览");
+      expect(await evaluate("document.querySelector('.entity-portal').textContent")).toContain("放大");
+    };
+
+    await click('[title="Alpha"]');
+    await waitFor('[aria-label="固定 Figure 1"]');
+    await hover('[aria-label="固定 Figure 1"]');
+    const hotspotStyle = await evaluate("(() => { const s=getComputedStyle(document.querySelector('[aria-label=\\\"固定 Figure 1\\\"]')); return { border:s.borderStyle, outline:s.outlineStyle, background:s.backgroundColor }; })()");
+    expect(hotspotStyle.border).toBe("none");
+    expect(hotspotStyle.outline).toBe("none");
+    expect(["rgba(0, 0, 0, 0)", "transparent"]).toContain(hotspotStyle.background);
+    await move(".entity-portal");
+    await wait(240);
+    expect(await evaluate("document.querySelectorAll('.entity-portal').length")).toBe(1);
+    await closeHover();
+
+    await evaluate("window.fixture.holdCrop();");
+    await move('[aria-label="固定 Figure 1"]');
+    await wait(180);
+    await closeHover();
+    await evaluate("window.fixture.releaseCrop();");
+    await wait(100);
+    expect(await evaluate("document.querySelectorAll('.entity-portal').length")).toBe(0);
+    expect(await evaluate("window.fixture.cancelRequests().length")).toBeGreaterThan(0);
+
+    await clickText("全文原址译文");
+    await settle();
+    await click('[aria-label="下一页"]');
+    await waitFor('[aria-label="固定 Table 2"]');
+    expect(await evaluate("document.querySelectorAll('.viewport[aria-label=\\\"PDF 原址译文\\\"] .citation-hotspot').length")).toBeGreaterThan(0);
+    await hover('[aria-label="固定 Table 2"]');
+    expect(await evaluate("document.querySelector('.entity-portal').textContent")).toContain("Table 2");
+    await closeHover();
+
+    await clickText("原文·译文双栏对照");
+    await settle();
+    expect(await evaluate("document.querySelectorAll('.viewport').length")).toBe(2);
+    await click('[aria-label="下一页"]');
+    await waitFor('[aria-label="固定 Equation 3"]');
+    expect(await evaluate("document.querySelectorAll('.page-pair .entity-hotspot').length")).toBeGreaterThanOrEqual(2);
+    await hover('[aria-label="固定 Equation 3"]');
+    expect(await evaluate("document.querySelector('.entity-portal').textContent")).toContain("Equation 3");
+    await closeHover();
+  })), 60000);
+
 it.runIf(chrome)("exercises citation popovers and one fixed Portal with real Chrome pointer and keyboard input", () =>
   withFixture((dir, page) => withPointerPage(dir, page, async tools => {
     const { evaluate, settle, resize, waitFor, move, click, clickText, key, dragWithin, dragRegion } = tools;

@@ -127,12 +127,21 @@ export async function cropRegion(
   page: number,
   bbox: [number, number, number, number],
   dpi = 288,
+  signal?: AbortSignal,
 ) {
   const requestKey = key(doc.epoch);
   const input: CropInput = { pageIndex: pageIndex(page, doc.pageCount), geometryVersion, bbox, dpi };
-  const buffer = await invoke<ArrayBuffer>("crop_region", { key: requestKey, docHandle: doc.docHandle, input });
-  const packet = unpack(requestKey, buffer);
-  return parseCropPreview(packet.data, packet.pixels, input, doc);
+  signal?.throwIfAborted();
+  const cancel = () => void invoke("cancel_stream", { key: requestKey }).catch(() => {});
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const buffer = await invoke<ArrayBuffer>("crop_region", { key: requestKey, docHandle: doc.docHandle, input });
+    signal?.throwIfAborted();
+    const packet = unpack(requestKey, buffer);
+    return parseCropPreview(packet.data, packet.pixels, input, doc);
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
 }
 
 export function parseCropPreview(

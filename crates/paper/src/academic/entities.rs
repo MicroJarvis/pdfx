@@ -1,26 +1,126 @@
 use super::*;
 
 fn label(text: &str) -> Option<(&'static str, &str, &str)> {
-    let prefix = text.split_whitespace().next()?;
-    let kind = match prefix.trim_end_matches('.').to_ascii_lowercase().as_str() {
-        "fig" | "figure" | "图" => "Figure",
-        "tab" | "table" | "表" => "Table",
-        "eq" | "equation" => "Equation",
+    let text = text.trim_start();
+    let prefix_end = text
+        .char_indices()
+        .take_while(|(_, c)| c.is_ascii_alphabetic() || matches!(c, '图' | '表' | '式'))
+        .last()
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let prefix = &text[..prefix_end];
+    let kind = match prefix.to_ascii_lowercase().as_str() {
+        "fig" | "figs" | "figure" | "figures" | "图" => "Figure",
+        "tab" | "tabs" | "table" | "tables" | "表" => "Table",
+        "eq" | "eqs" | "equation" | "equations" | "式" => "Equation",
         _ => return None,
     };
-    let rest = text[prefix.len()..].trim_start().trim_start_matches('(');
+    let rest = text[prefix_end..]
+        .trim_start()
+        .trim_start_matches(['.', ':', '：', '、', ' '])
+        .trim_start_matches(['(', '（']);
     let end = rest
-        .find(|c: char| !c.is_ascii_alphanumeric() && c != '.')
-        .unwrap_or(rest.len());
+        .char_indices()
+        .take_while(|(_, c)| {
+            c.is_ascii_alphanumeric()
+                || matches!(
+                    *c,
+                    '一' | '二'
+                        | '三'
+                        | '四'
+                        | '五'
+                        | '六'
+                        | '七'
+                        | '八'
+                        | '九'
+                        | '十'
+                        | '百'
+                        | '千'
+                        | '万'
+                )
+        })
+        .last()
+        .map_or(0, |(i, c)| i + c.len_utf8());
     let number = rest[..end].trim_end_matches('.');
     if number.is_empty()
-        || number.len() > 12
+        || number.chars().count() > 12
         || !(number.chars().any(|c| c.is_ascii_digit())
-            || number.chars().all(|c| "IVXL".contains(c)))
+            || number.chars().all(|c| "IVXLCDMivxlcdm".contains(c))
+            || number
+                .chars()
+                .all(|c| "一二三四五六七八九十百千万".contains(c)))
     {
         return None;
     }
-    Some((kind, number, &rest[number.len()..]))
+    Some((kind, number, rest[end..].trim_start_matches([')', '）'])))
+}
+
+fn plural_label(text: &str) -> bool {
+    let text = text.trim_start();
+    let end = text
+        .char_indices()
+        .take_while(|(_, c)| c.is_ascii_alphabetic() || matches!(c, '图' | '表' | '式'))
+        .last()
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    matches!(
+        text[..end].to_ascii_lowercase().as_str(),
+        "figs" | "figures" | "tabs" | "tables" | "eqs" | "equations"
+    )
+}
+
+fn reference_labels(text: &str) -> Option<(&'static str, Vec<String>)> {
+    let (kind, first, tail) = label(text)?;
+    let mut numbers = vec![first.to_owned()];
+    if plural_label(text) || tail.contains(['和', ',', '、']) {
+        let mut tail = tail.trim_start();
+        loop {
+            tail = tail.trim_start_matches([' ', ',', ';', '&']);
+            tail = tail
+                .strip_prefix("and")
+                .or_else(|| tail.strip_prefix("和"))
+                .map_or(tail, str::trim_start);
+            tail = tail
+                .strip_prefix("图")
+                .or_else(|| tail.strip_prefix("表"))
+                .or_else(|| tail.strip_prefix("式"))
+                .map_or(tail, str::trim_start);
+            let end = tail
+                .char_indices()
+                .take_while(|(_, c)| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(
+                            *c,
+                            '一' | '二'
+                                | '三'
+                                | '四'
+                                | '五'
+                                | '六'
+                                | '七'
+                                | '八'
+                                | '九'
+                                | '十'
+                                | '百'
+                                | '千'
+                                | '万'
+                        )
+                })
+                .last()
+                .map_or(0, |(i, c)| i + c.len_utf8());
+            let number = tail[..end].trim_end_matches('.');
+            if number.is_empty()
+                || number.chars().count() > 12
+                || !(number.chars().any(|c| c.is_ascii_digit())
+                    || number.chars().all(|c| "IVXLCDMivxlcdm".contains(c))
+                    || number
+                        .chars()
+                        .all(|c| "一二三四五六七八九十百千万".contains(c)))
+            {
+                break;
+            }
+            numbers.push(number.to_owned());
+            tail = tail[end..].trim_start_matches([')', '）']);
+        }
+    }
+    Some((kind, numbers))
 }
 // Compare candidates in the caption's reading direction, then return the
 // visual rectangle. Long intervening prose and the column gutter stop growth.
@@ -242,10 +342,11 @@ pub(super) fn detect(rows: &[LineInfo], features: &Features, entities: &mut Vec<
         }
         let mut caption_bbox = l.bbox;
         let (kind, label, number, caption, bbox, confidence) = if let Some((name, number, rest)) =
-            label(&l.text)
-            && name != "Equation"
-            && rest.starts_with([':', '.', '：', '|'])
-        {
+            label(&l.text).filter(|(name, _, rest)| {
+                *name != "Equation"
+                    && (rest.starts_with([':', '.', '：', '|'])
+                        || (plural_label(&l.text) && rest.contains([':', '：'])))
+            }) {
             let table = name == "Table";
             let visual = choose_artwork(l, rows, features, table);
             let mut caption = rest
@@ -280,6 +381,20 @@ pub(super) fn detect(rows: &[LineInfo], features: &Features, entities: &mut Vec<
                 caption,
                 visual.unwrap_or(l.bbox),
                 if visual.is_some() { 0.92 } else { 0.6 },
+            )
+        } else if let Some((name, number, rest)) = label(&l.text).filter(|(name, _, rest)| {
+            *name == "Equation"
+                && (rest.starts_with([':', '.', '：', '|'])
+                    || l.text.chars().any(|c| "=∑∫√≤≥±×≈∂∏∞∇^_→".contains(c)))
+        }) {
+            (
+                EntityKind::Equation,
+                name,
+                number.to_owned(),
+                rest.trim_start_matches([':', '.', '：', '|', ' '])
+                    .to_owned(),
+                l.bbox,
+                0.9,
             )
         } else if let Some((number, bbox)) = equation(l, rows) {
             (
@@ -336,24 +451,116 @@ pub(super) fn bind(entities: &mut [Entity], lines: &[LineInfo]) {
             .or_insert(Some(i));
     }
     for l in lines {
-        for (start, _) in l
-            .text
-            .match_indices(['F', 'f', 'T', 't', 'E', 'e', '图', '表'])
-        {
+        for (start, _) in l.text.char_indices() {
             if l.text[..start].ends_with(char::is_alphanumeric) {
                 continue;
             }
-            if let Some((name, num, _)) = label(&l.text[start..])
-                && let Some(&Some(i)) = ids.get(&(name.to_string(), num.to_string()))
-            {
-                let e = &mut entities[i];
-                if e.confidence >= CONFIRMED
-                    && e.mentions.len() < 256
-                    && !(l.page_index == e.page_index && overlap(l.bbox, e.caption_bbox))
-                {
-                    e.mentions.push(l.id());
+            if let Some((name, numbers)) = reference_labels(&l.text[start..]) {
+                for num in numbers {
+                    if let Some(&Some(i)) = ids.get(&(name.to_string(), num)) {
+                        let e = &mut entities[i];
+                        if e.confidence >= CONFIRMED
+                            && e.mentions.len() < 256
+                            && !(l.page_index == e.page_index && overlap(l.bbox, e.caption_bbox))
+                            && !e.mentions.contains(&l.id())
+                        {
+                            e.mentions.push(l.id());
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_english_plural_and_chinese_entity_labels() {
+        for (text, kind, number) in [
+            ("Figure 1: caption", "Figure", "1"),
+            ("Fig. 2(a): caption", "Figure", "2"),
+            ("Figs. 3 and 4: caption", "Figure", "3"),
+            ("Table 5: caption", "Table", "5"),
+            ("Tab. 6: caption", "Table", "6"),
+            ("Eqs. (7): caption", "Equation", "7"),
+            ("图 8：标题", "Figure", "8"),
+            ("表 9：标题", "Table", "9"),
+            ("式（10）：公式", "Equation", "10"),
+        ] {
+            let (found_kind, found_number, _) = label(text).unwrap();
+            assert_eq!((found_kind, found_number), (kind, number));
+        }
+    }
+
+    #[test]
+    fn plural_mentions_bind_all_targets_without_duplicate_edges() {
+        let mut entities = vec![
+            Entity {
+                id: "figure-1".into(),
+                kind: EntityKind::Figure,
+                label: "Figure".into(),
+                number: "1".into(),
+                caption: String::new(),
+                page_index: 0,
+                bbox: [0.1, 0.1, 0.2, 0.2],
+                caption_bbox: [0.1, 0.1, 0.2, 0.2],
+                mentions: vec![],
+                confidence: 0.9,
+            },
+            Entity {
+                id: "figure-2".into(),
+                kind: EntityKind::Figure,
+                label: "Figure".into(),
+                number: "2".into(),
+                caption: String::new(),
+                page_index: 1,
+                bbox: [0.1, 0.1, 0.2, 0.2],
+                caption_bbox: [0.1, 0.1, 0.2, 0.2],
+                mentions: vec![],
+                confidence: 0.9,
+            },
+        ];
+        let line = LineInfo {
+            page_index: 2,
+            ordinal: 0,
+            text: "Figs. 1 and 2 compare results".into(),
+            bbox: [0.1, 0.3, 0.9, 0.32],
+            em: 0.01,
+            turn: 0,
+            bold: false,
+            math: false,
+            baseline: 0.31,
+            art: false,
+            ink: vec![],
+        };
+        bind(&mut entities, &[line]);
+        assert_eq!(entities[0].mentions, ["p2_b0"]);
+        assert_eq!(entities[1].mentions, ["p2_b0"]);
+        let mut chinese = entities
+            .iter()
+            .map(|entity| Entity {
+                mentions: vec![],
+                ..entity.clone()
+            })
+            .collect::<Vec<_>>();
+        let line = LineInfo {
+            page_index: 2,
+            ordinal: 0,
+            text: "图 1 和图 2".into(),
+            bbox: [0.1, 0.3, 0.9, 0.32],
+            em: 0.01,
+            turn: 0,
+            bold: false,
+            math: false,
+            baseline: 0.31,
+            art: false,
+            ink: vec![],
+        };
+        bind(&mut chinese, &[line]);
+        assert_eq!(chinese[0].mentions, ["p2_b0"]);
+        assert_eq!(chinese[1].mentions, ["p2_b0"]);
     }
 }

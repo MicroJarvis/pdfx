@@ -60,6 +60,7 @@ let pendingCrop = [];
 let cropSerial = 0;
 const cropHistory = [];
 const cropRequests = [];
+const cancelRequests = [];
 function cropMarker(input) {
   if (input.pageIndex === 1) return "green";
   if (input.pageIndex === 2) return "blue";
@@ -150,6 +151,7 @@ window.__TAURI_INTERNALS__ = {
         if (holdCrop && docId === docA) { holdCrop = false; return new Promise(resolve => pendingCrop.push(() => resolve(cropPacket(args.key, args.input, docId)))); }
         return cropPacket(args.key, args.input, docId);
       }
+      case "cancel_stream": cancelRequests.push(args.key); return true;
       case "select_text": throw new Error("NOT_FOUND");
       case "list_backlinks": return args.pageIndex === 0 ? ["agent-backlink-" + args.key.epoch] : [];
       case "translation_page": return { geometryVersion, pageIndex: args.pageIndex, route, blocks: [] };
@@ -179,5 +181,6 @@ window.fixture = {
   releaseCrop() { holdCrop = false; const waiting = pendingCrop.splice(0); waiting.forEach(resolve => resolve()); },
   cropHistory() { return cropHistory.slice(); },
   cropRequests() { return cropRequests.slice(); },
+  cancelRequests() { return cancelRequests.slice(); },
 };
 createRoot(document.getElementById("root")).render(<Reader />);

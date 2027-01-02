@@ -273,17 +273,76 @@ fn reference(s: &str, boundary: bool) -> Option<usize> {
         return None;
     }
     for label in [
-        "Figs.", "Fig.", "Figure", "Table", "Eq.", "Eqs.", "Equation", "Sec.", "Section",
+        "Figs.",
+        "Fig.",
+        "Figure",
+        "Figures",
+        "Tabs.",
+        "Tab.",
+        "Table",
+        "Tables",
+        "Eq.",
+        "Eqs.",
+        "Equation",
+        "Equations",
+        "图",
+        "表",
+        "式",
+        "Sec.",
+        "Section",
     ] {
         if let Some(tail) = s.strip_prefix(label) {
             let tail = tail.trim_start();
-            let n = balanced(tail, '(', ')').unwrap_or_else(|| {
-                tail.char_indices()
-                    .take_while(|(_, c)| c.is_ascii_alphanumeric() || *c == '.')
-                    .last()
-                    .map_or(0, |(i, _)| tail[..=i].trim_end_matches('.').len())
-            });
-            if tail[..n].contains(|c: char| c.is_ascii_digit()) {
+            let n = tail
+                .strip_prefix('（')
+                .and_then(|value| {
+                    value
+                        .find('）')
+                        .map(|i| '（'.len_utf8() + i + '）'.len_utf8())
+                })
+                .or_else(|| balanced(tail, '(', ')'))
+                .unwrap_or_else(|| {
+                    tail.char_indices()
+                        .take_while(|(_, c)| {
+                            c.is_ascii_alphanumeric()
+                                || *c == '.'
+                                || matches!(
+                                    *c,
+                                    '一' | '二'
+                                        | '三'
+                                        | '四'
+                                        | '五'
+                                        | '六'
+                                        | '七'
+                                        | '八'
+                                        | '九'
+                                        | '十'
+                                        | '百'
+                                        | '千'
+                                        | '万'
+                                )
+                        })
+                        .last()
+                        .map_or(0, |(i, _)| tail[..=i].trim_end_matches('.').len())
+                });
+            if tail[..n].contains(|c: char| {
+                c.is_ascii_digit()
+                    || matches!(
+                        c,
+                        '一' | '二'
+                            | '三'
+                            | '四'
+                            | '五'
+                            | '六'
+                            | '七'
+                            | '八'
+                            | '九'
+                            | '十'
+                            | '百'
+                            | '千'
+                            | '万'
+                    )
+            }) {
                 let suffix = balanced(&tail[n..], '(', ')').unwrap_or(0);
                 return Some(s.len() - tail.len() + n + suffix);
             }
@@ -559,6 +618,9 @@ mod tests {
             "Fig. 2(a)",
             "Table 2",
             "Eq. (3)",
+            "图 4",
+            "表 5",
+            "式（6）",
             "α_i ≤ x^2 + β",
             "E = mc²",
             r"\alpha_{ij} + \beta",
