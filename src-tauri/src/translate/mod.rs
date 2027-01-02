@@ -19,7 +19,8 @@ use pdfx_assistant::{
 use pdfx_library::{
     PaperLibrary,
     translation::{
-        Block, Edit, Glossary, normalize, preserves_source_style as preserves_markup_style,
+        Block, Edit, Glossary, normalize,
+        preserves_source_style_for_target as preserves_markup_style,
     },
 };
 use pdfx_pdf_worker::sha256;
@@ -339,7 +340,7 @@ impl Input {
                 return Err(ErrorCode::Denied);
             }
             (
-                "Translate only the selection field. Context is read-only. Use glossary [source, target] pairs where applicable to the target language. Copy every ⟦PXn⟧ token literally, once, in the original order. Preserve controlled <b>...</b> and <i>...</i> formatting in balanced pairs. Keep inline math commands and inequalities intact. Never include context tokens, scripts, or arbitrary HTML.",
+                "Translate only the selection field. Context is read-only. Use glossary [source, target] pairs where applicable to the target language. Copy every ⟦PXn⟧ token literally exactly once, in any natural translated order. Preserve controlled <b>...</b> and <i>...</i> formatting with balanced pairs. For Simplified Chinese, source italics may be omitted when the target typography has no useful italic face, but source bold must remain. Keep inline math commands and inequalities intact. Never include context tokens, scripts, or arbitrary HTML.",
                 json!({"selection":shield.masked,"glossary":terms,"context":Shield::new(&self.preview.context,"CTX").masked}),
             )
         };
@@ -384,15 +385,22 @@ fn cache_block<'a>(
             Target::English => "en",
         },
         model_key: route
-            .map(|route| json!(["translation-v7-flow", route]).to_string())
+            .map(|route| json!(["translation-v8-flow", route]).to_string())
             .unwrap_or_default(),
         hash: shield.block_hash(),
         source: normalize(source),
     }
 }
 
-fn preserves_source_style(source: &str, translation: &str) -> bool {
-    preserves_markup_style(source, translation)
+fn preserves_source_style(source: &str, translation: &str, target: Target) -> bool {
+    preserves_markup_style(
+        source,
+        translation,
+        match target {
+            Target::Chinese => "zh",
+            Target::English => "en",
+        },
+    )
 }
 
 // All outcomes, including preflight errors, converge on one terminal publication.
@@ -542,7 +550,7 @@ fn run(
             },
         )?;
         result?;
-        if !preserves_source_style(&input.preview.source, &translated) {
+        if !preserves_source_style(&input.preview.source, &translated, input.target) {
             return Err(ErrorCode::ProtocolError);
         }
         if control.is_cancelled() || !current() {

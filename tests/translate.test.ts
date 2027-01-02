@@ -10,7 +10,7 @@ import {
 import { TranslatePanel } from "../src/reader/TranslatePanel";
 import { bubblePosition } from "../src/reader/TranslateBubble";
 import { layout } from "../src/reader/layout";
-import { parseInlineMarkup, plainInlineText } from "../src/reader/PageTranslation";
+import { parseInlineMarkup, plainInlineText, translationFailureText } from "../src/reader/PageTranslation";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({
@@ -38,6 +38,10 @@ const started = updateTranslation(initialTranslation, { type: "start", key });
 const partial = updateTranslation(updateTranslation(started, { type: "event", event: accepted }), { type: "event", event: delta });
 
 describe("controlled translation", () => {
+  it("exposes a Chinese failure reason and code for retry controls", () => {
+    expect(translationFailureText("PLACEHOLDER_MISMATCH")).toBe("公式或引用占位符校验失败（错误码：PLACEHOLDER_MISMATCH）");
+    expect(translationFailureText("PROTOCOL_ERROR")).toBe("译文协议校验失败（错误码：PROTOCOL_ERROR）");
+  });
   it("parses balanced bold, italic and combined markers and strips malformed controls", () => {
     const markup = renderToStaticMarkup(createElement("p", null,
       parseInlineMarkup("[[PDFX_BOLD_OPEN]]粗[[PDFX_ITALIC_OPEN]]斜[[PDFX_ITALIC_CLOSE]][[PDFX_BOLD_CLOSE]]")));

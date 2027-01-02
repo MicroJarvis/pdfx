@@ -169,6 +169,19 @@ fn style_mismatch(source: &str, translation: &str) -> bool {
     (expected.bold || expected.italic) && expected != actual
 }
 
+fn style_mismatch_for_target(source: &str, translation: &str, target: &str) -> bool {
+    let expected = style_profile(source);
+    let actual = style_profile(translation);
+    if target != "zh" {
+        return (expected.bold || expected.italic) && expected != actual;
+    }
+    // Chinese output may omit source italics because many Chinese fonts have
+    // no useful italic face. Bold remains a semantic requirement, and an
+    // italic tag absent from the source is still forbidden.
+    (expected.bold || expected.italic)
+        && (actual.bold != expected.bold || (!expected.italic && actual.italic))
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct StyleProfile {
     bold: bool,
@@ -265,6 +278,11 @@ pub fn preserves_source_style(source: &str, translation: &str) -> bool {
     !invalid_flow_translation(translation) && !style_mismatch(source, translation)
 }
 
+pub fn preserves_source_style_for_target(source: &str, translation: &str, target: &str) -> bool {
+    !invalid_flow_translation(translation)
+        && !style_mismatch_for_target(source, translation, target)
+}
+
 fn has_inline_marker(text: &str) -> bool {
     let folded = text.to_ascii_uppercase();
     folded.contains("PDFX_BOLD")
@@ -274,7 +292,7 @@ fn has_inline_marker(text: &str) -> bool {
 }
 
 fn strict_flow_key(model_key: &str) -> bool {
-    model_key.contains("translation-v7-flow")
+    model_key.contains("translation-v8-flow")
 }
 
 fn has_raw_layout_command(text: &str) -> bool {
@@ -643,7 +661,7 @@ impl PaperLibrary {
                     .map_err(io)?;
                 let exact = exact.map(|text| sanitize_translation_markup(&text));
                 if exact.as_deref().is_some_and(|text| {
-                    style_mismatch(&block.source, text)
+                    style_mismatch_for_target(&block.source, text, block.target)
                         || strict_flow_key(block.model_key.as_str())
                             && invalid_flow_translation(text)
                         || !strict_flow_key(block.model_key.as_str()) && has_inline_marker(text)
@@ -678,7 +696,7 @@ impl PaperLibrary {
                         .map_err(io)?;
                     let fallback = fallback.map(|text| sanitize_translation_markup(&text));
                     if fallback.as_deref().is_some_and(|text| {
-                        style_mismatch(&block.source, text)
+                        style_mismatch_for_target(&block.source, text, block.target)
                             || strict_flow_key(block.model_key.as_str())
                                 && invalid_flow_translation(text)
                             || !strict_flow_key(block.model_key.as_str()) && has_inline_marker(text)
@@ -728,7 +746,7 @@ impl PaperLibrary {
             return Err(ErrorCode::Conflict);
         }
         let text = sanitize_translation_markup(text);
-        if style_mismatch(&block.source, &text)
+        if style_mismatch_for_target(&block.source, &text, block.target)
             || strict_flow_key(block.model_key.as_str()) && invalid_flow_translation(&text)
         {
             return Err(ErrorCode::ProtocolError);

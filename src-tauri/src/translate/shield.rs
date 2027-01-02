@@ -57,8 +57,9 @@ impl Shield {
     pub fn decoder(&self) -> Decoder<'_> {
         Decoder {
             values: &self.values,
-            next: 0,
+            seen: vec![false; self.values.len()],
             pending: String::new(),
+            failed: false,
         }
     }
 }
@@ -80,36 +81,69 @@ fn inline_tag(s: &str) -> Option<usize> {
 
 pub(super) struct Decoder<'a> {
     values: &'a [String],
-    next: usize,
+    seen: Vec<bool>,
     pending: String,
+    failed: bool,
 }
 
 impl Decoder<'_> {
     pub fn push(&mut self, delta: &str) -> Result<String, ()> {
+        if self.failed {
+            return Err(());
+        }
         let mut output = String::new();
         for c in delta.chars() {
             if self.pending.is_empty() && c != '⟦' {
                 if c == '⟧' {
+                    self.failed = true;
                     return Err(());
                 }
                 output.push(c);
                 continue;
             }
             self.pending.push(c);
-            let expected = format!("⟦PX{}⟧", self.next);
-            if !expected.starts_with(&self.pending) {
+            const PREFIX: &str = "⟦PX";
+            if self.pending.len() <= PREFIX.len() && PREFIX.starts_with(&self.pending) {
+                continue;
+            }
+            if !self.pending.starts_with(PREFIX) {
+                self.failed = true;
                 return Err(());
             }
-            if self.pending == expected {
-                output.push_str(self.values.get(self.next).ok_or(())?);
-                self.next += 1;
+            let digits = &self.pending[PREFIX.len()..];
+            if let Some(number) = digits.strip_suffix('⟧') {
+                if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+                    self.failed = true;
+                    return Err(());
+                }
+                let Ok(index) = number.parse::<usize>() else {
+                    self.failed = true;
+                    return Err(());
+                };
+                let Some(value) = self.values.get(index) else {
+                    self.failed = true;
+                    return Err(());
+                };
+                let Some(seen) = self.seen.get_mut(index) else {
+                    self.failed = true;
+                    return Err(());
+                };
+                if *seen {
+                    self.failed = true;
+                    return Err(());
+                }
+                *seen = true;
+                output.push_str(value);
                 self.pending.clear();
+            } else if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                self.failed = true;
+                return Err(());
             }
         }
         Ok(output)
     }
     pub fn complete(&self) -> bool {
-        self.pending.is_empty() && self.next == self.values.len()
+        !self.failed && self.pending.is_empty() && self.seen.iter().all(|seen| *seen)
     }
 }
 
@@ -555,19 +589,33 @@ mod tests {
     }
 
     #[test]
+    fn accepts_natural_placeholder_reordering_across_stream_slices() {
+        let shield = Shield::new("$a$ [1] f(x)", "PX");
+        assert_eq!(shield.values.len(), 3);
+        let mut decoder = shield.decoder();
+        assert_eq!(decoder.push("⟦PX2⟧ and ⟦P").unwrap(), "f(x) and ");
+        assert_eq!(decoder.push("X0⟧ then ⟦PX1⟧").unwrap(), "$a$ then [1]");
+        assert!(decoder.complete());
+    }
+
+    #[test]
     fn reject_missing_modified_duplicated_reordered_unknown_or_partial_tokens() {
         let shield = Shield::new("$a$ [1]", "PX");
         for invalid in [
             "⟦PX0⟧",
             "⟦Px0⟧⟦PX1⟧",
             "⟦PX0⟧⟦PX0⟧",
-            "⟦PX1⟧⟦PX0⟧",
             "⟦PX0⟧⟦PX1⟧⟦PX2⟧",
             "⟦PX0⟧⟦PX1⟧⟦",
         ] {
             let mut decoder = shield.decoder();
             assert!(decoder.push(invalid).is_err() || !decoder.complete());
         }
+        let mut decoder = shield.decoder();
+        assert!(decoder.push("⟦PX").is_ok());
+        assert!(!decoder.complete());
+        assert!(decoder.push("0⟧").is_ok());
+        assert!(!decoder.complete());
     }
 
     #[test]

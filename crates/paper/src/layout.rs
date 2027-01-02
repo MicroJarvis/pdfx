@@ -1001,6 +1001,98 @@ fn assign_columns(lines: &mut [Segment], size: [f64; 2], em: f64, gutters: &[Gut
     }
 }
 
+fn has_right_formula_label(text: &str) -> bool {
+    let text = text.trim_end();
+    let Some(without_close) = text.strip_suffix(')') else {
+        return false;
+    };
+    let Some(open) = without_close.rfind('(') else {
+        return false;
+    };
+    let number = &without_close[open + 1..];
+    !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn has_multiletter_script(text: &str) -> bool {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if !matches!(ch, '_' | '^') {
+            continue;
+        }
+        if chars.peek() == Some(&'{') {
+            chars.next();
+            let mut count = 0;
+            for next in chars.by_ref() {
+                if next == '}' {
+                    break;
+                }
+                if next.is_alphabetic() {
+                    count += 1;
+                }
+            }
+            if count >= 2 {
+                return true;
+            }
+        } else {
+            let mut count = 0;
+            while chars.peek().is_some_and(|next| next.is_alphabetic()) {
+                chars.next();
+                count += 1;
+            }
+            if count >= 2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn bare_formula_words(text: &str) -> Vec<String> {
+    let mut output = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if matches!(ch, '_' | '^') {
+            output.push(' ');
+            if chars.peek() == Some(&'{') {
+                chars.next();
+                for next in chars.by_ref() {
+                    if next == '}' {
+                        break;
+                    }
+                }
+            } else {
+                while chars.peek().is_some_and(|next| next.is_alphabetic()) {
+                    chars.next();
+                }
+            }
+        } else {
+            output.push(ch);
+        }
+    }
+    output
+        .split_whitespace()
+        .map(|word| {
+            word.chars()
+                .filter(|ch| ch.is_alphanumeric())
+                .collect::<String>()
+        })
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+fn explicit_formula_signature(text: &str) -> bool {
+    let words = text.split_whitespace().count();
+    let bare_words = bare_formula_words(text);
+    text.contains('=')
+        && text.matches('_').count() + text.matches('^').count() >= 2
+        && has_multiletter_script(text)
+        && text.contains('(')
+        && text.contains(',')
+        && has_right_formula_label(text)
+        && words <= 10
+        && bare_words.iter().all(|word| word.chars().count() <= 2)
+}
+
 fn display_formula(line: &Segment, em: f64) -> bool {
     let text = line.text.trim();
     let delimited = (text.starts_with('$') && text.ends_with('$'))
@@ -1008,6 +1100,9 @@ fn display_formula(line: &Segment, em: f64) -> bool {
     let non_space = line.glyphs.iter().filter(|g| !g.ch.is_whitespace()).count();
     if non_space == 0 {
         return false;
+    }
+    if explicit_formula_signature(text) {
+        return true;
     }
     let math_like = line
         .glyphs

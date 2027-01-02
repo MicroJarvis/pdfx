@@ -13,7 +13,7 @@ pub use layout::Layout;
 
 /// Keep the worker writer and library search reader in sync. Earlier indexes
 /// can strand a short spanning tail in the left column.
-pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-18/mask-10";
+pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-19/mask-10";
 
 pub const MAX_CHARS: usize = 64_000;
 pub const MAX_BYTES: usize = 16 << 20;
@@ -869,6 +869,38 @@ mod tests {
             page.finish(&Context::default())
                 .translation_blocks([600., 800.])
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn structured_formula_with_scripts_and_right_label_is_quarantined() {
+        let text = "G_Ω^out = G_θ(Ω, C_sem, C_spat, C_geom). (1)";
+        let page = layout(&[(text, 90, 336)]).finish(&Context::default());
+        let diagnosed =
+            Layout::new(0, page.glyphs, [600., 800.]).diagnose(Diagnostic::default(), false);
+        assert_eq!(diagnosed.diagnostic.kind, PageKind::Corrupted);
+        assert!(
+            diagnosed
+                .finish(&Context::default())
+                .translation_blocks([600., 800.])
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn ordinary_math_sentence_with_scripts_remains_translatable() {
+        let text =
+            "The model maps each input through G_theta(x) and minimizes L_theta(x) over all views.";
+        let page = layout(&[(text, 40, 360)]).finish(&Context::default());
+        let diagnosed =
+            Layout::new(0, page.glyphs, [600., 800.]).diagnose(Diagnostic::default(), false);
+        assert!(diagnosed.diagnostic.corrupted.is_empty());
+        assert!(
+            diagnosed
+                .finish(&Context::default())
+                .translation_blocks([600., 800.])
+                .iter()
+                .any(|block| block.source.contains("minimizes"))
         );
     }
 

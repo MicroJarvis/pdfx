@@ -8,6 +8,21 @@ import { renderToString } from "katex";
 export type TranslationMode = NonNullable<ReadingState["translationMode"]>;
 export const views = { original: "原文", inplace: "全文原址译文", dual: "原文·译文双栏对照" };
 
+const TRANSLATION_ERROR_REASONS: Record<string, string> = {
+  PLACEHOLDER_MISMATCH: "公式或引用占位符校验失败",
+  PROTOCOL_ERROR: "译文协议校验失败",
+  NOT_FOUND: "未找到可用翻译模型",
+  OFFLINE: "当前没有可用的翻译服务",
+  BUSY: "翻译服务正忙",
+  STREAM_BROKEN: "翻译流中断",
+  LIMIT: "译文超过长度限制",
+};
+
+export function translationFailureText(error: string): string {
+  const code = error.replace(/^Error:\s*/i, "");
+  return `${TRANSLATION_ERROR_REASONS[code] ?? "读取译文失败"}（错误码：${code}）`;
+}
+
 const INLINE_MARKER = /(?:\[\[?\s*PDF(?:X)?[_ -]?(?:BOLD|ITALIC)[_ -]?(?:OPEN|CLOSE)\]?\]?|PDF(?:X)?[_ -]?(?:BOLD|ITALIC)[_ -]?(?:OPEN|CLOSE))/gi;
 
 type InlineKind = "strong" | "em";
@@ -229,11 +244,13 @@ export function TranslationStatus({ queue, doc, cancel }: { queue: PageQueue; do
   const dialog = useRef<HTMLDialogElement>(null);
   const { done, total, pending, failed, cached, route } = queue.progress();
   const error = queue.errors.values().next().value;
-  const status = error ? (error === "NOT_FOUND" ? "请在 Agent 配置模型" : "读取译文失败")
+  const failure = error ? translationFailureText(error) : "";
+  const status = error ? (error === "NOT_FOUND" ? "请在 Agent 配置模型" : failure)
     : pending ? "正在读取当前页…" : !total ? "当前页无可译段落" : "已译 " + done + " / " + total + (failed ? " · 失败 " + failed : "");
   return <div className="translation-progress">
     <span role="status">{status}</span>
-    {error && <button title={error} onClick={() => window.dispatchEvent(new Event("pdfx-translation-change"))}>重试</button>}
+    {error && <button title={`${failure}，点击重试`} aria-label={`${failure}，点击重试`}
+      onClick={() => window.dispatchEvent(new Event("pdfx-translation-change"))}>重试</button>}
     {!!cached && <span>缓存 {cached}</span>}
     {route && <span className="page-route" title={route.modelId}>{route.slot === "primary" ? "回退主力" : "轻量翻译"} · {route.modelId}</span>}
     <button onClick={() => dialog.current?.showModal()}>术语表</button>
@@ -826,7 +843,8 @@ export function PageTranslation({ queue, pageIndex, width, height, pdfRotate = 0
   return entries.map(({ block, state, retry }, i) => {
     const [l,t,r,b] = block.bbox;
     if (state.phase === "failed" || state.phase === "cancelled") return <button key={i} className="page-retry"
-      title={state.error} aria-label="重试此段" onClick={retry} style={{ left: l*width, top: t*height,
+      title={`${translationFailureText(state.error ?? "TRANSLATION_FAILED")}，点击重试`}
+      aria-label={`${translationFailureText(state.error ?? "TRANSLATION_FAILED")}，点击重试`} onClick={retry} style={{ left: l*width, top: t*height,
         maxWidth: (r-l)*width, maxHeight: (b-t)*height, fontSize: Math.min(12, (b-t)*height*.9) }}>↻ 重试</button>;
     // Layout has verified the whole paragraph, including short spanning tails.
     // A streamed translation can begin with markup or a partial label.

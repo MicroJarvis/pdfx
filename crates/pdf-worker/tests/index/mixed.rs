@@ -233,7 +233,7 @@ async fn mixed_page_graphics() {
         (12, "/paper-13/mask-9/"),
     ] {
         for table in ["text_page", "academic_index", "index_summary"] {
-            let current = "/paper-18/mask-10/";
+            let current = "/paper-19/mask-10/";
             let moved = db
                 .execute(
                     &format!("UPDATE {table} SET cache_key=replace(cache_key,?1,?2) WHERE instr(cache_key,?1)>0"),
@@ -691,8 +691,8 @@ async fn paper_15_spanning_tail_is_reindexed_and_reused_as_one_caption() {
     let current: String = db
         .query_row("SELECT cache_key FROM index_summary", [], |r| r.get(0))
         .unwrap();
-    assert!(current.contains("/paper-18/"));
-    let old = current.replace("/paper-18/", "/paper-15/");
+    assert!(current.contains("/paper-19/"));
+    let old = current.replace("/paper-19/", "/paper-15/");
     for turn in 0_u32..4 {
         let blob: Vec<u8> = db
             .query_row(
