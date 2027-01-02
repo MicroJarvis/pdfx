@@ -13,7 +13,7 @@ pub use layout::Layout;
 
 /// Keep the worker writer and library search reader in sync. Earlier indexes
 /// can strand a short spanning tail in the left column.
-pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-20/mask-10";
+pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-21/mask-10";
 
 pub const MAX_CHARS: usize = 64_000;
 pub const MAX_BYTES: usize = 16 << 20;
@@ -324,6 +324,210 @@ mod tests {
             }
         }
         Layout::new(0, glyphs, [600., 800.])
+    }
+
+    fn visual_glyph(raw: u32, ch: char, x: f64, baseline: f64, turn: u8, bold: bool) -> Glyph {
+        let width = if turn.is_multiple_of(2) { 600. } else { 800. };
+        let height = if turn.is_multiple_of(2) { 800. } else { 600. };
+        let bbox = match turn {
+            0 => [
+                x / width,
+                (baseline - 8.) / height,
+                (x + 5.) / width,
+                baseline / height,
+            ],
+            1 => [
+                (baseline - 8.) / height,
+                x / width,
+                baseline / height,
+                (x + 5.) / width,
+            ],
+            2 => [
+                1. - (x + 5.) / width,
+                (baseline - 8.) / height,
+                1. - x / width,
+                baseline / height,
+            ],
+            _ => [
+                (baseline - 8.) / height,
+                1. - (x + 5.) / width,
+                baseline / height,
+                1. - x / width,
+            ],
+        };
+        Glyph {
+            raw,
+            ch,
+            bbox,
+            turn,
+            baseline,
+            em: 10.,
+            bold,
+            italic: false,
+            math: false,
+        }
+    }
+
+    fn push_visual_row(
+        glyphs: &mut Vec<Glyph>,
+        text: &str,
+        x: f64,
+        baseline: f64,
+        turn: u8,
+        bold: bool,
+        trailing_space: bool,
+    ) {
+        let mut x = x;
+        for ch in text.chars() {
+            glyphs.push(visual_glyph(
+                glyphs.len() as u32,
+                ch,
+                x,
+                baseline,
+                turn,
+                bold,
+            ));
+            x += 6.;
+        }
+        if trailing_space {
+            glyphs.push(visual_glyph(
+                glyphs.len() as u32,
+                ' ',
+                x,
+                baseline,
+                turn,
+                false,
+            ));
+        }
+    }
+
+    fn trailing_space_two_column_page(turn: u8) -> PageText {
+        let width = if turn.is_multiple_of(2) { 600. } else { 800. };
+        let left_x = width * 0.08;
+        let right_x = width * 0.58;
+        let mut glyphs = Vec::new();
+        push_visual_row(
+            &mut glyphs,
+            "Morphology analysis",
+            right_x,
+            130.,
+            turn,
+            true,
+            false,
+        );
+        for (index, baseline) in [170., 184., 198., 212., 226., 240.].into_iter().enumerate() {
+            push_visual_row(
+                &mut glyphs,
+                &format!("Nature methods reveal stable form {index}"),
+                left_x,
+                baseline,
+                turn,
+                false,
+                index != 5,
+            );
+            push_visual_row(
+                &mut glyphs,
+                &format!("analysis remains reproducible {index}"),
+                right_x,
+                baseline,
+                turn,
+                false,
+                false,
+            );
+        }
+        Layout::new(0, glyphs, [600., 800.]).finish(&Context::default())
+    }
+
+    fn justified_single_column_probe(turn: u8) -> PageText {
+        let width = if turn.is_multiple_of(2) { 600. } else { 800. };
+        let left_x = width * 0.08;
+        let right_x = width * 0.60;
+        let mut glyphs = Vec::new();
+        for (index, baseline) in [170., 188., 206., 224., 242., 260.].into_iter().enumerate() {
+            push_visual_row(
+                &mut glyphs,
+                &format!("Single column justified left {index}"),
+                left_x,
+                baseline,
+                turn,
+                false,
+                true,
+            );
+            push_visual_row(
+                &mut glyphs,
+                &format!("wide spacing probe {index}"),
+                right_x,
+                baseline,
+                turn,
+                false,
+                false,
+            );
+        }
+        for baseline in [197., 233.] {
+            push_visual_row(
+                &mut glyphs,
+                "This single column line crosses the middle with ordinary prose and continues",
+                left_x,
+                baseline,
+                turn,
+                false,
+                false,
+            );
+        }
+        Layout::new(0, glyphs, [600., 800.]).finish(&Context::default())
+    }
+
+    #[test]
+    fn explicit_trailing_spaces_recover_true_two_columns_across_rotations() {
+        for turn in 0..4 {
+            let page = trailing_space_two_column_page(turn);
+            page.validate(0)
+                .unwrap_or_else(|error| panic!("turn={turn} {error:?}"));
+            let mut left = 0;
+            let mut right = 0;
+            let mut heading = false;
+            for (text, line) in page.text.lines().zip(&page.lines) {
+                if text.starts_with("Nature methods") {
+                    assert_eq!(line.column_id, 0, "turn={turn} {text}");
+                    assert_eq!(line.column_interval[0], 0., "turn={turn} {text}");
+                    left += 1;
+                }
+                if text.starts_with("analysis remains") {
+                    assert_eq!(line.column_id, 1, "turn={turn} {text}");
+                    assert_eq!(line.column_interval[1], 1., "turn={turn} {text}");
+                    right += 1;
+                }
+                if text == "Morphology analysis" {
+                    assert_eq!(line.column_id, 1, "turn={turn}");
+                    heading = true;
+                }
+                assert!(!(text.starts_with("Nature methods") && text.contains("analysis remains")));
+            }
+            assert_eq!(left, 6, "turn={turn}");
+            assert_eq!(right, 6, "turn={turn}");
+            assert!(heading, "turn={turn}");
+            assert!(page.lines.iter().any(|line| line.column_id == 0));
+            assert!(page.lines.iter().any(|line| line.column_id == 1));
+        }
+    }
+
+    #[test]
+    fn justified_single_column_wide_spaces_never_create_a_gutter_across_rotations() {
+        for turn in 0..4 {
+            let page = justified_single_column_probe(turn);
+            page.validate(0).unwrap();
+            assert!(
+                page.lines
+                    .iter()
+                    .all(|line| { line.column_id == 0 && line.column_interval == [0., 1.] }),
+                "turn={turn} {:?}",
+                page.lines
+            );
+            assert!(page.text.lines().all(|text| {
+                !text.starts_with("Single column justified left")
+                    || text.contains("wide spacing probe")
+            }));
+        }
     }
 
     #[test]

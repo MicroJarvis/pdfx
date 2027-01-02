@@ -543,10 +543,10 @@ fn numeric_label_boundary(row: &[Glyph], end: usize, size: [f64; 2], em: f64) ->
 }
 
 // A persistent vertical strip of whitespace distinguishes a narrow column
-// gutter from occasional large word advances in justified text. A candidate
-// is accepted only after paired body evidence has been seen on independent
-// baselines. Explicit space glyphs are excluded because they are the normal
-// representation of justified word gaps.
+// gutter from occasional large word advances in justified text. Scan between
+// adjacent ink glyphs so an explicit trailing space cannot hide the gutter.
+// A candidate is accepted only after paired body evidence, an open vertical
+// channel, and aligned column edges have been seen on independent baselines.
 fn gutter_bins(
     rows: &[Vec<Glyph>],
     size: [f64; 2],
@@ -563,6 +563,10 @@ fn gutter_bins(
         body_pairs: usize,
         body_min: f64,
         body_max: f64,
+        pair_min: f64,
+        pair_max: f64,
+        left_edges: Vec<f64>,
+        right_edges: Vec<f64>,
     }
     let mut body_bounds = [(f64::INFINITY, f64::NEG_INFINITY); 4];
     for (row_index, row) in rows.iter().enumerate() {
@@ -583,23 +587,25 @@ fn gutter_bins(
             continue;
         }
         let turn = row[0].turn;
-        let row_left = frame(&row[0], size)[0];
-        let row_right = frame(row.last().unwrap(), size)[1];
-        for pair in row.windows(2) {
-            let a = frame(&pair[0], size)[1];
-            let b = frame(&pair[1], size)[0];
-            if b - a < 1.5 * em
-                || pair[0].ch.is_whitespace()
-                || pair[1].ch.is_whitespace()
-                || a - row_left < 6. * em
-                || row_right - b < 6. * em
-            {
+        let Some(first_ink) = row.iter().position(|glyph| !glyph.ch.is_whitespace()) else {
+            continue;
+        };
+        let Some(last_ink) = row.iter().rposition(|glyph| !glyph.ch.is_whitespace()) else {
+            continue;
+        };
+        let row_left = frame(&row[first_ink], size)[0];
+        let row_right = frame(&row[last_ink], size)[1];
+        let ink = row
+            .iter()
+            .enumerate()
+            .filter(|(_, glyph)| !glyph.ch.is_whitespace());
+        for ((_, left), (right_index, right)) in ink.clone().zip(ink.skip(1)) {
+            let a = frame(left, size)[1];
+            let b = frame(right, size)[0];
+            if b - a < 1.5 * em || a - row_left < 6. * em || row_right - b < 6. * em {
                 continue;
             }
-            let split = row
-                .iter()
-                .position(|g| std::ptr::eq(g, &pair[1]))
-                .unwrap_or(0);
+            let split = right_index;
             let left_body = body_side(&row[..split]);
             let right_body = body_side(&row[split..]);
             let center = (a + b) / 2.;
@@ -607,15 +613,21 @@ fn gutter_bins(
             let entry = counts.entry((turn, bin)).or_insert_with(|| Acc {
                 turn,
                 bin,
+                pair_min: f64::INFINITY,
+                pair_max: f64::NEG_INFINITY,
                 ..Default::default()
             });
             entry.centers.push(center);
             entry.baselines.insert(row_index);
-            if left_body && right_body && !detached_numeric_label(row, split, size, em) {
-                entry.body_pairs += 1;
-            }
             entry.body_min = entry.body_min.min(row[0].baseline);
             entry.body_max = entry.body_max.max(row[0].baseline);
+            if left_body && right_body && !detached_numeric_label(row, split, size, em) {
+                entry.body_pairs += 1;
+                entry.left_edges.push(row_left);
+                entry.right_edges.push(row_right);
+                entry.pair_min = entry.pair_min.min(row[0].baseline);
+                entry.pair_max = entry.pair_max.max(row[0].baseline);
+            }
         }
     }
     counts
@@ -629,10 +641,70 @@ fn gutter_bins(
             if body_pairs < 3 || (entry.baselines.len() < 4 && body_height < 0.6) {
                 return None;
             }
+            let center = entry.centers.iter().sum::<f64>() / entry.centers.len() as f64;
+            let center_spread = entry
+                .centers
+                .iter()
+                .map(|value| (value - center).abs())
+                .fold(0., f64::max);
+            let left_spread = entry
+                .left_edges
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max)
+                - entry
+                    .left_edges
+                    .iter()
+                    .copied()
+                    .fold(f64::INFINITY, f64::min);
+            let right_spread = entry
+                .right_edges
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max)
+                - entry
+                    .right_edges
+                    .iter()
+                    .copied()
+                    .fold(f64::INFINITY, f64::min);
+            if center_spread > 0.8 * em || left_spread > 0.8 * em || right_spread > 0.8 * em {
+                return None;
+            }
+
+            // A real gutter is a continuous vertical channel. A justified
+            // single-column line may have the same local gap, but other body
+            // rows then paint through the proposed middle. Keep that ratio at
+            // zero for short evidence and at most one fifth for longer bands.
+            let mut body_rows = 0;
+            let mut crossing_rows = 0;
+            for (row_index, row) in rows.iter().enumerate() {
+                if excluded_rows.get(row_index).copied().unwrap_or(false)
+                    || row.first().is_none_or(|glyph| glyph.turn != entry.turn)
+                    || row[0].baseline < entry.pair_min
+                    || row[0].baseline > entry.pair_max
+                    || !body_side(row)
+                {
+                    continue;
+                }
+                body_rows += 1;
+                if row
+                    .iter()
+                    .filter(|glyph| !glyph.ch.is_whitespace())
+                    .any(|glyph| {
+                        let [left, right, ..] = frame(glyph, size);
+                        left < center + 0.4 * em && right > center - 0.4 * em
+                    })
+                {
+                    crossing_rows += 1;
+                }
+            }
+            if body_rows == 0 || crossing_rows * 5 > body_rows {
+                return None;
+            }
             Some(GutterBin {
                 turn: entry.turn,
                 bin: entry.bin,
-                center: entry.centers.iter().sum::<f64>() / entry.centers.len() as f64,
+                center,
                 total: entry.centers.len(),
                 body_pairs,
             })
@@ -1442,26 +1514,40 @@ impl Layout {
             let mut start = 0;
             let mut right = f64::NEG_INFINITY;
             for i in 0..=row.len() {
-                if i == row.len() || {
-                    let left = frame(&row[i], size)[0];
-                    let gap = left - right;
-                    // Small caps and mixed-size italic runs still belong to
-                    // one justified line. Use the page body scale as a floor
-                    // so a reduced glyph cannot turn ordinary word spacing
-                    // into a synthetic column break.
-                    let local_em = row[i].em.max(row[i.saturating_sub(1)].em).max(em);
-                    let object_boundary = i == 0 || !row[i - 1].ch.is_whitespace();
-                    detached_numeric_label(row, i, size, em)
-                        || numeric_label_boundary(row, i, size, em)
-                        || caption_rows[row_id]
-                            && caption_gutters[row_id].is_some_and(|gutter| {
-                                caption_gap_at(row, i, size, local_em, gutter)
-                            })
-                        || gap > WORD_GAP * local_em && object_boundary
-                        || gap >= 1.5 * local_em
-                            && local_em <= 1.15 * em
-                            && confirmed_gutter(&gutters, row[i].turn, (left + right) / 2., em)
-                } {
+                let next_ink = (i < row.len() && !row[i].ch.is_whitespace()).then_some(i);
+                if i == row.len()
+                    || next_ink.is_some_and(|next| {
+                        let left = frame(&row[next], size)[0];
+                        let gap = left - right;
+                        // Small caps and mixed-size italic runs still belong to
+                        // one justified line. Use the page body scale as a floor
+                        // so a reduced glyph cannot turn ordinary word spacing
+                        // into a synthetic column break.
+                        let previous_ink = row[..next]
+                            .iter()
+                            .rposition(|glyph| !glyph.ch.is_whitespace());
+                        let local_em = row[next]
+                            .em
+                            .max(previous_ink.map_or(0., |index| row[index].em))
+                            .max(em);
+                        let object_boundary = i == 0 || !row[i - 1].ch.is_whitespace();
+                        detached_numeric_label(row, next, size, em)
+                            || numeric_label_boundary(row, next, size, em)
+                            || caption_rows[row_id]
+                                && caption_gutters[row_id].is_some_and(|gutter| {
+                                    caption_gap_at(row, next, size, local_em, gutter)
+                                })
+                            || gap > WORD_GAP * local_em && object_boundary
+                            || gap >= 1.5 * local_em
+                                && local_em <= 1.15 * em
+                                && confirmed_gutter(
+                                    &gutters,
+                                    row[next].turn,
+                                    (left + right) / 2.,
+                                    em,
+                                )
+                    })
+                {
                     while start < i && row[start].ch.is_whitespace() {
                         start += 1;
                     }
