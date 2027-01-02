@@ -36,6 +36,23 @@ struct BoxPt {
     y1: f64,
 }
 
+#[derive(Clone, Debug)]
+struct RowSegment {
+    x0: f64,
+    x1: f64,
+    raws: Vec<u32>,
+}
+
+#[derive(Clone, Debug)]
+struct RowEvidence {
+    index: usize,
+    turn: u8,
+    bounds: BoxPt,
+    active: bool,
+    eligible: bool,
+    segments: Vec<RowSegment>,
+}
+
 impl BoxPt {
     fn overlaps(self, other: Self) -> bool {
         self.x0 < other.x1 && other.x0 < self.x1 && self.y0 < other.y1 && other.y0 < self.y1
@@ -51,6 +68,7 @@ struct Candidate {
     score: f64,
     body_pairs: usize,
     penetration: f64,
+    area: f64,
 }
 
 impl Candidate {
@@ -178,6 +196,62 @@ fn row_box(row: &[Glyph], size: [f64; 2]) -> Option<BoxPt> {
     result
 }
 
+fn merged_row_segments(row: &[Glyph], size: [f64; 2], em: f64) -> Vec<RowSegment> {
+    let mut ink = row
+        .iter()
+        .filter(|glyph| !glyph.ch.is_whitespace())
+        .map(|glyph| {
+            let [x0, x1, ..] = frame(glyph, size);
+            (x0, x1, glyph.raw)
+        })
+        .collect::<Vec<_>>();
+    ink.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut segments: Vec<RowSegment> = Vec::new();
+    for (x0, x1, raw) in ink {
+        if let Some(last) = segments.last_mut()
+            && x0 - last.x1 <= em
+        {
+            last.x1 = last.x1.max(x1);
+            last.raws.push(raw);
+        } else {
+            segments.push(RowSegment {
+                x0,
+                x1,
+                raws: vec![raw],
+            });
+        }
+    }
+    segments
+}
+
+fn row_evidence(
+    rows: &[Vec<Glyph>],
+    size: [f64; 2],
+    em: f64,
+    excluded_rows: &[bool],
+) -> Vec<RowEvidence> {
+    rows.iter()
+        .enumerate()
+        .filter_map(|(index, row)| {
+            let bounds = row_box(row, size)?;
+            let turn = row.first()?.turn;
+            let excluded = excluded_rows.get(index).copied().unwrap_or(false);
+            let eligible = !excluded
+                && !formula_row(row, size, em)
+                && !margin_row(row, size)
+                && body_side(row);
+            Some(RowEvidence {
+                index,
+                turn,
+                bounds,
+                active: !excluded,
+                eligible,
+                segments: merged_row_segments(row, size, em),
+            })
+        })
+        .collect()
+}
+
 fn formula_row(row: &[Glyph], size: [f64; 2], em: f64) -> bool {
     let Some(bounds) = row_box(row, size) else {
         return false;
@@ -219,6 +293,11 @@ fn median(values: &mut [f64]) -> f64 {
 
 fn clamp01(value: f64) -> f64 {
     value.clamp(0., 1.)
+}
+
+fn score_upper_bound(gap: f64, height: f64) -> f64 {
+    let aspect_ratio = clamp01(((height / gap.max(f64::EPSILON)) - 4.) / 8.);
+    clamp01(0.25 + 0.20 + 0.15 + 0.10 * aspect_ratio + 0.15 + 0.10)
 }
 
 /// Streaming q95 implementation.  The lower max heap contains the quantile
@@ -316,8 +395,8 @@ fn raw_vote(
 
 #[allow(clippy::too_many_arguments)]
 fn candidate_for(
+    evidence: &[RowEvidence],
     rows: &[Vec<Glyph>],
-    excluded_rows: &[bool],
     locks: &[BoxPt],
     size: [f64; 2],
     em: f64,
@@ -327,20 +406,14 @@ fn candidate_for(
     graphics: &[[f64; 4]],
 ) -> Option<Candidate> {
     let width = size[turn as usize % 2];
-    let mut eligible = Vec::<&[Glyph]>::new();
-    for (index, row) in rows.iter().enumerate() {
-        if excluded_rows.get(index).copied().unwrap_or(false)
-            || row.first().is_none_or(|g| g.turn != turn)
-            || row.is_empty()
-            || formula_row(row, size, em)
-            || margin_row(row, size)
-            || !body_side(row)
-        {
-            continue;
-        }
-        eligible.push(row);
+    if x1 <= x0 {
+        return None;
     }
-    if eligible.is_empty() || x1 <= x0 {
+    let eligible = evidence
+        .iter()
+        .filter(|row| row.active && row.turn == turn && row.eligible)
+        .collect::<Vec<_>>();
+    if eligible.is_empty() {
         return None;
     }
     let mut body_y0 = f64::INFINITY;
@@ -355,28 +428,24 @@ fn candidate_for(
     let mut right_edges = Vec::new();
     let mut raw_rows = Vec::new();
     for row in &eligible {
-        let Some(bounds) = row_box(row, size) else {
-            continue;
-        };
-        body_y0 = body_y0.min(bounds.y0);
-        body_y1 = body_y1.max(bounds.y1);
+        body_y0 = body_y0.min(row.bounds.y0);
+        body_y1 = body_y1.max(row.bounds.y1);
         body_rows += 1;
         let mut left = f64::NEG_INFINITY;
         let mut right = f64::INFINITY;
         let mut crosses = false;
         let mut left_raw = Vec::new();
         let mut right_raw = Vec::new();
-        for glyph in row.iter().filter(|g| !g.ch.is_whitespace()) {
-            let [l, r, ..] = frame(glyph, size);
-            if l < x1 && r > x0 {
+        for segment in &row.segments {
+            if segment.x0 < x1 && segment.x1 > x0 {
                 crosses = true;
             }
-            if r <= x0 {
-                left = left.max(r);
-                left_raw.push(glyph.raw);
-            } else if l >= x1 {
-                right = right.min(l);
-                right_raw.push(glyph.raw);
+            if segment.x1 <= x0 {
+                left = left.max(segment.x1);
+                left_raw.extend_from_slice(&segment.raws);
+            } else if segment.x0 >= x1 {
+                right = right.min(segment.x0);
+                right_raw.extend_from_slice(&segment.raws);
             }
         }
         if crosses {
@@ -386,13 +455,13 @@ fn candidate_for(
         if left.is_finite() && right.is_finite() {
             body_pairs += 1;
             independent_rows += 1;
-            pair_y0 = pair_y0.min(bounds.y0);
-            pair_y1 = pair_y1.max(bounds.y1);
+            pair_y0 = pair_y0.min(row.bounds.y0);
+            pair_y1 = pair_y1.max(row.bounds.y1);
             left_edges.push(left);
             right_edges.push(right);
             left_raw.sort_unstable();
             right_raw.sort_unstable();
-            raw_rows.push((row, left_raw, right_raw));
+            raw_rows.push((row.index, left, right, left_raw, right_raw));
         }
     }
     if body_pairs < 3 || body_rows == 0 || crossing_rows > 0 {
@@ -423,21 +492,8 @@ fn candidate_for(
     let mad_right = median(&mut right_deviation);
     let aligned = raw_rows
         .iter()
-        .filter(|(row, _, _)| {
-            let mut left = f64::NEG_INFINITY;
-            let mut right = f64::INFINITY;
-            for glyph in row.iter().filter(|g| !g.ch.is_whitespace()) {
-                let [l, r, ..] = frame(glyph, size);
-                if r <= x0 {
-                    left = left.max(r);
-                } else if l >= x1 {
-                    right = right.min(l);
-                }
-            }
-            left.is_finite()
-                && right.is_finite()
-                && (left - left_med).abs() <= 0.8 * em
-                && (right - right_med).abs() <= 0.8 * em
+        .filter(|(_, left, right, _, _)| {
+            (*left - left_med).abs() <= 0.8 * em && (*right - right_med).abs() <= 0.8 * em
         })
         .count();
     if aligned < 3 || aligned * 2 < body_pairs {
@@ -449,20 +505,18 @@ fn candidate_for(
     let d_left = eligible
         .iter()
         .filter(|row| {
-            row.iter().any(|g| {
-                let [l, r, ..] = frame(g, size);
-                l < x0 && r > x0 - s
-            })
+            row.segments
+                .iter()
+                .any(|segment| segment.x0 < x0 && segment.x1 > x0 - s)
         })
         .count() as f64
         / body_rows.max(1) as f64;
     let d_right = eligible
         .iter()
         .filter(|row| {
-            row.iter().any(|g| {
-                let [l, r, ..] = frame(g, size);
-                l < x1 + s && r > x1
-            })
+            row.segments
+                .iter()
+                .any(|segment| segment.x0 < x1 + s && segment.x1 > x1)
         })
         .count() as f64
         / body_rows.max(1) as f64;
@@ -476,10 +530,10 @@ fn candidate_for(
     }
     let mut raws = Vec::new();
     let mut raw_only_rows = Vec::new();
-    for (row, left, right) in raw_rows {
+    for (index, _left, _right, left, right) in raw_rows {
         raws.extend(left);
         raws.extend(right);
-        raw_only_rows.push(*row);
+        raw_only_rows.push(rows[index].as_slice());
     }
     let content_stream_vote = raw_vote(&raws, &raw_only_rows, size, em, turn, x0, x1);
     let graphic_locks = graphics
@@ -516,6 +570,7 @@ fn candidate_for(
         score,
         body_pairs,
         penetration,
+        area: (x1 - x0) * (body_y1 - body_y0),
     })
 }
 
@@ -538,22 +593,16 @@ fn streaming_cut(
     em: f64,
     graphics: &[[f64; 4]],
 ) -> Vec<GutterBin> {
+    let evidence = row_evidence(rows, size, em, excluded_rows);
     let mut boundaries = Vec::<(u8, f64, f64, f64, usize)>::with_capacity(128);
-    for (row_index, row) in rows.iter().enumerate() {
-        if excluded_rows.get(row_index).copied().unwrap_or(false)
-            || row.is_empty()
-            || !body_side(row)
-        {
+    for row in &evidence {
+        if !row.active || !row.eligible {
             continue;
         }
-        let turn = row[0].turn;
-        let ink = row
-            .iter()
-            .filter(|g| !g.ch.is_whitespace())
-            .collect::<Vec<_>>();
-        for pair in ink.windows(2) {
-            let x0 = frame(pair[0], size)[1];
-            let x1 = frame(pair[1], size)[0];
+        let turn = row.turn;
+        for pair in row.segments.windows(2) {
+            let x0 = pair[0].x1;
+            let x1 = pair[1].x0;
             if x1 <= x0 || x1 - x0 < (1.25 * em).max(0.008 * size[turn as usize % 2]) {
                 continue;
             }
@@ -566,7 +615,7 @@ fn streaming_cut(
             {
                 continue;
             }
-            let item = (turn, x0, x1, center, row_index);
+            let item = (turn, x0, x1, center, row.index);
             if boundaries.len() < 128 {
                 boundaries.push(item);
             } else if let Some((index, smallest)) = boundaries
@@ -589,7 +638,7 @@ fn streaming_cut(
     let mut best = Vec::<Candidate>::with_capacity(31);
     for (turn, x0, x1, _, _) in boundaries.into_iter().take(31) {
         let Some(candidate) =
-            candidate_for(rows, excluded_rows, locks, size, em, turn, x0, x1, graphics)
+            candidate_for(&evidence, rows, locks, size, em, turn, x0, x1, graphics)
         else {
             continue;
         };
@@ -645,22 +694,28 @@ pub(crate) fn detect_gutters(
     if body_lines > L_MAX || locks.len().saturating_add(graphics.len()) > N_MAX {
         return streaming_cut(rows, excluded_rows, &locks, size, em, graphics);
     }
+    let evidence = row_evidence(rows, size, em, excluded_rows);
     let mut all = Vec::<GutterBin>::with_capacity(K_KEEP.min(31));
     for turn in 0..4_u8 {
         let width = size[turn as usize % 2];
         let mut x = Vec::<u32>::with_capacity(X_MAX);
         x.push(0);
         x.push(1_000_000);
-        for (index, row) in rows.iter().enumerate() {
-            if excluded_rows.get(index).copied().unwrap_or(false)
-                || row.first().is_none_or(|g| g.turn != turn)
-            {
+        for row in &evidence {
+            if !row.active || row.turn != turn {
                 continue;
             }
-            for glyph in row.iter() {
-                let [left, right, ..] = frame(glyph, size);
-                x.push((left / width * 1_000_000.).round().clamp(0., 1_000_000.) as u32);
-                x.push((right / width * 1_000_000.).round().clamp(0., 1_000_000.) as u32);
+            for segment in &row.segments {
+                x.push(
+                    (segment.x0 / width * 1_000_000.)
+                        .round()
+                        .clamp(0., 1_000_000.) as u32,
+                );
+                x.push(
+                    (segment.x1 / width * 1_000_000.)
+                        .round()
+                        .clamp(0., 1_000_000.) as u32,
+                );
                 if x.len() > X_MAX {
                     return streaming_cut(rows, excluded_rows, &locks, size, em, graphics);
                 }
@@ -680,27 +735,35 @@ pub(crate) fn detect_gutters(
         }
         let mut queue = BinaryHeap::<QueueEntry>::with_capacity(K_WORK);
         let mut scanned = 0usize;
+        let mut best_score: f64 = 0.;
+        let mut best_area: f64 = 0.;
         for (x_index, pair) in x.windows(2).enumerate() {
             let x0 = pair[0] as f64 * width / 1_000_000.;
             for &x1_quantum in &x[x_index + 1..] {
                 let x1 = x1_quantum as f64 * width / 1_000_000.;
+                let gap = x1 - x0;
+                let center = (x0 + x1) * 0.5;
+                let min_gap = (1.0 * em).max(0.008 * width);
+                let score_upper = score_upper_bound(gap, size[1 - turn as usize % 2]);
+                let area_upper = gap * size[1 - turn as usize % 2];
+                if gap < min_gap
+                    || center < 0.18 * width
+                    || center > 0.82 * width
+                    || (score_upper < best_score && area_upper < best_area)
+                {
+                    continue;
+                }
                 scanned = scanned.saturating_add(1);
                 if scanned > 4 * K_WORK {
                     return streaming_cut(rows, excluded_rows, &locks, size, em, graphics);
                 }
-                let Some(candidate) = candidate_for(
-                    rows,
-                    excluded_rows,
-                    &locks,
-                    size,
-                    em,
-                    turn,
-                    x0,
-                    x1,
-                    graphics,
-                ) else {
+                let Some(candidate) =
+                    candidate_for(&evidence, rows, &locks, size, em, turn, x0, x1, graphics)
+                else {
                     continue;
                 };
+                best_score = best_score.max(candidate.score);
+                best_area = best_area.max(candidate.area);
                 let entry = QueueEntry(candidate);
                 if queue.len() < K_WORK {
                     queue.push(entry);
