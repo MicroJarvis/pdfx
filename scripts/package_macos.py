@@ -162,6 +162,14 @@ def icon(source, resources):
         command("iconutil", "-c", "icns", icons, "-o", resources / "PDFX.icns")
 
 
+def bundle_version(fallback):
+    try:
+        short_sha = run("git", "rev-parse", "--short=8", "HEAD")
+    except (OSError, subprocess.CalledProcessError):
+        return fallback
+    return short_sha or fallback
+
+
 def package(out):
     require(platform.system() == "Darwin" and platform.machine() == "arm64", "arm64 Mac required")
     require(not out.is_relative_to(ROOT) and "," not in str(out), "use fresh external path without commas")
@@ -169,8 +177,12 @@ def package(out):
     os.chdir(ROOT)
     os.environ.update(CARGO_NET_OFFLINE="true", npm_config_offline="true", npm_config_audit="false")
     config = read(ROOT / "src-tauri/tauri.conf.json")
+    pkg = read(ROOT / "package.json")
     name = config["productName"]
     version = config["version"]
+    require(version == pkg["version"],
+            f"version mismatch: tauri.conf.json={version} package.json={pkg['version']}")
+    build_version = bundle_version(version)
     app = out / (name + ".app")
     root = app / "Contents"
     res = root / "Resources"
@@ -211,7 +223,7 @@ def package(out):
     (root / "Info.plist").write_bytes(plistlib.dumps(dict(
         CFBundleIdentifier=config["identifier"], CFBundleName=name, CFBundleDisplayName=name,
         CFBundleExecutable="pdfx", CFBundleIconFile="PDFX.icns", CFBundlePackageType="APPL",
-        CFBundleShortVersionString=version, CFBundleVersion=version, NSHighResolutionCapable=True,
+        CFBundleShortVersionString=version, CFBundleVersion=build_version, NSHighResolutionCapable=True,
         LSMinimumSystemVersion=config["bundle"]["macOS"]["minimumSystemVersion"])))
     for item in (lib, mac / BINS[1], app):
         command("codesign", "--force", "--sign", "-", "--timestamp=none", item)
