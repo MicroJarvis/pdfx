@@ -28,6 +28,7 @@ L1、L2 和 L2.5 只能消费 L0 的不可变数据。L3 只能提供候选提�
 ### 1.3 全局硬不变量
 
 - 所有持久布局记录带 `geometry_version = "visual-normalized-v1"`。
+- 所有持久布局记录带 `paper_cache_version = "paper-23"`，版本不匹配时必须失效并从 L0 重建。
 - 页面使用零基 `page_index`。学术解析伴生文件若使用一基物理页码，必须在边界处转换。
 - 所有归一化矩形严格表示为 `[left, top, right, bottom]`，满足 `0 <= left < right <= 1` 和 `0 <= top < bottom <= 1`。
 - 所有四边形点按视觉阅读方向顺时针排列，点坐标均在闭区间 `[0,1]`。
@@ -73,6 +74,26 @@ Hread_pt = if turn % 2 == 0 { Hpt } else { Wpt }
 
 其中 `glyph.bbox` 的四边界仍是 `norm`，`frame()` 将边界乘以对应的 `pt` 尺寸后返回 `pt`。`Glyph.baseline`、`Glyph.em`、`stroke_width_pt`、页面宽高、RAST 的 `x0`、`x1`、`y0`、`y1` 和所有 ink 间隙均使用 `pt`。`Glyph.raw`、对象序号和行号使用 `raw_index` 或其他无量纲整数。`column_interval`、`bbox`、`quad`、页面占比、IoU、评分、比例、置信度和 `crossing_rows / body_rows` 使用 `norm` 或无量纲值。
 
+`Wread_norm` 和 `Hread_norm` 是阅读方向页面尺寸在 `visual-normalized-v1` 中的无量纲表示，定义为页面归一化边界之差，等价于物理尺寸除以同一阅读方向的物理尺寸
+
+```text
+Wread_norm = right_page_u_norm - left_page_u_norm
+            = Wread_pt / Wread_pt = 1.0 norm
+Hread_norm = bottom_page_v_norm - top_page_v_norm
+            = Hread_pt / Hread_pt = 1.0 norm
+page_norm² = Wread_norm * Hread_norm = 1.0 norm²
+```
+
+它们的取值范围为 `(0, 1]`，完整页面在四种旋转下固定为 `1.0`。任意页面子区域的归一化宽和高分别为 `width_norm = width_pt / Wread_pt` 与 `height_norm = height_pt / Hread_pt`，取值范围为 `[0,1]`。因此 `Wread_norm` 不能被当作 `Wread_pt`，也不能参与需要 `pt` 的间隙或边界计算。任意矩形的面积换算固定为
+
+```text
+area_pt²   = width_pt * height_pt
+area_norm² = area_pt² / (Wread_pt * Hread_pt)
+            = width_norm * height_norm
+```
+
+`page_norm²` 是归一化页面面积，不是 `pt²`。后文所有“页面面积比例”都用 `area_norm² / page_norm²` 比较，因此 `0.80 page_norm²` 表示 `0.80`，而不是 `0.80pt²`。
+
 任何涉及 `em` 的阈值都先在 `pt` 中计算，再按需要除以 `Wread_pt` 或 `Hread_pt`。例如
 
 ```text
@@ -82,7 +103,7 @@ left_norm         = left_pt / Wread_pt
 width_norm        = (right_pt - left_pt) / Wread_pt
 ```
 
-本文件中未带后缀的 `em` 指 `em_pt`，未带后缀的页面长度指当前阅读方向的 `pt` 长度。`0.18`、`0.82`、`0.008`、`0.02`、`0.04`、`0.06`、`0.60`、`0.78`、`0.95` 和 `1e-6` 等数字在公式中均为无量纲 `norm` 或评分比例，除非同一行明确写出 `pt`。`0.5pt`、`1.25em_pt` 和 `6em_pt` 是物理长度。`1e-9 norm` 和 `0.25px` 分别只用于归一化几何和最终投影验收，不能参与 RAST 的 `pt` 计算。
+本文件中未带后缀的 `em` 指 `em_pt`，未带后缀的页面长度指当前阅读方向的 `pt` 长度。`0.18`、`0.82`、`0.008`、`0.02`、`0.04`、`0.06`、`0.60`、`0.78`、`0.95` 和 `1e-6` 等数字在公式中均为无量纲 `norm` 或评分比例，除非同一行明确写出 `pt`。`0.5pt`、`1.25em_pt` 和 `6em_pt` 是物理长度。`1e-9 norm` 和 `0.25px` 分别只用于归一化几何和最终投影验收，不能参与 RAST 的 `pt` 计算。`1e-6 norm²` 是面积阈值，不能与 `1e-6 norm` 的坐标量化精度混用。
 
 阈值换算表固定如下。
 
@@ -110,6 +131,7 @@ width_norm        = (right_pt - left_pt) / Wread_pt
 
 ```rust
 pub const GEOMETRY_VERSION: &str = "visual-normalized-v1";
+pub const PAPER_CACHE_VERSION: &str = "paper-23";
 
 pub type Norm = f64;
 pub type Rect = [Norm; 4]; // [left, top, right, bottom]
@@ -126,6 +148,7 @@ pub enum PaintKind {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NormalizedPageGeometry {
     pub geometry_version: String,
+    pub paper_cache_version: String,
     pub page_index: u32,
     pub width_pt: f64,
     pub height_pt: f64,
@@ -300,7 +323,27 @@ pub struct RawMcidSpan {
 }
 ```
 
+规范链路固定为
+
+```text
+content-stream -> RawMcidSpan -> Glyph.raw
+```
+
+content-stream 到 `RawMcidSpan` 再到 `Glyph.raw` 的生成使用一个规范化的确定性算法。内容流遍历以 PDF 操作符出现顺序作为 `content_order`，同一操作符产生的文本对象按 PDFium 返回的 text-object 顺序编号。每个可见、可归一化、非 generated 的 emitted glyph 先得到唯一的 `raw`，再把它放入当前 text-object 的半开区间 `[raw_start, raw_end)`。被过滤的 source text-object 保留其原始索引间隔，但不产生 glyph，也不产生 span。
+
+每个可见 text-object 的 MCID 候选按以下优先级唯一选择。
+
+1. 原生 PDFium text-object bridge 返回的页内 MCID，只有在该 bridge 对整个 text-object 给出单一 MCID 时才可用。
+2. 同一 content-stream segment 的 active marked-content 栈中，最近打开且带非负 `/MCID` 的最内层 frame。
+3. 若最内层有多个候选，选择 `open_content_order` 最大者。相同 `open_content_order` 仍对应不同 MCID 时，该 text-object 标为 ambiguous。
+
+外层 MCID 只在内层没有有效 MCID 时继承。`Artifact` 或无 MCID 的外层 frame 不覆盖内层有效 MCID。一个 text-object 或内容流 segment 跨越 MCID 边界时，必须在边界处分割成多个半开 raw span。一个 MCID 在内容流中出现多段时产生多个不重叠 `RawMcidSpan`，这些 span 通过 `(mcid, content_order, raw_start)` 组成稳定列表。上述优先级、分割规则和稳定排序共同确定唯一的 `content-stream -> RawMcidSpan` 映射。
+
+原生 bridge 和 content-stream bridge 都必须先生成同一份规范 span 列表，再按 `(raw_start, raw_end, mcid, content_order)` 逐字段比较。二者有任何差异、一个 raw 同时落入两个 MCID、嵌套栈无法唯一选择、同一 MCID 反向指向多个 StructTree element path，或 span 与 emitted `Glyph.raw` 的页号不一致时，当前页返回 `McidAmbiguous`，清空全部 `mcid` 关联并丢弃 StructTree 投票。该回退不再读取页面、不分配第二份内容流表，并继续使用无 MCID 的 L0/L2 几何路径。没有任何 MCID 候选时直接返回 `NoMcid`，`Glyph.mcid` 全为 `None`，同样不分配关联表。
+
 `RawMcidSpan` 必须满足 `raw_start < raw_end`，span 按 `raw_start` 严格递增，任意两个 span 不能重叠，`mcid >= 0`，`content_order` 按 content stream 顺序递增。对每个 `Glyph.raw` 使用二分查找，恰好落入一个 span 时写入 `GlyphQuad.mcid = Some(mcid)`，没有 span 时写入 `None`。一个 glyph 不能同时归属两个 MCID。隐藏 glyph、generated glyph 和没有可见字形的 MCID 不会伪造关联。
+
+一一映射的可验收定义是每个 emitted `Glyph.raw` 最多命中一个 span，每个 `RawMcidSpan` 至少覆盖一个 emitted `Glyph.raw`，同一 MCID 的多段 span 通过其有序列表反向枚举而不合并间隔。映射完成后执行 `raw -> span -> mcid -> element path -> raw span list` 的往返比较，任一步无法得到唯一结果都按 `McidAmbiguous` 页级回退处理。
 
 回溯一致性校验必须双向执行。
 
@@ -315,19 +358,47 @@ pub struct RawMcidSpan {
 
 `Glyph.raw` 是 PDFium 页内文字对象索引。实现可以读取原始内容流对象索引作为辅助信号，但必须保留现有字形顺序和页内范围检查。原始索引信号至少计算以下量。
 
+`Glyph.raw` 在 PDFium emitted extraction 序列中始终严格递增。3.2 的 `raw[0..n)` 是把正文 glyph 按当前候选阅读序列重排后的 raw 值序列，重排只改变统计输入的访问顺序，不修改任何 `Glyph.raw` 或 L0 数据。这样既保留 worker 侧严格递增契约，也能量化跨列回顶和阅读顺序的辅助证据。
+
 ```text
-n                    = body glyph count
+n                    = |G_body|, a count of body glyphs
 backward_pairs       = count(raw[i+1] < raw[i])
-backward_distance    = sum(max(0, raw[i] - raw[i+1]))
-revisit_jumps        = count(raw[j] <= q95(raw[0..j-1]) - jump_floor)
-horizontal_breaks    = same-baseline span discontinuities / same-baseline pairs
+backward_distance    = sum(max(0, raw[i] - raw[i+1])) raw_index
+q95(S)               = S[k] + alpha * (S[k+1] - S[k])
+                       where S is sorted, k=floor(0.95*(|S|-1)),
+                       alpha=0.95*(|S|-1)-k
+revisit_jumps        = count(raw[j] <= q95({raw[0], ..., raw[j-1]}) - jump_floor)
+horizontal_breaks    = sum(break_i) / max(1, same_baseline_pairs)
 mono                 = 1 - backward_pairs / max(1, n - 1)
 revisit              = 1 - min(1, revisit_jumps / max(1, n / 8))
-continuity           = 1 - min(1, horizontal_breaks / max(1, same-baseline pairs))
+continuity           = 1 - horizontal_breaks
 raw_vote             = 0.40*mono + 0.25*revisit + 0.35*continuity
 ```
 
-`jump_floor_raw = max(2 raw_index, ceil(0.05 * max_raw_index_span))`，其中 `max_raw_index_span = max(raw) - min(raw) + 1`，所有量都在 `raw_index` 单位中计算。`horizontal_breaks` 只统计同一 `turn`、同一基线带、两侧都属于正文候选的字形。跨页、页眉页脚、公式、图注和被锁定的不可切分实体不进入该量。`mono`、`revisit`、`continuity` 和 `raw_vote` 先 clamp 到 `[0,1]`，不把 `pt` 或 `em_pt` 混入 raw 计数。
+上式中 `n > 0` 时使用各分式。`n = 0` 时不把空集合视为连续证据，规范定义 `backward_pairs = backward_distance = revisit_jumps = horizontal_breaks = mono = revisit = continuity = raw_vote = 0.0`。
+
+`q95(S)` 只对 `|S| >= 1` 定义，`|S| = 1` 时直接等于该唯一 raw。`revisit_jumps` 的 `j` 从 `1` 到 `n-1`，因此每次比较都使用当前 glyph 之前已经出现的 raw 前缀。`jump_floor` 的精确定义为
+
+```text
+max_raw_index_span = max(raw) - min(raw) + 1 raw_index
+jump_floor         = max(2 raw_index,
+                         ceil(0.05 * max_raw_index_span))
+```
+
+当 `n = 0` 时 `jump_floor = 2 raw_index`、`q95` 不调用、所有 raw 投票项为 `0.0`。在 `n > 0` 时，`jump_floor` 是整数 `raw_index`，范围为 `[2, max(2, max_raw_index_span)]`，`q95` 是可带线性插值的小数 `raw_index`。`backward_distance` 只用于诊断，不能改变 `raw_vote`。
+
+`horizontal_breaks` 的单位和计算固定如下。把同一 `turn`、同一 baseline band、且两端都属于 `B_e` 的非空 glyph 按 `left_pt` 稳定排序。每个相邻 pair `i` 的 `gap_i_pt = max(0pt, left_pt(i+1) - right_pt(i))`，`span_i_pt = max(0.5pt, min(width_pt(i), width_pt(i+1)))`，`gap_floor_pt = max(1.25*em_pt, 0.008*Wread_pt)`。定义
+
+```text
+break_i = clamp(
+    (gap_i_pt - gap_floor_pt) / max(gap_floor_pt, span_i_pt),
+    0,
+    1
+)
+horizontal_breaks = sum(break_i) / max(1, same_baseline_pairs)
+```
+
+`same_baseline_pairs` 是上述相邻 pair 的数量，`gap_i_pt`、`span_i_pt` 和 `gap_floor_pt` 的单位是 `pt`，`break_i` 和 `horizontal_breaks` 是 `[0,1]` 的无量纲比例。显式空格或单个 justified word gap 只贡献该 pair 的有限 `break_i`，不能单独形成 gutter。只有 L2 几何候选的硬守卫才能决定分栏。跨页、页眉页脚、公式、图注和被锁定的不可切分实体不进入 `G_body` 或 `same_baseline_pairs`。`mono`、`revisit`、`continuity` 和 `raw_vote` 最终都 clamp 到 `[0,1]`，不把 `pt` 或 `em_pt` 混入 raw 计数。
 
 流序信号必须遵守以下规则。
 
@@ -381,6 +452,8 @@ RAST 使用页面阅读方向坐标。`turn = 0` 使用宽乘高，`turn = 1` �
 
 RAST 的候选边界和矩形面积在 `pt` 中计算，只有写入 `column_interval` 或区域 bbox 时才除以 `Wread_pt` 和 `Hread_pt` 转成 `norm`。设候选为 `C = [x0_pt, x1_pt] × [y0_pt, y1_pt]`，其宽度 `g_pt = x1_pt - x0_pt`，高度 `h_pt = y1_pt - y0_pt`。候选中心 `center_pt = (x0_pt + x1_pt) / 2`，中心归一化值为 `center_norm = center_pt / Wread_pt`。`em_pt` 由当前页正文 glyph 的中位 `Glyph.em` 得到。
 
+`area_pt2(E)` 表示几何集合 `E` 的 union 面积，单位为 `pt²`，重复重叠部分只计算一次。`ink(r)` 是行 `r` 的非空 glyph ink union。若一个集合为空，`area_pt2(E) = 0pt²`。这些定义同时用于切片占用、`crossing_rows` 和 `locked_penalty`。
+
 ### 4.3 竖向空白矩形枚举和裁剪
 
 候选竖向空白矩形的左右边界来自下列有序集合。
@@ -419,14 +492,12 @@ X_pt = {0pt, Wread_pt}
 `body_pairs` 是 `B_e` 中左右两侧均有正文墨迹的行数，`independent_rows` 是这些行的不同 baseline ID 数量。设候选配对行的基线范围为 `[pair_y0_pt,pair_y1_pt]`，全页 eligible body 基线范围为 `[body_y0_pt,body_y1_pt]`，则
 
 ```text
-body_height = clamp(
-    (pair_y1_pt - pair_y0_pt) / max(0.5pt, body_y1_pt - body_y0_pt),
-    0,
-    1
-)
+body_height_raw =
+    (pair_y1_pt - pair_y0_pt) / max(0.5pt, body_y1_pt - body_y0_pt)
+body_height = clamp(body_height_raw, 0, 1)
 ```
 
-该量的分子和分母均为 `pt`，结果为无量纲比例。
+`body_height_raw` 的分子和分母均为 `pt`，结果是无量纲实测比值。由于 baseline 带使用 `+em_pt` 边界项，`body_height_raw` 合法地可能略大于 `1.0`，例如 DentalGEN 的稳定实测值约为 `1.001`。`body_height` 是唯一进入评分和硬守卫的归一化量，定义为 `clamp(body_height_raw, 0, 1)`，范围固定为 `[0,1]`，因此该样本的评分值为 `body_height = 1.000`。诊断可以同时保留两个字段，但不得把原始实测比值当作评分项。
 
 ```text
 channel                 C_core 的连续无墨通道分数
@@ -445,6 +516,7 @@ locked_penalty          与锁定实体的面积交叠比例
 ```text
 K = min(256, max(32, ceil(h_pt / max(2*em_pt, 0.5pt))))
 dy_pt = h_pt / K
+slice_k = [y0_pt + k*dy_pt, y0_pt + (k+1)*dy_pt]
 ```
 
 个切片。第 `k` 个切片的正文占用率为
@@ -465,7 +537,16 @@ d_right = count(row ∈ B_e with ink in [x1_pt, x1_pt+s_pt]) / max(1, |B_e|)
 bilateral_text_density = sqrt(clamp(d_left,0,1) * clamp(d_right,0,1))
 ```
 
-`d_left`、`d_right` 和 `bilateral_text_density` 是无量纲比例。配对正文行的左右边界分别计算中位数 `L_med_pt` 和 `R_med_pt`，其平均绝对偏差为 `MAD_L_pt` 和 `MAD_R_pt`。边界对齐分数为
+`d_left`、`d_right` 和 `bilateral_text_density` 是无量纲比例。对每个配对正文行 `r` 取左右 ink 边界 `L_r_pt` 和 `R_r_pt`，定义
+
+```text
+L_med_pt = median({L_r_pt})
+R_med_pt = median({R_r_pt})
+MAD_L_pt = median({abs(L_r_pt - L_med_pt)})
+MAD_R_pt = median({abs(R_r_pt - R_med_pt)})
+```
+
+这些边界和平均绝对偏差的单位都是 `pt`。边界对齐分数为
 
 ```text
 edge_alignment = 0.5 * (
@@ -525,7 +606,7 @@ score = clamp(score0 - 0.30*crossing_penalty - 0.50*locked_penalty, 0, 1)
 - `h_pt / g_pt >= 4`、`penetration >= 0.60`、`bilateral_text_density >= 0.60`。
 - 候选不能只由显式空格、单行 justified gap、页码、规则线或单个图片边缘产生。
 
-已有 DentalGEN 第 3 页的中缝基线必须继续通过。真实稳定中缝约为 `a≈294.3–295.0pt`、`b≈306.2–306.5pt`、`b-a≈11.9pt`、`em≈8.9663pt`，因此 `(b-a)/em≈1.33`。一期门槛使用 `1.25*em_pt`，不使用会丢失该中缝的 `1.5*em_pt`。修复后的候选应接近 `center≈300.544pt`、`body_pairs=52`、`body_height≈1.001`、`crossing_rows=0/64`。诊断日志只写脱敏样本 ID。
+已有 DentalGEN 第 3 页的中缝基线必须继续通过。真实稳定中缝约为 `a≈294.3–295.0pt`、`b≈306.2–306.5pt`、`b-a≈11.9pt`、`em≈8.9663pt`，因此 `(b-a)/em≈1.33`。一期门槛使用 `1.25*em_pt`，不使用会丢失该中缝的 `1.5*em_pt`。修复后的候选应接近 `center≈300.544pt`、`body_pairs=52`、`body_height_raw≈1.001`、`body_height=1.000`、`crossing_rows=0/64`。诊断日志只写脱敏样本 ID。
 
 ### 4.5 受约束 Recursive X-Y Cut
 
@@ -659,12 +740,19 @@ RAST_BYTES_LIMIT  = 16 * 1024 * 1024 = 16777216 bytes
 `N_max` 统计合并后的 `A_locked ∪ G_graphic ∪ M_margin`。同一类型、同一连通保护区域只计算一次。`L_max` 统计由行 union 产生的 body line representatives，不能把单个 glyph 当作独立 RAST line。`X_pt` 量化后使用 `u32 x_quantum`，因此
 
 ```text
+N_obstacle = |A_locked ∪ G_graphic ∪ M_margin| after finite merge
+L_body     = number of body line representatives
+```
+
+其中 `N_obstacle` 和 `L_body` 都是页内非负整数，且预检分别与 `N_max`、`L_max` 比较。`X` 表示 `X_pt` 量化去重后的 `x_quantum` 集合。
+
+```text
 |X| <= 2 + 2*N_max + 2*L_max = 32770
 ```
 
 成立于预检通过时。每个 `x_quantum` 只保留最小来源索引，去重后按 `(x_quantum, source_kind, source_index)` 稳定排序。若候选边界来自 `pt`，先计算 `x_quantum = round(1e6 * x_pt / Wread_pt)`，恢复时使用 `x_pt = x_quantum * Wread_pt / 1e6`。量化误差不超过 `0.5e-6 norm`，对应 `0.5e-6 * Wread_pt pt`。
 
-候选优先级队列是有界最大堆。排序键固定为
+候选优先级队列是有界最大堆。`score_upper_bound` 是当前候选在尚未扫描证据全部取最大值时的可达分数上界，先 clamp 到 `[0,1]`，因此不会因扫描顺序改变。`center_quantum = round(1e6 * center_norm)`，单位为 `x_quantum`。排序键固定为
 
 ```text
 (score_upper_bound desc,
@@ -690,7 +778,7 @@ RAST_BYTES_LIMIT  = 16 * 1024 * 1024 = 16777216 bytes
 | allocator、serde 和错误路径余量 | 固定预算 | `4194304` |
 | **合计** |  | **`11960336`** |
 
-实现必须把所有 RAST `Vec` 预分配为上述容量，禁止在扫描循环中隐式扩容。`11960336 bytes < RAST_BYTES_LIMIT`，剩余 `4816880 bytes` 是页级边界检查和平台 allocator 差异余量。实现可以在编译期写入等价的 `const` 断言
+实现必须把所有 RAST `Vec` 预分配为上述容量，禁止在扫描循环中隐式扩容。`11960336 bytes < RAST_BYTES_LIMIT`，剩余 `4816880 bytes` 是固定的页级边界检查预留，不能被工作数组或 allocator 隐式使用。实现可以在编译期写入等价的 `const` 断言
 
 ```rust
 const RAST_BYTES: usize = 11_960_336;
@@ -698,10 +786,36 @@ const RAST_BYTES_LIMIT: usize = 16 * 1024 * 1024;
 const _: () = assert!(RAST_BYTES <= RAST_BYTES_LIMIT);
 ```
 
+working-set 判定是确定性的静态字节判定，不读取 OS RSS、进程峰值或 allocator 当前状态。协议中的每个槽大小已经包含实现所需的 padding，必须满足以下精确上界公式。
+
+```text
+RAST_BYTES =
+    X_max * 8
+  + N_max * 128
+  + L_max * 128
+  + (grid_side * grid_side / 8)
+  + K_work * 160
+  + K_keep * 256
+  + 4_194_304
+  + 4_194_304
+  = 11_960_336 bytes
+RAST_BYTES_LIMIT = 16_777_216 bytes
+RAST_HEADROOM = RAST_BYTES_LIMIT - RAST_BYTES
+               = 4_816_880 bytes
+```
+
+`RAST_HEADROOM` 仍是固定预算，不是允许隐式分配的额度。实现必须使每个实际槽的 `size_of` 加 padding 不超过表中槽大小，所有工作数组使用固定容量或 `try_reserve_exact` 一次性取得该容量，扫描循环禁止 `reserve`、递归堆增长、日志缓冲增长和临时位图复制。`RAST_BYTES <= RAST_BYTES_LIMIT` 是唯一的静态内存接受判定。`try_reserve_exact` 失败时按 `Allocation` 分支处理，但不能以 OS RSS 或未定义的“平台报告”替代该判定。
+
+当 `N_obstacle > N_max`、`L_body > L_max` 或唯一量化后的 `|X| > X_max` 时，`streaming cut` 的输入、输出和算法必须固定。输入是 L0 的只读几何视图和可重启的边界迭代器 `BoundarySource`，包含页面 `Wread_pt`、`Hread_pt`、`em_pt`、`turn`、`B_body`、`A_locked`、`G_graphic`、`M_margin`、可选的已验证主栏模板，以及触发原因 `Preflight`、`Allocation` 或 `CandidateCap`。迭代器按 `(source_kind, source_index, edge_kind)` 稳定产生边界，扫描时只保留当前 `x0_quantum`、当前 `x1_quantum`、一个候选槽和固定深度 `8`、最多 `32` 个区域节点的工作栈。它先以饱和计数确认 `|X| > X_max`，再以 `round(1e6*x_pt/Wread_pt)` 量化、合并相同量化值并按递增顺序重新遍历，不能为了 streaming cut 把超限的 `X` 整体存入内存。
+
+`BoundarySource` 的每个元素固定为 `{ source_kind, source_index, edge_kind, x_pt }`，其中 `source_kind` 的稳定顺序为 `Page`, `Body`, `Atomic`, `Graphic`, `Margin`，`edge_kind` 的稳定顺序为 `Left`, `Right`，`source_index` 是来源集合内的零基索引，`x_pt` 是有限 `pt`。它必须支持从头重启和相同输入的相同遍历结果。`StreamingCutResult` 的 `accepted_gutters[]`、`regions[]`、`fallback_code` 和 `diagnostics` 是唯一输出。`accepted_gutters[]` 预留容量为 `31`，`regions[]` 预留容量为 `32`，诊断只保存计数、触发原因和错误码，不复制 L0 glyph 或 graphic。
+
+streaming cut 对每个活动区域按 `(x0_quantum, x1_quantum)` 字典序逐对扫描，使用与 4.4 相同的 `channel`、`penetration`、正文配对、锁定实体完整性和 `score >= 0.78` 硬守卫。每个活动区域只保留一个最高优先级候选，平票使用 5.5 的稳定键。输出协议固定为 `StreamingCutResult`，其 `accepted_gutters[]` 长度最多为 `31`，每个元素是 `Rect`，`regions[]` 长度最多为 `32`，每个区域沿用 4.5 的 `bbox`、`children`、`locked_entities`、`column_id`、`column_interval`、`reading_rank` 和 `evidence_mask` 字段，并附带 `fallback_code` 与 `diagnostics`。`accepted_gutters` 和区域 `bbox` 都是 `norm`，`regions` 的叶子不超过 `32`、树深不超过 `8`。输出不得改变 L0。若任一候选无法证明两侧正文、锁定实体、caption band 和最小区域宽度完整，或没有候选通过硬守卫，则丢弃本次候选，保留 `A_locked`，输出单栏 `[0,1]` 和 `fallback_code = SingleColumnEvidenceInsufficient`。该结果不使用 occupancy grid、RAST priority queue 或 C_soft 新建 gutter。只有已经存在且通过 L2.5 校验的主栏模板，才可在局部异常页回退时提供既有边界。
+
 OOM 和预算分支必须精确到以下顺序。
 
-1. `N_obstacle > N_max`、`L_body > L_max` 或去重后 `|X| > X_max` 时，返回 `LayoutBudgetExceeded::Preflight`。不分配 occupancy grid，不枚举候选。保留已锁定实体，执行无 RAST 的受限 Recursive X-Y Cut。若没有安全切分，输出单栏。
-2. 预检通过但任一固定槽 `try_reserve_exact` 失败，或平台报告 RAST working set 将超过 `RAST_BYTES_LIMIT` 时，立即释放已分配 RAST scratch，返回 `LayoutBudgetExceeded::Allocation`。只允许一次无堆增长的 streaming cut，使用已经量化和排序的 `X`。streaming cut 不能证明两侧正文和 atomic region 完整性时输出单栏。
+1. `N_obstacle > N_max`、`L_body > L_max` 或去重后 `|X| > X_max` 时，返回 `LayoutBudgetExceeded::Preflight`。不分配 occupancy grid，不枚举候选。保留已锁定实体，执行上述无 RAST 的 `streaming cut` 受限 Recursive X-Y Cut。若没有安全切分，输出单栏。
+2. 预检通过但任一固定槽 `try_reserve_exact` 失败时，立即释放已分配 RAST scratch，返回 `LayoutBudgetExceeded::Allocation`。静态 `RAST_BYTES` 已在预检中确认不超过 `RAST_BYTES_LIMIT`，因此不能再通过 OS RSS 或其他运行时内存指标改变判定。只允许一次无堆增长的 streaming cut，使用已经量化和排序的 `X`。streaming cut 不能证明两侧正文和 atomic region 完整性时输出单栏。
 3. `K_work` 已满时不算 OOM。按优先级替换低分候选，最终只保留 `K_keep`。若候选扫描计数仍超过 `4*K_work`，停止扫描并返回 `LayoutBudgetExceeded::CandidateCap`，执行第 2 步的 streaming cut。
 4. 任一降级路径都不得使用 `C_soft` 新建 gutter。只有 L2.5 已有主栏模板时，局部异常页才可以继承模板。所有降级结果写入 `fallback_code` 和诊断计数，不能改变 L0 glyph、graphic 或 source。
 
@@ -738,6 +852,7 @@ pub struct LayoutHintContext {
     pub schema: &'static str,
     pub schema_version: u16,
     pub geometry_version: &'static str,
+    pub paper_cache_version: &'static str,
     pub page_index: u32,
     pub rotation_deg: u16,
     pub document_template: Option<ColumnTemplateSummary>,
@@ -747,6 +862,7 @@ pub struct LayoutHintContext {
 pub struct ColumnTemplateSummary {
     pub schema: String,
     pub schema_version: u16,
+    pub paper_cache_version: String,
     pub template_id: u64,
     pub page_cluster_id: u64,
     pub rotation_cluster_id: u8,
@@ -793,6 +909,10 @@ pub struct BitmapView<'a> {
 pub struct LayoutHintResult {
     pub schema: String,
     pub schema_version: u16,
+    pub geometry_version: String,
+    pub paper_cache_version: String,
+    pub page_index: u32,
+    pub rotation_deg: u16,
     pub provider_name: String,
     pub provider_version: String,
     pub boxes: Vec<LayoutHintBox>,
@@ -831,11 +951,11 @@ pub enum BitmapError {
 }
 ```
 
-`LayoutHintContext.schema` 必须等于 `LAYOUT_HINT_SCHEMA`，`schema_version` 必须等于 `LAYOUT_HINT_SCHEMA_VERSION`。provider 的 `schema()`、`schema_version()`、`LayoutHintResult.schema` 和 `LayoutHintResult.schema_version` 必须四者完全相同。实现只接受 `pdfx/layout-hint` 版本 `1`，未知 schema 或版本直接触发第 3 项版本守卫。
+`LayoutHintContext.schema` 必须等于 `LAYOUT_HINT_SCHEMA`，`schema_version` 必须等于 `LAYOUT_HINT_SCHEMA_VERSION`，`geometry_version` 必须等于 `GEOMETRY_VERSION`，`paper_cache_version` 必须等于 `PAPER_CACHE_VERSION`。provider 的 `schema()`、`schema_version()`、`LayoutHintResult.schema` 和 `LayoutHintResult.schema_version` 必须四者完全相同，`LayoutHintResult.paper_cache_version` 也必须等于当前 context 的 `paper_cache_version`。实现只接受 `pdfx/layout-hint` 版本 `1` 和 `paper-23`，未知 schema、版本或 cache version 直接触发第 3 项版本守卫。
 
-`ColumnTemplateSummary` 的全部字段都必须通过以下校验。`schema` 必须等于 `pdfx/column-template`，`schema_version` 必须等于 `1`。`template_id`、`page_cluster_id` 和 `seam_cluster_id` 是同一文档和 cache version 内稳定的无量纲整数，`rotation_cluster_id` 只能取 `0`、`1`、`2`、`3`，并与 `rotation_deg / 90` 相同。`page_width_pt`、`page_height_pt` 是大于 `0pt` 的有限值，`rotation_deg` 只能取 `0`、`90`、`180`、`270`。`seam_center_pt`、`seam_center_norm` 和 `seam_spread_pt` 必须同时为空或同时存在，存在时要求 `seam_spread_pt >= 0pt`、`abs(seam_center_norm - seam_center_pt / page_width_pt) <= 1e-6 norm`。`seam_support`、`column_width_agreement`、`edge_alignment`、`raw_order_support`、`weighted_vote` 和 `confidence` 均为 `[0,1]`。`column_count` 必须等于 `column_intervals.len()` 和 `column_widths_pt.len()`，范围为 `1..=8`。每个 interval 使用 `norm`，满足 `0 <= left < right <= 1`，按左边界严格递增且不能重叠。每个 `column_widths_pt[i]` 必须与 `(right-left) * page_width_pt` 相差不超过 `0.5pt`。`support_pages <= eligible_pages`，二者为页数整数。`source` 只能取 `GeometryL2` 或 `DocumentVoteL2_5`。任一校验失败时 `document_template` 置空，provider 仍可运行页面级无模板路径。
+`ColumnTemplateSummary` 的全部字段都必须通过以下校验。`schema` 必须等于 `pdfx/column-template`，`schema_version` 必须等于 `1`，`paper_cache_version` 必须等于 `PAPER_CACHE_VERSION`。`template_id`、`page_cluster_id` 和 `seam_cluster_id` 是同一文档和 cache version 内稳定的无量纲整数，`rotation_cluster_id` 只能取 `0`、`1`、`2`、`3`，并与 `rotation_deg / 90` 相同。`page_width_pt`、`page_height_pt` 是大于 `0pt` 的有限值，`rotation_deg` 只能取 `0`、`90`、`180`、`270`。`seam_center_pt`、`seam_center_norm` 和 `seam_spread_pt` 必须同时为空或同时存在，存在时要求 `seam_spread_pt >= 0pt`、`abs(seam_center_norm - seam_center_pt / page_width_pt) <= 1e-6 norm`。`seam_support`、`column_width_agreement`、`edge_alignment`、`raw_order_support`、`weighted_vote` 和 `confidence` 均为 `[0,1]`。`column_count` 必须等于 `column_intervals.len()` 和 `column_widths_pt.len()`，范围为 `1..=8`。每个 interval 使用 `norm`，满足 `0 <= left < right <= 1`，按左边界严格递增且不能重叠。每个 `column_widths_pt[i]` 必须与 `(right-left) * page_width_pt` 相差不超过 `0.5pt`。`support_pages <= eligible_pages`，二者为页数整数。`source` 只能取 `GeometryL2` 或 `DocumentVoteL2_5`。任一校验失败时 `document_template` 置空，provider 仍可运行页面级无模板路径。
 
-`LayoutHintResult` 的 `schema`、`schema_version`、`provider_name`、`provider_version` 和 `boxes` 都参与确定性输出。`provider_name` 和 `provider_version` 使用不超过 128 字节的 UTF-8 标识，不能包含路径、空字节或当前时间。`boxes` 的每个框都继承当前页 `geometry_version`，由六项守卫逐框校验。`NoopLayoutHintProvider` 返回空 `boxes`，但仍返回固定 schema、版本、名称 `noop` 和版本 `0`，确保默认路径可验证且零权重。
+`LayoutHintResult` 的 `schema`、`schema_version`、`geometry_version`、`paper_cache_version`、`page_index`、`rotation_deg`、`provider_name`、`provider_version` 和 `boxes` 都参与确定性输出。`geometry_version`、`paper_cache_version`、`page_index` 和 `rotation_deg` 必须逐字段等于当前 `LayoutHintContext`，旋转只能是 `0`、`90`、`180` 或 `270`。`provider_name` 和 `provider_version` 使用不超过 128 字节的 UTF-8 标识，不能包含路径、空字节或当前时间。`boxes` 的每个框都继承当前页 `geometry_version` 和 `paper_cache_version`，由六项守卫逐框校验。`NoopLayoutHintProvider` 返回空 `boxes`，但仍返回固定 schema、版本、当前页 geometry、`paper-23`、页号、旋转、名称 `noop` 和版本 `0`，确保默认路径可验证且零权重。
 
 `LayoutHintCategory` 至少包括 `ColumnBoundary`、`Heading`、`Figure`、`Table`、`Formula`、`Caption`、`Artifact` 和 `ReadingOrderEdge`。类别未知时拒绝该框。输出框必须按 `category`、`bbox` 的量化元组、`ordinal` 稳定排序。置信度使用 `[0,1]`，保留至少 6 位可复现的小数精度。
 
@@ -851,9 +971,11 @@ pub enum BitmapError {
 
 以下六项守卫按固定编号执行。任一守卫失败，当前页丢弃该 provider 的全部提示并回到无插件的 L1/L2 结果。失败不会中止文档索引。
 
+第 1 项和第 5 项使用 2.1.1 定义的 `page_norm² = 1.0 norm²`。对每个框 `b` 先计算 `area_norm²(b) = (b.right-b.left) * (b.bottom-b.top)`，再计算 `total_area_norm² = Σ area_norm²(b)`。因此下文的 `0.80 page_norm²` 和 `0.65 page_norm²` 分别是 `0.80` 和 `0.65` 的无量纲面积上限，不能用 `pt²` 面积直接比较。
+
 1. **几何有效性守卫**。框必须有限、在 `[0,1]²` 内、面积大于 `1e-8 norm²`，且 `left < right`、`top < bottom`。
 2. **类别和置信度守卫**。类别必须是已知枚举，`confidence < 0.60` 或置信度非有限的框全部拒绝。未知类别不能降级为正文。
-3. **版本和页面守卫**。`geometry_version`、页号、旋转、`schema = "pdfx/layout-hint"`、`schema_version = 1`、provider schema 和 `ColumnTemplateSummary` schema 必须与当前页及当前 cache version 一致。版本不匹配、schema 未知、页号越界、旋转不在四值集合或模板字段校验失败时回退。
+3. **版本和页面守卫**。`LayoutHintResult.geometry_version`、`paper_cache_version`、`page_index`、`rotation_deg`、`schema = "pdfx/layout-hint"`、`schema_version = 1`、provider schema 和 `ColumnTemplateSummary` schema 必须与当前页及当前 cache version 一致。版本不匹配、schema 未知、页号越界、旋转不在四值集合或模板字段校验失败时回退。
 4. **保护实体冲突守卫**。框若穿过 locked atomic region、页眉页脚页码或非背景 graphic，且重叠面积超过较小实体面积的 `0.15`，回退整页提示。
 5. **规模和预算守卫**。单页框数超过 `128`、总框面积超过页面的 `0.80 page_norm²`、单框覆盖超过 `0.65 page_norm²`，或位图请求超出 `16 MiB`、`max_side > 1024 px` 时回退。
 6. **确定性和运行守卫**。provider 超过 `20 ms` 页级预算、位图回调失败、重复调用输出 schema、版本、排序或字段不一致，或返回未排序重复 ordinal 时回退。
@@ -868,6 +990,7 @@ pub enum BitmapError {
 
 ```text
 geometry_version
+paper_cache_version
 page_index
 rotation_deg
 lines[]
@@ -906,11 +1029,14 @@ pdfium-8179/visual-normalized-v1/paper-22/mask-10
 pdfium-8179/visual-normalized-v1/paper-23/mask-10
 ```
 
+所有可持久化或跨层传递的页面几何、布局、模板和插件结果都必须带 `paper_cache_version = "paper-23"`。至少包括 `NormalizedPageGeometry`、页级 L2 输出、`LayoutHintContext`、`ColumnTemplateSummary`、`LayoutHintResult` 和 cache key。实现必须在载入每一层时逐字段比较 `geometry_version`、`paper_cache_version`、provider schema 和 schema version，任一字段不匹配即整条派生记录失效并从当前 L0 重新计算，不允许只复用其中的列、区域树或提示框。
+
 `paper-23` 的失效规则如下。
 
 - `paper-22` 的 `PageText`、列标记、块顺序和 layout diagnostics 不能复用。
+- 任何 `paper_cache_version != "paper-23"` 的记录都视为不匹配。特别是 `paper-22` 不能作为 `paper-23` 的列模板、布局输出、提示结果或 cache hit。
 - `visual-normalized-v1` 保持不变时，几何真源仍可以按字段校验后重建。任何坐标语义、旋转定义或四边形点序变化都必须升级为 `visual-normalized-v2`，不能伪装成 `paper-23`。
-- provider schema、provider 名称或提示类别变化必须清除提示派生物。默认 Noop 不产生提示缓存。
+- provider schema、provider 名称、提示类别或 `paper_cache_version` 变化必须清除提示派生物。默认 Noop 不产生提示缓存。
 - `papers.sqlite` 只允许按已有 worker cache 生命周期重建。规范落盘本身不能修改真实库，验收使用独立空库和脱敏副本。
 - PDF bytes、跟踪 PDF、SBOM、锁文件和前端缓存不随本规范自动修改。
 
@@ -968,7 +1094,7 @@ elapsed_us
 
 真实验收使用以下三类输入。
 
-1. **DentalGEN 脱敏副本**。至少包含已有第 3 页窄中缝样本。必须重现 `a≈294.3–295.0pt`、`b≈306.2–306.5pt`、`center≈300.544pt`、`body_pairs=52`、`body_height≈1.001` 和 `crossing_rows=0/64` 的稳定诊断范围。禁止把脱敏 PDF 名称、绝对路径或原始文本写入日志。
+1. **DentalGEN 脱敏副本**。至少包含已有第 3 页窄中缝样本。必须重现 `a≈294.3–295.0pt`、`b≈306.2–306.5pt`、`center≈300.544pt`、`body_pairs=52`、`body_height_raw≈1.001`、`body_height=1.000` 和 `crossing_rows=0/64` 的稳定诊断范围。禁止把脱敏 PDF 名称、绝对路径或原始文本写入日志。
 2. **Atlas 脱敏 73 页副本**。使用两个独立空库分别冷建两次，比较 73 页的页面、行、块、列区间、角色、区域树和缓存命中。既有基线三元组 `285/141/140` 必须按 fixture manifest 绑定的三个统计字段原样通过。第 70 页和第 73 页必须稳定，不能因跨页模板投票或批次边界波动。
 3. **Unified Target-Domain 单栏对照**。每页声明单栏 gold。整页必须保持 `column_id = 0` 和 `[0,1]`，局部图注可按 #51 规则使用局部列。对照页不能因 L1 raw 回顶、StructTree 缺失或文档主模板而被提升为多栏。
 
@@ -979,7 +1105,7 @@ elapsed_us
 - 单页 L2 p95 `<= 8 ms`，单页硬上限 `<= 25 ms`。
 - 106 页冷启动的 Tier 0 p95 相对基线不增加超过 `5%` 或 `2 ms`。
 - 106 页 Tier 1 p95 相对基线不增加超过 `5%` 或 `10 ms`。
-- 10,000 页稠密合成压力不 OOM。峰值 RSS 必须报告，布局临时内存不能超过每页 `16 MiB`，不能随总页数线性乘 glyph 数增长。
+- 10,000 页稠密合成压力不 OOM。峰值 RSS 可以作为诊断报告，但不能作为 RAST working-set 的接受或拒绝判定。布局临时内存的确定性上界仍是每页 `16 MiB`，且不能随总页数线性乘 glyph 数增长。
 - 默认 Noop provider 的推理运行时成本为零，位图回调次数为零，原始图像落盘次数为零。
 - `peak_pending_pages`、`peak_batch_glyphs`、`tier0_us`、`tier1_us` 和 `batches` 必须保留在 `IndexStatus` 诊断中，方便和现有 supervisor 基线比较。
 
