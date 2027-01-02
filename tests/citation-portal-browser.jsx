@@ -56,6 +56,7 @@ const raster = pageFixture(packet, geometryVersion, route);
 let epoch = 10;
 let pick = docA;
 let holdCrop = false;
+let failNextCrop = false;
 let pendingCrop = [];
 let cropSerial = 0;
 const cropHistory = [];
@@ -148,6 +149,7 @@ window.__TAURI_INTERNALS__ = {
       case "crop_region": {
         cropRequests.push({ docHandle: args.docHandle, input: args.input });
         const docId = args.docHandle.includes("doc-a") ? docA : docB;
+        if (failNextCrop && docId === docA) { failNextCrop = false; throw new Error("CROP_FAILED"); }
         if (holdCrop && docId === docA) { holdCrop = false; return new Promise(resolve => pendingCrop.push(() => resolve(cropPacket(args.key, args.input, docId)))); }
         return cropPacket(args.key, args.input, docId);
       }
@@ -178,6 +180,7 @@ window.fixture = {
   state() { return JSON.parse(localStorage.getItem(docA)); },
   setPick(id) { pick = id; },
   holdCrop() { holdCrop = true; },
+  failNextCrop() { failNextCrop = true; },
   releaseCrop() { holdCrop = false; const waiting = pendingCrop.splice(0); waiting.forEach(resolve => resolve()); },
   cropHistory() { return cropHistory.slice(); },
   cropRequests() { return cropRequests.slice(); },

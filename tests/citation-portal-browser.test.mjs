@@ -214,6 +214,82 @@ it.runIf(chrome)("previews figure table and equation hotspots across all reading
     await closeHover();
   })), 60000);
 
+it.runIf(chrome)("clears failed restored Portal state and aborts stale restore crops", () =>
+  withFixture((dir, page) => withPointerPage(dir, page, async ({ click, clickText, waitFor, move, evaluate, settle }) => {
+    const wait = milliseconds => evaluate(`new Promise(resolve => setTimeout(resolve, ${milliseconds}))`);
+    const waitForNoPortal = async () => {
+      for (let i = 0; i < 100; i++) {
+        if (await evaluate("document.querySelectorAll('.entity-portal').length === 0")) return;
+        await settle();
+      }
+      throw new Error("timed out waiting for Portal to close");
+    };
+    const hover = async selector => {
+      await evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
+      await settle();
+      await move(selector);
+      await wait(190);
+      await waitFor(".entity-portal img");
+      expect(await evaluate("document.querySelector('.entity-portal').classList.contains('hover-preview')")).toBe(true);
+    };
+    const leave = async () => {
+      await move(".pdf-pane", "r.width * .98");
+      await wait(240);
+      await waitForNoPortal();
+    };
+
+    await click('[title="Alpha"]');
+    await waitFor('[aria-label="固定 Figure 1"]');
+    await clickText("图表与公式");
+    await waitFor(".academic-panel");
+    await click('.academic-panel li:nth-child(1) button[title="固定到 Portal"]');
+    await waitFor(".entity-portal img");
+    await click('[aria-label="关闭 Alpha"]');
+    await waitFor(".paper-library");
+
+    await evaluate("window.fixture.failNextCrop()");
+    const restoreCropCount = await evaluate("window.fixture.cropRequests().length");
+    await click('[title="Alpha"]');
+    for (let i = 0; i < 100; i++) {
+      if (await evaluate("window.fixture.cropRequests().length > " + restoreCropCount)) break;
+      await settle();
+    }
+    expect(await evaluate("window.fixture.cropRequests().length > " + restoreCropCount)).toBe(true);
+    await waitForNoPortal();
+    expect(await evaluate("document.querySelectorAll('.entity-portal').length")).toBe(0);
+
+    await hover('[aria-label="固定 Figure 1"]');
+    expect(await evaluate("document.querySelector('.entity-portal').textContent")).toContain("Figure 1");
+    await leave();
+    await click('[aria-label="下一页"]');
+    await waitFor('[aria-label="固定 Table 2"]');
+    await hover('[aria-label="固定 Table 2"]');
+    expect(await evaluate("document.querySelector('.entity-portal').textContent")).toContain("Table 2");
+    await leave();
+    await click('[aria-label="下一页"]');
+    await waitFor('[aria-label="固定 Equation 3"]');
+    await hover('[aria-label="固定 Equation 3"]');
+    expect(await evaluate("document.querySelector('.entity-portal').textContent")).toContain("Equation 3");
+    await leave();
+
+    await clickText("图表与公式");
+    await waitFor(".academic-panel");
+    await click('.academic-panel li:nth-child(3) button[title="固定到 Portal"]');
+    await waitFor(".entity-portal img");
+    await click('[aria-label="关闭 Alpha"]');
+    await waitFor(".paper-library");
+    const cancelCount = await evaluate("window.fixture.cancelRequests().length");
+    await evaluate("window.fixture.holdCrop(); window.fixture.setPick('sha256:" + "b".repeat(64) + "')");
+    await click('[title="Alpha"]');
+    await waitFor(".entity-portal");
+    await click(".open");
+    await waitFor('[title="Beta"]');
+    expect(await evaluate("window.fixture.cancelRequests().length")).toBeGreaterThan(cancelCount);
+    await evaluate("window.fixture.releaseCrop()");
+    await wait(100);
+    expect(await evaluate("document.querySelectorAll('.entity-portal').length")).toBe(0);
+  })), 60000);
+
 it.runIf(chrome)("exercises citation popovers and one fixed Portal with real Chrome pointer and keyboard input", () =>
   withFixture((dir, page) => withPointerPage(dir, page, async tools => {
     const { evaluate, settle, resize, waitFor, move, click, clickText, key, dragWithin, dragRegion } = tools;

@@ -75,6 +75,7 @@ export function useReopen(doc: Document, initial: ReadingState | undefined,
   const [loaded, setLoaded] = useState<{ point?: Position["point"] } | null>(initial ? {} : null);
   useEffect(() => {
     let active = true;
+    const abort = new AbortController();
     let touched = false;
     const touch = () => { touched = true; };
     const events = ["pointerdown", "keydown", "wheel"];
@@ -97,8 +98,8 @@ export function useReopen(doc: Document, initial: ReadingState | undefined,
       const target = portalSource(source);
       setPortal(target);
       try {
-        const image = await cropRegion(doc, target.pageIndex, target.bbox);
-        if (active && !revision.current) setPortal({ ...target, image });
+        const image = await cropRegion(doc, target.pageIndex, target.bbox, 288, abort.signal);
+        if (active && !abort.signal.aborted && !revision.current) setPortal({ ...target, image });
       } catch {
         if (active && !revision.current) setPortal(undefined);
       }
@@ -106,6 +107,7 @@ export function useReopen(doc: Document, initial: ReadingState | undefined,
     void restore();
     return () => {
       active = false;
+      abort.abort();
       events.forEach(event => window.removeEventListener(event, touch, true));
     };
   }, [doc]);
