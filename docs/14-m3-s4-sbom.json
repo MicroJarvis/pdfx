@@ -2,9 +2,9 @@
   "format": "PDFX component inventory v1",
   "target": "aarch64-apple-darwin",
   "sha256": {
-    "Cargo.lock": "ad312e0d24b093b48c862321ec1c45db30316fc3cb9425d9ac638aba75f73f95",
-    "package-lock.json": "53bad933dcf6be79cd9ccbeff243282b065c95d246eb3d1975b43198975d58a2",
-    "package.json": "43cc86925ea60401725d56cf7bd0eadb71db3a7175f97ca1067b1a8c39520671",
+    "Cargo.lock": "57c440c35e3261e23b75139386b628255a74f41d9ae36604b508aee3054291aa",
+    "package-lock.json": "ab2dbcbae5f834b240692a429579e7ff18ab42992260b2f675a9c8116cd7867e",
+    "package.json": "38f94b5fb43cc7abea023e9e3aa3f202389eedf6177a4bffb955218ac1cb8d1d",
     "scripts/install-pdfium.sh": "e22729f6988fbaa4f7f3a93a7f2a1c4ac14777edfc640eb176edaf4d19cdf97c",
     "THIRD_PARTY_NOTICES.md": "e5cce0dc245aa9af3228f3b9eb925956be746ecb9d30133770916350593d19b5"
   },
