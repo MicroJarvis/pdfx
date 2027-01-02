@@ -13,7 +13,7 @@ pub use layout::Layout;
 
 /// Keep the worker writer and library search reader in sync. Earlier indexes
 /// can strand a short spanning tail in the left column.
-pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-21/mask-10";
+pub const TEXT_CACHE_VERSION: &str = "pdfium-8179/visual-normalized-v1/paper-22/mask-10";
 
 pub const MAX_CHARS: usize = 64_000;
 pub const MAX_BYTES: usize = 16 << 20;
@@ -477,6 +477,41 @@ mod tests {
         Layout::new(0, glyphs, [600., 800.]).finish(&Context::default())
     }
 
+    fn dentalgen_gutter_probe(turn: u8) -> PageText {
+        let left_x = 60.;
+        let right_x = 306.;
+        let mut glyphs = Vec::new();
+        push_visual_row(
+            &mut glyphs,
+            "Morphology analysis",
+            right_x,
+            130.,
+            turn,
+            true,
+            false,
+        );
+        for (index, baseline) in [170., 184., 198., 212., 226., 240.].into_iter().enumerate() {
+            let left = if index == 0 {
+                "3D generations left body evidence row 0"
+            } else if index == 1 {
+                "DentalGEN is trained left body evidence"
+            } else {
+                "left column body evidence row 0 stable"
+            };
+            push_visual_row(&mut glyphs, left, left_x, baseline, turn, false, false);
+            push_visual_row(
+                &mut glyphs,
+                &format!("right column body evidence row {index} stable"),
+                right_x,
+                baseline,
+                turn,
+                false,
+                false,
+            );
+        }
+        Layout::new(0, glyphs, [600., 800.]).finish(&Context::default())
+    }
+
     #[test]
     fn explicit_trailing_spaces_recover_true_two_columns_across_rotations() {
         for turn in 0..4 {
@@ -527,6 +562,38 @@ mod tests {
                 !text.starts_with("Single column justified left")
                     || text.contains("wide spacing probe")
             }));
+        }
+    }
+
+    #[test]
+    fn dentalgen_scale_gutter_recovers_two_columns_across_rotations() {
+        for turn in 0..4 {
+            let page = dentalgen_gutter_probe(turn);
+            page.validate(0).unwrap();
+            let columns = page
+                .lines
+                .iter()
+                .filter(|line| line.role == Role::Body)
+                .map(|line| line.column_id)
+                .collect::<std::collections::BTreeSet<_>>();
+            assert!(columns.contains(&0), "turn={turn} {columns:?}");
+            assert!(columns.contains(&1), "turn={turn} {columns:?}");
+            assert!(page.text.lines().all(|text| {
+                !text.starts_with("3D generations") || !text.contains("right column body")
+            }));
+            let blocks = page.translation_blocks([600., 800.]);
+            let left = blocks
+                .iter()
+                .find(|block| block.source.starts_with("3D generations"))
+                .unwrap();
+            let right = blocks
+                .iter()
+                .find(|block| block.source.starts_with("Morphology analysis"))
+                .unwrap();
+            assert_eq!(left.column_id, 0, "turn={turn} {left:?}");
+            assert_eq!(right.column_id, 1, "turn={turn} {right:?}");
+            assert!(!left.source.contains("right column body"), "turn={turn}");
+            assert!(!right.source.contains("3D generations"), "turn={turn}");
         }
     }
 

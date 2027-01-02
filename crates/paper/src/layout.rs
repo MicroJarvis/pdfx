@@ -565,8 +565,7 @@ fn gutter_bins(
         body_max: f64,
         pair_min: f64,
         pair_max: f64,
-        left_edges: Vec<f64>,
-        right_edges: Vec<f64>,
+        body_candidates: Vec<(f64, f64)>,
     }
     let mut body_bounds = [(f64::INFINITY, f64::NEG_INFINITY); 4];
     for (row_index, row) in rows.iter().enumerate() {
@@ -602,14 +601,14 @@ fn gutter_bins(
         for ((_, left), (right_index, right)) in ink.clone().zip(ink.skip(1)) {
             let a = frame(left, size)[1];
             let b = frame(right, size)[0];
-            if b - a < 1.5 * em || a - row_left < 6. * em || row_right - b < 6. * em {
+            if b - a < 1.25 * em || a - row_left < 6. * em || row_right - b < 6. * em {
                 continue;
             }
             let split = right_index;
             let left_body = body_side(&row[..split]);
             let right_body = body_side(&row[split..]);
             let center = (a + b) / 2.;
-            let bin = (center / em).round() as i32;
+            let bin = (center / em).floor() as i32;
             let entry = counts.entry((turn, bin)).or_insert_with(|| Acc {
                 turn,
                 bin,
@@ -623,8 +622,7 @@ fn gutter_bins(
             entry.body_max = entry.body_max.max(row[0].baseline);
             if left_body && right_body && !detached_numeric_label(row, split, size, em) {
                 entry.body_pairs += 1;
-                entry.left_edges.push(row_left);
-                entry.right_edges.push(row_right);
+                entry.body_candidates.push((row_left, row_right));
                 entry.pair_min = entry.pair_min.min(row[0].baseline);
                 entry.pair_max = entry.pair_max.max(row[0].baseline);
             }
@@ -647,25 +645,51 @@ fn gutter_bins(
                 .iter()
                 .map(|value| (value - center).abs())
                 .fold(0., f64::max);
-            let left_spread = entry
-                .left_edges
+            let median = |mut values: Vec<f64>| {
+                values.sort_by(f64::total_cmp);
+                values[values.len() / 2]
+            };
+            let left_model = median(
+                entry
+                    .body_candidates
+                    .iter()
+                    .map(|(left, _)| *left)
+                    .collect(),
+            );
+            let right_model = median(
+                entry
+                    .body_candidates
+                    .iter()
+                    .map(|(_, right)| *right)
+                    .collect(),
+            );
+            let aligned: Vec<_> = entry
+                .body_candidates
                 .iter()
                 .copied()
+                .filter(|(left, right)| {
+                    (*left - left_model).abs() <= 0.8 * em
+                        && (*right - right_model).abs() <= 0.8 * em
+                })
+                .collect();
+            if aligned.len() < 3 || aligned.len() * 2 < entry.body_candidates.len() {
+                return None;
+            }
+            let left_spread = aligned
+                .iter()
+                .map(|(left, _)| *left)
                 .fold(f64::NEG_INFINITY, f64::max)
-                - entry
-                    .left_edges
+                - aligned
                     .iter()
-                    .copied()
+                    .map(|(left, _)| *left)
                     .fold(f64::INFINITY, f64::min);
-            let right_spread = entry
-                .right_edges
+            let right_spread = aligned
                 .iter()
-                .copied()
+                .map(|(_, right)| *right)
                 .fold(f64::NEG_INFINITY, f64::max)
-                - entry
-                    .right_edges
+                - aligned
                     .iter()
-                    .copied()
+                    .map(|(_, right)| *right)
                     .fold(f64::INFINITY, f64::min);
             if center_spread > 0.8 * em || left_spread > 0.8 * em || right_spread > 0.8 * em {
                 return None;
@@ -1538,7 +1562,7 @@ impl Layout {
                                     caption_gap_at(row, next, size, local_em, gutter)
                                 })
                             || gap > WORD_GAP * local_em && object_boundary
-                            || gap >= 1.5 * local_em
+                            || gap >= 1.25 * local_em
                                 && local_em <= 1.15 * em
                                 && confirmed_gutter(
                                     &gutters,
